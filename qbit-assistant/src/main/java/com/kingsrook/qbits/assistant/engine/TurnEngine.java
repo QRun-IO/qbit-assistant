@@ -31,12 +31,15 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLongArray;
+import java.util.concurrent.atomic.AtomicReference;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.attachments.AttachmentService;
@@ -156,6 +159,22 @@ public class TurnEngine implements Runnable
    private ProviderService.Active budgetOrigin;
 
    private volatile boolean finished = false;
+
+   ///////////////////////////////////////////////////////////////////////////
+   // Terminal-event bookkeeping, shared with the finalize guard. The guard  //
+   // ends the live stream when the database will not let finish() reach     //
+   // message.end, so these must be usable without the engine's monitor.     //
+   ///////////////////////////////////////////////////////////////////////////
+   private final CountDownLatch      finishedLatch = new CountDownLatch(1);
+   private final AtomicBoolean       streamEnded   = new AtomicBoolean();
+   private final AtomicBoolean       errorEmitted  = new AtomicBoolean();
+
+   ///////////////////////////////////////////////////////////////////////////
+   // The watchdog's database duties (heartbeat, cancel poll, kill switch)  //
+   // run on one bounded worker at a time, never on the watchdog thread      //
+   ///////////////////////////////////////////////////////////////////////////
+   private final AtomicReference<Thread> housekeeper = new AtomicReference<>();
+   private volatile long                 housekeeperStartedNanos;
    private UiApiCredentials credentials;
    private volatile TranscriptRedactor transcript;
    private boolean engineRunning;
@@ -259,6 +278,8 @@ public class TurnEngine implements Runnable
             engineRunning = true;
             attachTranscript();
          }
+         LOG.info("Assistant turn started", logPair("turnId", turn.getId()), logPair("conversationId", conversation.getId()), logPair("userId", userId),
+            logPair("maxTurnSeconds", config.getMaxTurnSeconds()));
          startWatchdog();
          scheduledTask = runtime.getScheduledTurn().task(conversation.getId());
          if(conversation.getScheduledTaskId() != null && scheduledTask == null)
@@ -520,8 +541,15 @@ public class TurnEngine implements Runnable
 
 
    /*******************************************************************************
-    ** Renew the lease, poll cancellation and the kill switch with the user's
-    ** own session, and enforce a hard deadline even if a provider is wedged.
+    ** Enforce a hard deadline even if a provider or the database is wedged, and
+    ** renew the lease, poll cancellation and the kill switch with the user's own
+    ** session.
+    **
+    ** The deadline is checked first on every tick and touches no database: a
+    ** connection pool with every connection checked out blocks callers forever,
+    ** so anything that reads or writes the database runs on a separate, bounded
+    ** worker (see tickHousekeeping) and can never stop this thread from
+    ** cancelling and finalizing the turn.
     *******************************************************************************/
    private void startWatchdog()
    {
@@ -540,42 +568,25 @@ public class TurnEngine implements Runnable
                {
                   break;
                }
-               try
+               enforceDeadline();
+               if(running.isFinalized())
                {
-                  if(System.nanoTime() - lastHeartbeat >= heartbeatMillis * 1_000_000L)
-                  {
-                     lastHeartbeat = System.nanoTime();
-                     heartbeat();
-                  }
-                  if(runtime.getPolicyService().isKillSwitchOn())
-                  {
-                     runtime.cancelAll("KILL_SWITCH");
-                  }
+                  break;
                }
-               catch(Exception e)
+               boolean heartbeatDue = System.nanoTime() - lastHeartbeat >= heartbeatMillis * 1_000_000L;
+               if(tickHousekeeping(heartbeatDue, heartbeatMillis) && heartbeatDue)
                {
-                  LOG.warn("Assistant watchdog tick failed", hipaaSafe(e), logPair("turnId", turn.getId()));
-               }
-               finally
-               {
-                  // Deadlines do not depend on successful database or policy reads.
-                  Instant now = runtime.getClock().instant();
-                  if(!now.isBefore(deadline))
-                  {
-                     safely(() -> running.cancel("TIMEOUT"));
-                  }
-                  if(!now.isBefore(deadline.plusSeconds(config.getTurnForceFinalizeGraceSeconds()))
-                     || running.cancelGraceElapsed(config.getTurnForceFinalizeGraceSeconds()))
-                  {
-                     Stop stop = running.isCancelled() ? cancelledStop() : new Stop("ERROR", "TIMEOUT", TIMEOUT_TEXT, "timeout");
-                     finish(stop.status(), stop.stopReason(), stop.errorCode(), stop.message());
-                  }
+                  lastHeartbeat = System.nanoTime();
                }
             }
          }
          catch(InterruptedException e)
          {
             Thread.currentThread().interrupt();
+         }
+         catch(Exception | Error e)
+         {
+            LOG.warn("Assistant watchdog stopped unexpectedly", hipaaSafe(e), logPair("turnId", turn.getId()));
          }
          finally
          {
@@ -587,9 +598,103 @@ public class TurnEngine implements Runnable
 
 
    /*******************************************************************************
-    ** Renew only an active row, then observe persisted cancellation requests.
+    ** The deadline and the force-finalize grace period. No database access.
     *******************************************************************************/
-   private synchronized void heartbeat() throws QException
+   private void enforceDeadline()
+   {
+      Instant now = runtime.getClock().instant();
+      if(!now.isBefore(deadline) && !running.isCancelled())
+      {
+         LOG.warn("Assistant turn passed its deadline; cancelling", logPair("turnId", turn.getId()), logPair("phase", running.getPhase()),
+            logPair("tool", running.getToolName()), logPair("maxTurnSeconds", config.getMaxTurnSeconds()));
+         cancelWithoutBlocking("TIMEOUT");
+      }
+      if(!now.isBefore(deadline.plusSeconds(config.getTurnForceFinalizeGraceSeconds()))
+         || running.cancelGraceElapsed(config.getTurnForceFinalizeGraceSeconds()))
+      {
+         LOG.warn("Assistant watchdog is finalizing the turn", logPair("turnId", turn.getId()), logPair("phase", running.getPhase()),
+            logPair("tool", running.getToolName()), logPair("cancelReason", running.getCancelReason()), logPair("modelCalls", modelCallCount),
+            logPair("toolCalls", toolCallCount), logPair("graceSeconds", config.getTurnForceFinalizeGraceSeconds()));
+         Stop stop = running.isCancelled() ? cancelledStop() : new Stop("ERROR", "TIMEOUT", TIMEOUT_TEXT, "timeout");
+         finish(stop.status(), stop.stopReason(), stop.errorCode(), stop.message());
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** Cancel on a throwaway thread: cancelling aborts the provider's stream,
+    ** which is a call into code that may itself be wedged.
+    *******************************************************************************/
+   private void cancelWithoutBlocking(String reason)
+   {
+      Thread.ofVirtual().name("assistant-cancel-" + turn.getId()).start(() -> safely(() -> running.cancel(reason)));
+   }
+
+
+
+   /*******************************************************************************
+    ** Start the database duties of one watchdog tick (the heartbeat when due,
+    ** then the kill-switch poll) on a worker thread, unless the previous one is
+    ** still running. A worker that has not returned after two heartbeat
+    ** intervals is reported, interrupted and abandoned, so a database that
+    ** stopped answering is visible and later ticks can try again.
+    ** Returns whether a worker was started.
+    *******************************************************************************/
+   private boolean tickHousekeeping(boolean heartbeatDue, long heartbeatMillis)
+   {
+      Thread current = housekeeper.get();
+      if(current != null)
+      {
+         long runningMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - housekeeperStartedNanos);
+         if(runningMillis < 2 * heartbeatMillis)
+         {
+            return (false);
+         }
+         LOG.warn("Assistant heartbeat did not finish in time; the database may not be answering", logPair("turnId", turn.getId()),
+            logPair("phase", running.getPhase()), logPair("blockedMillis", runningMillis));
+         current.interrupt();
+         housekeeper.compareAndSet(current, null);
+      }
+
+      housekeeperStartedNanos = System.nanoTime();
+      Thread worker = Thread.ofVirtual().name("assistant-housekeeping-" + turn.getId()).unstarted(() ->
+      {
+         try
+         {
+            QContext.init(runtime.getQInstance(), session);
+            if(heartbeatDue)
+            {
+               heartbeat();
+            }
+            if(runtime.getPolicyService().isKillSwitchOn())
+            {
+               runtime.cancelAll("KILL_SWITCH");
+            }
+         }
+         catch(Exception | Error e)
+         {
+            LOG.warn("Assistant watchdog tick failed", hipaaSafe(e), logPair("turnId", turn.getId()));
+         }
+         finally
+         {
+            QContext.clear();
+            housekeeper.compareAndSet(Thread.currentThread(), null);
+         }
+      });
+      housekeeper.set(worker);
+      worker.start();
+      return (true);
+   }
+
+
+
+   /*******************************************************************************
+    ** Renew only an active row, then observe persisted cancellation requests.
+    ** Not synchronized on the engine: it does database I/O, and the engine's
+    ** monitor must never be held across it.
+    *******************************************************************************/
+   private void heartbeat() throws QException
    {
       if(running.isFinalized())
       {
@@ -838,12 +943,17 @@ public class TurnEngine implements Runnable
          }
          modelCallCount++;
          phase("thinking", null);
+         LOG.info("Assistant model call started", logPair("turnId", turn.getId()), logPair("call", modelCallCount), logPair("model", model),
+            logPair("messages", request.getMessages().size()));
          StreamHandle handle = provider.stream(request.copy(), fallback.listener(listener));
          running.setCurrentHandle(handle);
          try
          {
             Duration remaining = Duration.between(runtime.getClock().instant(), deadline);
             response = handle.await(remaining.isNegative() ? Duration.ofMillis(1) : remaining);
+            LOG.info("Assistant model call finished", logPair("turnId", turn.getId()), logPair("call", modelCallCount), logPair("model", model),
+               logPair("stopReason", response.getStopReason()), logPair("toolUses", response.getToolUses().size()),
+               logPair("durationMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)));
          }
          finally
          {
@@ -936,6 +1046,7 @@ public class TurnEngine implements Runnable
                QContext.init(runtime.getQInstance(), session);
                permits.acquire();
                startedNanos.set(index, System.nanoTime());
+               LOG.info("Assistant tool call started", logPair("turnId", turn.getId()), logPair("tool", call.getName()));
                try
                {
                   if(!running.isCancelled())
@@ -984,6 +1095,9 @@ public class TurnEngine implements Runnable
                finally
                {
                   permits.release();
+                  LOG.info("Assistant tool call finished", logPair("turnId", turn.getId()), logPair("tool", call.getName()),
+                     logPair("outcome", results[index] == null || results[index].getOutcome() == null ? null : results[index].getOutcome().name()),
+                     logPair("durationMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos.get(index))));
                }
             }
             catch(InterruptedException e)
@@ -1287,12 +1401,74 @@ public class TurnEngine implements Runnable
    /*******************************************************************************
     ** Persist the message, turn, conversation and usage; emit the end events.
     *******************************************************************************/
-   private synchronized void finish(String status, String stopReason, String errorCode, String errorText)
+   private void finish(String status, String stopReason, String errorCode, String errorText)
    {
       if(!running.tryFinalize())
       {
          return;
       }
+      LOG.info("Assistant turn finalizing", logPair("turnId", turn.getId()), logPair("status", status), logPair("errorCode", errorCode),
+         logPair("phase", running.getPhase()), logPair("cancelReason", running.getCancelReason()));
+      startFinalizeGuard(status, stopReason, errorCode, errorText);
+      synchronized(this)
+      {
+         finishLocked(status, stopReason, errorCode, errorText);
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** The user must never wait on the database to be told the turn is over.
+    ** finish() persists the transcript, the message and the terminal row before
+    ** it sends message.end (the panel reloads the conversation at once), and a
+    ** database that stopped answering would hold it there forever with the
+    ** panel on "Thinking". If finish() has not completed within the
+    ** force-finalize grace period, end the live stream from here, without
+    ** touching the database or the engine's monitor: an error event with the
+    ** reason, then message.end. The terminal row is left for lease recovery.
+    *******************************************************************************/
+   private void startFinalizeGuard(String status, String stopReason, String errorCode, String errorText)
+   {
+      long graceMillis = config.getTurnForceFinalizeGraceSeconds() * 1000L;
+      Thread.ofVirtual().name("assistant-finalize-guard-" + turn.getId()).start(() ->
+      {
+         try
+         {
+            if(finishedLatch.await(graceMillis, TimeUnit.MILLISECONDS) || !streamEnded.compareAndSet(false, true))
+            {
+               return;
+            }
+            LOG.warn("Assistant turn could not be saved in time; ending the stream without it (database not answering?)", logPair("turnId", turn.getId()),
+               logPair("status", status), logPair("errorCode", errorCode), logPair("graceSeconds", config.getTurnForceFinalizeGraceSeconds()));
+            TurnEventLog log = running.getLog();
+            if(errorCode != null && !errorEmitted.get())
+            {
+               String message = StringUtils.hasContent(errorText) ? errorText : "Something went wrong while answering. Try again.";
+               log.append(TurnEvent.ERROR, map("code", errorCode, "message", message));
+            }
+            log.append(TurnEvent.MESSAGE_END, map("messageId", assistantMessage.getId(), "status", status, "stopReason", stopReason));
+            log.close();
+         }
+         catch(InterruptedException e)
+         {
+            Thread.currentThread().interrupt();
+         }
+         catch(Exception | Error e)
+         {
+            LOG.warn("Assistant finalize guard failed", hipaaSafe(e), logPair("turnId", turn.getId()));
+            running.getLog().close();
+         }
+      });
+   }
+
+
+
+   /*******************************************************************************
+    ** The body of finish(), under the engine's monitor.
+    *******************************************************************************/
+   private void finishLocked(String status, String stopReason, String errorCode, String errorText)
+   {
       TranscriptRedactor previousTranscript = TranscriptRedactor.current();
       try
       {
@@ -1421,6 +1597,7 @@ public class TurnEngine implements Runnable
       finally
       {
          finished = true;
+         finishedLatch.countDown();
          running.getLog().close();
          safely(() ->
          {
@@ -1558,6 +1735,25 @@ public class TurnEngine implements Runnable
       if(finished)
       {
          return;
+      }
+      ///////////////////////////////////////////////////////////////////////
+      // the finalize guard may already have ended the stream; nothing may //
+      // follow its message.end, and message.end is sent exactly once      //
+      ///////////////////////////////////////////////////////////////////////
+      if(TurnEvent.MESSAGE_END.equals(type))
+      {
+         if(!streamEnded.compareAndSet(false, true))
+         {
+            return;
+         }
+      }
+      else if(streamEnded.get())
+      {
+         return;
+      }
+      if(TurnEvent.ERROR.equals(type))
+      {
+         errorEmitted.set(true);
       }
       toPersist.add(running.getLog().append(type, data));
    }
