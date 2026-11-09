@@ -27,6 +27,7 @@ import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.api.AssistantApi;
 import com.kingsrook.qbits.assistant.engine.RunningTurn;
 import com.kingsrook.qbits.assistant.engine.TurnEvent;
+import com.kingsrook.qbits.assistant.model.AssistantConversation;
 import com.kingsrook.qbits.assistant.model.AssistantMessage;
 import com.kingsrook.qbits.assistant.model.AssistantToolCall;
 import com.kingsrook.qbits.assistant.persistence.AssistantStore;
@@ -49,6 +50,8 @@ public class TurnRunner
    private final AssistantQBitConfig config;
 
    private List<AssistantMessage> messagesAtEnd = List.of();
+   private AssistantConversation  conversationAtEnd;
+   private List<AssistantToolCall> toolCallsAtEnd = List.of();
 
 
 
@@ -175,6 +178,8 @@ public class TurnRunner
          if(batch.stream().anyMatch(e -> TurnEvent.MESSAGE_END.equals(e.getType())))
          {
             messagesAtEnd = messagesOf(userId, convId);
+            conversationAtEnd = conversationOf(userId, convId);
+            toolCallsAtEnd = toolCalls(userId, running.getTurnId());
          }
          if(!batch.isEmpty())
          {
@@ -209,6 +214,44 @@ public class TurnRunner
    public List<AssistantMessage> messagesAtEnd()
    {
       return (messagesAtEnd);
+   }
+
+
+
+   /*******************************************************************************
+    ** The conversation row as stored the moment message.end was seen.
+    *******************************************************************************/
+   public AssistantConversation conversationAtEnd()
+   {
+      return (conversationAtEnd);
+   }
+
+
+
+   /*******************************************************************************
+    ** The audited tool calls as stored the moment message.end was seen.
+    *******************************************************************************/
+   public List<AssistantToolCall> toolCallsAtEnd()
+   {
+      return (toolCallsAtEnd);
+   }
+
+
+
+   /*******************************************************************************
+    ** One conversation of the user, read as the user.
+    *******************************************************************************/
+   private AssistantConversation conversationOf(String userId, Integer conversationId) throws Exception
+   {
+      QContext.init(qInstance, AssistantTestFixture.ownerSession(userId, config));
+      try
+      {
+         return (new AssistantStore().getConversation(userId, conversationId));
+      }
+      finally
+      {
+         QContext.clear();
+      }
    }
 
 
