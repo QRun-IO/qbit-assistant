@@ -407,6 +407,29 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
 
 
    /*******************************************************************************
+    ** A tool of an optional UI API extension (analyze_records: the data-analysis
+    ** pivot) is neither offered nor invocable where the extension is not
+    ** registered: the model never sees it, and a call is refused before any request.
+    *******************************************************************************/
+   @Test
+   void extensionToolsNeedTheirExtension()
+   {
+      UiApiTestServer.serve(qInstance, config);
+      assertThat(config.getRuntime().getContextBuilder().toolNames()).doesNotContainAnyElementsOf(UiApiToolbox.EXTENSION_OPERATIONS.keySet());
+      assertThat(UiApiToolbox.OPERATIONS.keySet()).doesNotContainAnyElementsOf(UiApiToolbox.EXTENSION_OPERATIONS.keySet());
+      for(String[] operation : UiApiToolbox.EXTENSION_OPERATIONS.values())
+      {
+         assertThat(config.getRuntime().getUiApiGateway().isInvocable(operation[0], operation[1])).as(operation[0] + " " + operation[1]).isFalse();
+      }
+      UiApiToolbox.Outcome outcome = tool(AssistantTestFixture.ADMIN, null, AnalysisTools.ANALYZE_RECORDS, input("table", "blog_post", "groupBy", List.of(Map.of("field", "status")), "filter", filter("AND")));
+      assertThat(outcome.getResult().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
+      assertThat(outcome.getHttpStatus()).as("no request is made").isNull();
+      assertThat(outcome.getResult().getModelContent()).contains("not a spec'd UI API operation");
+   }
+
+
+
+   /*******************************************************************************
     ** The policy narrows the tools, and caps rows.
     *******************************************************************************/
    @Test

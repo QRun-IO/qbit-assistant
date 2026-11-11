@@ -232,6 +232,10 @@ class AnalysisToolsTest extends BaseAssistantTest
    void aTurnAnswersByFormat() throws Exception
    {
       assertThat(config.getRuntime().getContextBuilder().toolNames()).contains(AnalysisTools.ANALYZE_RECORDS);
+      for(String[] operation : UiApiToolbox.EXTENSION_OPERATIONS.values())
+      {
+         assertThat(config.getRuntime().getUiApiGateway().isInvocable(operation[0], operation[1])).as(operation[0] + " " + operation[1]).isTrue();
+      }
 
       provider.thenToolUse(AnalysisTools.ANALYZE_RECORDS, input("table", AnalysisTestFixture.TABLE, "groupBy", List.of(Map.of("field", "format")),
             "filter", filter("AND", "printedAt", "GREATER_THAN_OR_EQUALS", List.of("NOW-1 DAYS"))))

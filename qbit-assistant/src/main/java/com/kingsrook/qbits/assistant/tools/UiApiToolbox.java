@@ -125,7 +125,13 @@ public class UiApiToolbox
       Map.entry(RECORD_HISTORY, new String[] {"POST", "/table/{tableName}/query"}),
       Map.entry(CREATE_RECORD, new String[] {"POST", "/table/{tableName}"}),
       Map.entry(UPDATE_RECORD, new String[] {"PATCH", "/table/{tableName}/{primaryKey}"}),
-      Map.entry(DELETE_RECORD, new String[] {"DELETE", "/table/{tableName}/{primaryKey}"}),
+      Map.entry(DELETE_RECORD, new String[] {"DELETE", "/table/{tableName}/{primaryKey}"}));
+
+   /////////////////////////////////////////////////////////////////////////
+   // tools whose operation belongs to an optional UI API extension: they //
+   // are offered, and invocable, only where that extension is registered //
+   /////////////////////////////////////////////////////////////////////////
+   public static final Map<String, String[]> EXTENSION_OPERATIONS = Map.ofEntries(
       Map.entry(AnalysisTools.ANALYZE_RECORDS, new String[] {"POST", AnalysisTools.PIVOT_PATH}));
 
    public static final int DEFAULT_LIMIT = 20;
@@ -458,7 +464,7 @@ public class UiApiToolbox
       long         started = System.nanoTime();
       try
       {
-         String[] operation = OPERATIONS.get(toolName);
+         String[] operation = OPERATIONS.containsKey(toolName) ? OPERATIONS.get(toolName) : EXTENSION_OPERATIONS.get(toolName);
          if(operation == null)
          {
             throw (AiToolException.invalidInput("Unknown tool \"" + toolName + "\". Use only the tools provided."));
