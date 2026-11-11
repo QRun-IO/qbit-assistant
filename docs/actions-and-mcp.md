@@ -49,7 +49,7 @@ Read on 2026-11-11 at these refs. Section 13 names the file behind each statemen
 | Budgets | Records (`assistant_budget`), per person and shared, read at every question and before every model call. `GET /assistant/config` returns the person's own budgets since extension 1.8.0. The panel does not show them (it vendors extension 1.5.0). |
 | Tool dispatch | `TurnEngine.executeTools` chooses the tool family with an if-chain (presenter, kernel, knowledge, bulk load, toolbox) and `AssistantApi.confirmAction` repeats the choice for confirmed actions. There is no registry, and execution is tied to a chat turn. |
 | MCP | Nothing serves the assistant's tools over MCP. |
-| Panel write switch | The panel has a Read-only / Write switch driven by `features.writeMode`. The backend never sends that feature and has no conversation write mode, so the switch never appears. |
+| Panel write switch | The panel has a Read-only / Write switch driven by `features.writeMode`. The backend on `develop` never sends that feature and has no conversation write mode (an open draft, #21, would add one), so the switch never appears. |
 
 ## 1. Goals and non-goals
 
@@ -224,9 +224,11 @@ when a policy row has it false, and the policy record screen marks the field as 
 design's "auto-confirm low-risk writes" (owner decision W, 2026-10-13) is withdrawn with it. Both are
 recorded in section 11 as changes to earlier owner decisions, because they are.
 
-The per-conversation Read-only / Write switch from the same decision W was never built in the backend. It
-is not needed: a person who does not want a change does not confirm the card. The dead switch is removed
-from the panel (section 8).
+The per-conversation Read-only / Write switch from the same decision W is not on `develop`. It exists only
+as an open draft pull request in this repository (#21, write mode and auto-confirm rules). It is not
+needed: a person who does not want a change does not confirm the card. If decision D1 is confirmed, that
+pull request is closed rather than merged, and the switch, which never appears because the backend does
+not enable it, is removed from the panel (section 8).
 
 ### 3.4 The confirmation card
 
