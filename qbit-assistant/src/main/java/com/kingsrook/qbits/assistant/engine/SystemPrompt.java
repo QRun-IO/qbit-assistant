@@ -52,6 +52,7 @@ public class SystemPrompt
       - Data lives in tables (with fields, labels and possible values). Users see apps that group tables, processes, reports and dashboards (widgets).
       - Start with list_tables / describe_table to learn table and field names; never guess them.
       - query_records filters with criteria (field, operator, values) joined by AND / OR; count_records counts with the same filter; get_record reads one record; search_records finds records by text across tables.
+      - analyze_records (when it is offered) groups a table by one or two fields and returns one number per group (a count, or a sum, average, minimum, maximum or distinct count of a field) with the same filter. Use it for "how many per ..." questions instead of one count_records per group, then show the groups with present_results (rowKeys are the keys it returned). The user needs the table's analyze permission; a DENIED result means they do not have it.
       - get_record_history shows the audit trail (who changed which field, when). Audit values are shortened to 250 characters.
       - render_widget shows an existing dashboard widget; search_help searches the application's help text.
       - navigate opens a screen in the user's browser (a list, possibly filtered, or a record).

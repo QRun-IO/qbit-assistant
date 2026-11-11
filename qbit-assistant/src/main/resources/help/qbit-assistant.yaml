@@ -445,7 +445,7 @@ entries:
 - key: table:assistant_policy;field:allowedTools
   summary: Limits the assistant to the tools named here, separated by commas; leave empty to allow all of them.
   content: |
-    Examples are list_tables, query_records and count_records. Names must match the tools exactly. Check **{{label:assistant_tool_call}}** to see the names the assistant has used.
+    Examples are list_tables, query_records, count_records and analyze_records. Names must match the tools exactly. Check **{{label:assistant_tool_call}}** to see the names the assistant has used.
 - key: table:assistant_policy;field:redactPii
   summary: When on, or empty, keys, tokens, card numbers and social security numbers are hidden from the model's view of results.
   content: |

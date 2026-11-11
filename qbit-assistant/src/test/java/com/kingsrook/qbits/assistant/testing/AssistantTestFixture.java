@@ -99,6 +99,17 @@ public class AssistantTestFixture
     *******************************************************************************/
    public static QInstance build(AssistantQBitConfig config) throws Exception
    {
+      return (build(config, null));
+   }
+
+
+
+   /*******************************************************************************
+    ** The same, with more metadata added (and seeded by the caller afterwards)
+    ** before the QBit is produced and the instance validated: e.g. another qbit.
+    *******************************************************************************/
+   public static QInstance build(AssistantQBitConfig config, InstanceCustomizer customizer) throws Exception
+   {
       config.setRegisterShutdownHook(false);
       MemoryRecordStore.fullReset();
       QContext.clear();
@@ -158,6 +169,11 @@ public class AssistantTestFixture
          .withChild(qInstance.getTable("media"))
          .withChild(qInstance.getTable("analytics_daily_stat")));
 
+      if(customizer != null)
+      {
+         customizer.customize(qInstance);
+      }
+
       config.setBackendName(BACKEND);
       new AssistantQBitProducer().withQBitConfig(config).produce(qInstance);
 
@@ -170,9 +186,23 @@ public class AssistantTestFixture
 
 
    /*******************************************************************************
-    **
+    ** More metadata for one test class's instance.
     *******************************************************************************/
-   private static QTableMetaData table(String name, String label, String labelField)
+   @FunctionalInterface
+   public interface InstanceCustomizer
+   {
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      void customize(QInstance qInstance) throws Exception;
+   }
+
+
+
+   /*******************************************************************************
+    ** A fixture table: memory backend, CRUD permissions, id and dates.
+    *******************************************************************************/
+   public static QTableMetaData table(String name, String label, String labelField)
    {
       return (new QTableMetaData()
          .withName(name)
@@ -301,6 +331,13 @@ public class AssistantTestFixture
       {
          session.withSecurityKeyValue(AssistantMetaDataBuilder.allAccessKeyName(AssistantQBitConfig.DEFAULT_OWNER_KEY_TYPE), true);
       }
+      if(userId.startsWith("reporter") || userId.startsWith("viewer"))
+      {
+         ///////////////////////////////////////////////////////////////////////
+         // the data-analysis qbit's owner key, as a host's sign-in sets it   //
+         ///////////////////////////////////////////////////////////////////////
+         session.withSecurityKeyValue("data_analysis_user", userId);
+      }
       return (session);
    }
 
@@ -312,6 +349,8 @@ public class AssistantTestFixture
     **   analyst-*  assistant + read on analytics_daily_stat only
     **   limited-*  assistant only (no table reads at all)
     **   admin-*    assistant + assistant.admin + everything
+    **   reporter-* assistant + read and analyze on print_job + their own saved analyses (AnalysisTestFixture)
+    **   viewer-*   assistant + read on print_job, without analyze
     **   seeder-*   everything (fixture seeding)
     **   anything else: nothing
     *******************************************************************************/
@@ -319,9 +358,18 @@ public class AssistantTestFixture
    {
       Set<String> permissions = new HashSet<>();
       boolean     all         = userId.startsWith("seeder") || userId.startsWith("admin");
-      if(all || userId.startsWith("editor") || userId.startsWith("analyst") || userId.startsWith("limited"))
+      if(all || userId.startsWith("editor") || userId.startsWith("analyst") || userId.startsWith("limited") || userId.startsWith("reporter") || userId.startsWith("viewer"))
       {
          permissions.add(AssistantQBitConfig.ACCESS_PERMISSION);
+      }
+      if(userId.startsWith("reporter") || userId.startsWith("viewer"))
+      {
+         permissions.add("print_job.read");
+      }
+      if(userId.startsWith("reporter"))
+      {
+         permissions.add("print_job.analyze");
+         permissions.addAll(List.of("data_analysis.saved.read", "data_analysis.saved.insert", "data_analysis.saved.edit", "data_analysis.saved.delete"));
       }
       if(all)
       {

@@ -80,6 +80,14 @@
          <artifactId>archunit-junit5</artifactId>
          <scope>test</scope>
       </dependency>
+      <!-- The analysis tools call the data-analysis qbit's UI API extension (pivot, saved analyses, schedules). -->
+      <!-- Tests run against the real qbit, at the version Forge pins, so the contract is the released one.   -->
+      <dependency>
+         <groupId>com.kingsrook.qbits</groupId>
+         <artifactId>qbit-data-analysis</artifactId>
+         <version>0.1.0-RC.7</version>
+         <scope>test</scope>
+      </dependency>
       <!-- AssistantDefaultsChangelogTest runs the shipped seed changelog against H2 (PostgreSQL mode). -->
       <dependency>
          <groupId>com.h2database</groupId>
