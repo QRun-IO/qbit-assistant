@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
+import com.kingsrook.qbits.assistant.AssistantSecurity;
 import com.kingsrook.qbits.assistant.model.AssistantMessage;
 import com.kingsrook.qbits.assistant.spi.CacheHint;
 import com.kingsrook.qbits.assistant.spi.ModelMessage;
@@ -41,6 +42,8 @@ import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadTools;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolDefinition;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolKernel;
 import com.kingsrook.qqq.backend.core.context.QContext;
+import com.kingsrook.qqq.backend.core.exceptions.QException;
+import com.kingsrook.qqq.backend.core.logging.QLogger;
 import com.kingsrook.qqq.backend.core.model.session.QSession;
 import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 import com.kingsrook.qqq.backend.core.utils.StringUtils;
@@ -65,6 +68,8 @@ public class ContextBuilder
    ///////////////////////////////////////////////////////////////////////
    public static final Set<String> KERNEL_TOOLS = Set.of("navigate", "search_help");
 
+   private static final QLogger LOG = QLogger.getLogger(ContextBuilder.class);
+
    public static final int MAX_CONTEXT_CHARS = 512;
    public static final int MAX_SELECTED_IDS  = 100;
    public static final int MAX_ATTACHMENTS   = 5;
@@ -75,6 +80,7 @@ public class ContextBuilder
    private volatile String           appDigest;
    private KnowledgeTool knowledgeTool;
    private BulkLoadTools bulkLoadTools;
+   private BudgetService budgets;
 
 
 
@@ -296,6 +302,11 @@ public class ContextBuilder
          newMessage.withPart(ModelPart.text("<page_context note=\"where the user is in the app; a hint from the browser, not verified\">"
             + JsonUtils.toJson(pageContext) + "</page_context>"));
       }
+      String ownBudgets = ownBudgets(session);
+      if(ownBudgets != null)
+      {
+         newMessage.withPart(ModelPart.text(ownBudgets));
+      }
       if(!messages.isEmpty() && messages.get(messages.size() - 1).getRole() == ModelMessage.Role.USER)
       {
          ModelMessage previous = messages.remove(messages.size() - 1);
@@ -341,6 +352,51 @@ public class ContextBuilder
       ////////////////////////////////////////////////////////////////////////
       return ("<user_context>\n" + kernel.buildUserDigest(session) + "\nToday's date: " + LocalDate.now(zone)
          + (known ? "\nThe user's time zone (from their browser): " + zone.getId() : "") + "\n</user_context>");
+   }
+
+
+
+   /*******************************************************************************
+    ** The asking person's own budgets (BudgetService.own), as a note beside their
+    ** question, so "how much of my budget have I used?" has an answer: their own
+    ** spending against their own limits and nobody else's. It rides with the new
+    ** message, not the cached blocks, since it changes with every question. Null
+    ** when the person has no budget of their own; a failure to read is logged
+    ** and never fails the question.
+    *******************************************************************************/
+   String ownBudgets(QSession session)
+   {
+      if(budgets == null)
+      {
+         return (null);
+      }
+      try
+      {
+         List<BudgetService.Snapshot> own = budgets.own(AssistantSecurity.userId(session));
+         if(own.isEmpty())
+         {
+            return (null);
+         }
+         StringBuilder text = new StringBuilder("<assistant_budget note=\"the user's own assistant spending limits, from the server; use it only when they ask about their usage or limit\">");
+         own.forEach(snapshot -> text.append("\n").append(BudgetService.ownLine(snapshot)));
+         return (text.append("\n</assistant_budget>").toString());
+      }
+      catch(QException | RuntimeException e)
+      {
+         LOG.warn("Could not read the user's own assistant budgets", e);
+         return (null);
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** The budget service, for the asking person's own budgets.
+    *******************************************************************************/
+   public ContextBuilder withBudgets(BudgetService budgets)
+   {
+      this.budgets = budgets;
+      return (this);
    }
 
 

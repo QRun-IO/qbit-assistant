@@ -62,6 +62,7 @@ import com.kingsrook.qqq.backend.core.actions.tables.QueryAction;
 import com.kingsrook.qqq.backend.core.actions.tables.UpdateAction;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.exceptions.QException;
+import com.kingsrook.qqq.backend.core.model.actions.AbstractActionInput;
 import com.kingsrook.qqq.backend.core.model.actions.tables.ActionFlag;
 import com.kingsrook.qqq.backend.core.model.actions.tables.count.CountInput;
 import com.kingsrook.qqq.backend.core.model.actions.tables.delete.DeleteInput;
@@ -84,6 +85,22 @@ import com.kingsrook.qqq.backend.core.utils.CollectionUtils;
  ** session (the record locks on userId then confine every call to the user's
  ** own rows). Queries also filter on userId explicitly, so an admin's
  ** all-access key never mixes other users' conversations into the panel.
+ **
+ ** Every call is the assistant's own service code and is marked as such
+ ** (withPermissionBypass), so a host that enforces table permissions inside
+ ** core actions (QInstance.enforcePermissionsInCoreActions) does not ask the
+ ** person for assistant.admin when the assistant reads its policy, providers,
+ ** models, prices, budgets and data access settings to decide, or writes that
+ ** person's messages, tool calls, pending actions and usage. Only the table
+ ** permission check is skipped, and only for these calls:
+ **  - the session stays the person's, so a write is attributed to them and the
+ **    owner record locks still keep every other person's rows out (core does
+ **    not relax record locks for a bypass);
+ **  - the tables' permission rules are unchanged, so the tables stay closed to
+ **    that person in the UI, the UI API and the assistant's tools;
+ **  - who may call is decided before the store is reached: the assistant API
+ **    requires assistant access for every operation, and the save rules of the
+ **    budgets and overrides require assistant.admin themselves.
  **
  ** This is the only package allowed to call QQQ data actions (ArchUnit).
  *******************************************************************************/
@@ -111,11 +128,25 @@ public class AssistantStore
 
    private static final Map<String, Object> USAGE_LOCKS = new ConcurrentHashMap<>();
 
+   static final String TRUSTED_REASON = "Assistant store: the assistant's own tables, behind the assistant API's access check; owner record locks still apply.";
+
 
 
    /////////////////////////////////////////////////////////////////////////////
    // generic helpers                                                         //
    /////////////////////////////////////////////////////////////////////////////
+
+   /*******************************************************************************
+    ** Mark a store call as the assistant's own service code (see the class
+    ** comment). The reason is what core logs when it applies the bypass.
+    *******************************************************************************/
+   private static <T extends AbstractActionInput> T trusted(T input)
+   {
+      input.withPermissionBypass(TRUSTED_REASON);
+      return (input);
+   }
+
+
 
    /*******************************************************************************
     ** The store only ever touches the QBit's own tables (assistant_*): the
@@ -137,7 +168,7 @@ public class AssistantStore
    public <T extends QRecordEntity> List<T> query(String tableName, QQueryFilter filter, Class<T> entityClass) throws QException
    {
       requireOwnTable(tableName);
-      List<QRecord> records = new QueryAction().execute(new QueryInput(tableName).withFilter(filter)).getRecords();
+      List<QRecord> records = new QueryAction().execute(trusted(new QueryInput(tableName)).withFilter(filter)).getRecords();
       List<T>       result  = new ArrayList<>();
       for(QRecord record : CollectionUtils.nonNullList(records))
       {
@@ -155,7 +186,7 @@ public class AssistantStore
    public <T extends QRecordEntity> T insert(T entity) throws QException
    {
       requireOwnTable(entity.tableName());
-      InsertOutput output = new InsertAction().execute(new InsertInput(entity.tableName()).withRecord(cryptRecord(entity.tableName(), entity.toQRecord(), true)));
+      InsertOutput output = new InsertAction().execute(trusted(new InsertInput(entity.tableName())).withRecord(cryptRecord(entity.tableName(), entity.toQRecord(), true)));
       QRecord      record = output.getRecords().get(0);
       if(CollectionUtils.nullSafeHasContents(record.getErrors()))
       {
@@ -183,7 +214,7 @@ public class AssistantStore
    {
       requireOwnTable(entity.tableName());
       rememberTranscript(entity.tableName(), entity.toQRecord(), entity.toQRecord().getValue("id"));
-      UpdateOutput output = new UpdateAction().execute(new UpdateInput(entity.tableName()).withRecord(cryptRecord(entity.tableName(), entity.toQRecord(), true)));
+      UpdateOutput output = new UpdateAction().execute(trusted(new UpdateInput(entity.tableName())).withRecord(cryptRecord(entity.tableName(), entity.toQRecord(), true)));
       QRecord      record = output.getRecords().get(0);
       if(CollectionUtils.nullSafeHasContents(record.getErrors()))
       {
@@ -200,7 +231,7 @@ public class AssistantStore
    {
       requireOwnTable(tableName);
       rememberTranscript(tableName, record, record.getValue("id"));
-      UpdateOutput output = new UpdateAction().execute(new UpdateInput(tableName).withRecord(cryptRecord(tableName, record, true)));
+      UpdateOutput output = new UpdateAction().execute(trusted(new UpdateInput(tableName)).withRecord(cryptRecord(tableName, record, true)));
       QRecord      result = output.getRecords().get(0);
       if(CollectionUtils.nullSafeHasContents(result.getErrors()))
       {
@@ -221,7 +252,7 @@ public class AssistantStore
    public void delete(String tableName, QQueryFilter filter) throws QException
    {
       requireOwnTable(tableName);
-      new DeleteAction().execute(new DeleteInput(tableName).withQueryFilter(filter));
+      new DeleteAction().execute(trusted(new DeleteInput(tableName)).withQueryFilter(filter));
    }
 
 
@@ -743,7 +774,7 @@ public class AssistantStore
       {
          records.add(new QRecord().withValue("id", call.getId()).withValue("resultJson", null));
       }
-      new UpdateAction().execute(new UpdateInput(AssistantToolCall.TABLE_NAME).withRecords(records));
+      new UpdateAction().execute(trusted(new UpdateInput(AssistantToolCall.TABLE_NAME)).withRecords(records));
       return (calls.size());
    }
 
@@ -764,7 +795,7 @@ public class AssistantStore
       }
       List<Serializable> ids = new ArrayList<>();
       events.forEach(e -> ids.add(e.getId()));
-      new DeleteAction().execute(new DeleteInput(AssistantTurnEvent.TABLE_NAME).withPrimaryKeys(ids));
+      new DeleteAction().execute(trusted(new DeleteInput(AssistantTurnEvent.TABLE_NAME)).withPrimaryKeys(ids));
       return (events.size());
    }
 
@@ -776,7 +807,7 @@ public class AssistantStore
     *******************************************************************************/
    public int countClientErrorsSince(Instant since) throws QException
    {
-      Integer count = new CountAction().execute(new CountInput(AssistantClientError.TABLE_NAME)
+      Integer count = new CountAction().execute(trusted(new CountInput(AssistantClientError.TABLE_NAME))
          .withFilter(new QQueryFilter().withCriteria("createDate", QCriteriaOperator.GREATER_THAN_OR_EQUALS, since))).getCount();
       return (count == null ? 0 : count);
    }
@@ -797,7 +828,7 @@ public class AssistantStore
       }
       List<Serializable> ids = new ArrayList<>();
       errors.forEach(e -> ids.add(e.getId()));
-      new DeleteAction().execute(new DeleteInput(AssistantClientError.TABLE_NAME).withPrimaryKeys(ids));
+      new DeleteAction().execute(trusted(new DeleteInput(AssistantClientError.TABLE_NAME)).withPrimaryKeys(ids));
       return (errors.size());
    }
 
@@ -923,7 +954,7 @@ public class AssistantStore
    public List<QRecord> queryRecords(String tableName, QQueryFilter filter, int limit) throws QException
    {
       requireOwnTable(tableName);
-      List<QRecord> records = new QueryAction().execute(new QueryInput(tableName).withFilter(filter.withLimit(limit))).getRecords();
+      List<QRecord> records = new QueryAction().execute(trusted(new QueryInput(tableName)).withFilter(filter.withLimit(limit))).getRecords();
       return (records == null ? List.of() : records.stream().map(record -> cryptRecord(tableName, record, false)).toList());
    }
 
@@ -1160,7 +1191,7 @@ public class AssistantStore
     *******************************************************************************/
    public void scheduledUpdate(QRecord record) throws QException
    {
-      UpdateOutput output = new UpdateAction().execute(new UpdateInput(AssistantScheduledTask.TABLE_NAME)
+      UpdateOutput output = new UpdateAction().execute(trusted(new UpdateInput(AssistantScheduledTask.TABLE_NAME))
          .withRecord(record).withFlag(ScheduledWrite.INTERNAL));
       if(CollectionUtils.nullSafeHasContents(output.getRecords().get(0).getErrors()))
       {
