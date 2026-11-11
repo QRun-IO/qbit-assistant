@@ -212,6 +212,20 @@ components:
             \ only when this session may query that table."
           nullable: true
           type: "string"
+        budgets:
+          description: "Since 1.8.0: this user's own budgets with what this user has\
+            \ used in the current period: the ones scoped to the user or to a permission\
+            \ the user holds. Budgets shared by several people are not listed. Present\
+            \ when the user may use the assistant; empty when the user has no budget\
+            \ of their own."
+          items:
+            additionalProperties: true
+            description: "name, period (DAY, WEEK or MONTH, in UTC), metric (COST_USD\
+              \ or TOKENS), used, limit (null while an override makes it unlimited),\
+              \ percent, state (OK, WARNED, DOWNGRADED, STOPPED or UNLIMITED), startsAgainAt\
+              \ (ISO-8601 instant) and text (the same as one sentence)."
+            type: "object"
+          type: "array"
       type: "object"
     AssistantConversationDetailResponseV1:
       description: "A conversation and a page of its messages, oldest first."
@@ -476,7 +490,7 @@ info:
   description: "QQQ Assistant: conversations, streamed turns, feedback, pending actions\
     \ and data access explanations"
   title: "QQQ Middleware API extension: assistant"
-  version: "1.7.0"
+  version: "1.8.0"
 openapi: "3.0.3"
 paths:
   /qqq/v1/assistant/config:
