@@ -46,8 +46,12 @@ import com.kingsrook.qqq.backend.core.alerts.AlertSeverity;
 import com.kingsrook.qqq.backend.core.alerts.AlertSignal;
 import com.kingsrook.qqq.backend.core.alerts.AlertsInstanceMetaData;
 import com.kingsrook.qqq.backend.core.alerts.LoggingAlertSink;
+import com.kingsrook.qqq.backend.core.actions.permissions.PermissionsHelper;
+import com.kingsrook.qqq.backend.core.actions.permissions.TablePermissionSubType;
 import com.kingsrook.qqq.backend.core.context.QContext;
+import com.kingsrook.qqq.backend.core.exceptions.QPermissionDeniedException;
 import com.kingsrook.qqq.backend.core.model.actions.tables.query.QQueryFilter;
+import com.kingsrook.qqq.backend.core.model.actions.tables.update.UpdateInput;
 import com.kingsrook.qqq.backend.core.model.data.QRecord;
 import com.kingsrook.qqq.backend.core.model.metadata.code.InitializableViaCodeReference;
 import com.kingsrook.qqq.backend.core.model.metadata.code.QCodeReference;
@@ -334,6 +338,185 @@ class BudgetServiceTest extends BaseAssistantTest
       usage(50, Instant.parse("2026-10-01T00:00:00Z"));
       usage(500, Instant.parse("2026-11-01T00:00:00Z"));
       assertThat(service(new ArrayList<>()).snapshot(budget, USER).used()).isEqualByComparingTo("50");
+   }
+
+
+
+   /*******************************************************************************
+    ** Everyone's weekly spending limit, 500 US dollars, refusing at the limit.
+    *******************************************************************************/
+   private AssistantBudget weekly() throws Exception
+   {
+      return (store().insert(new AssistantBudget().withName("Everyone, a week").withScopeType("INSTANCE").withPeriod("WEEK")
+         .withMetric("COST_USD").withLimitValue(BigDecimal.valueOf(500)).withAtLimitAction("STOP").withHardCeilingPercent(100)));
+   }
+
+
+
+   /*******************************************************************************
+    ** The evaluator at a given instant.
+    *******************************************************************************/
+   private BudgetService serviceAt(String instant)
+   {
+      return (new BudgetService(store(), config.getRuntime().getProviderService(), Clock.fixed(Instant.parse(instant), ZoneOffset.UTC)));
+   }
+
+
+
+   /*******************************************************************************
+    ** A week is the ISO week in UTC: Monday 00:00:00 UTC up to the next Monday
+    ** 00:00:00 UTC. NOW is Tuesday 2026-10-13, so its week starts on Monday
+    ** 2026-10-12. The last second of Sunday belongs to the week before; the
+    ** first instant of the next Monday belongs to the week after.
+    *******************************************************************************/
+   @Test
+   void weekRunsFromMondayToMondayInUtc() throws Exception
+   {
+      AssistantBudget budget = weekly();
+      usage(1_000_000, Instant.parse("2026-10-11T23:59:59Z"));
+      usage(20_000_000, Instant.parse("2026-10-12T00:00:00Z"));
+      usage(300_000_000, Instant.parse("2026-10-18T23:59:59Z"));
+      usage(4_000_000_000L, Instant.parse("2026-10-19T00:00:00Z"));
+
+      BudgetService.Snapshot week = service(new ArrayList<>()).snapshot(budget, USER);
+      assertThat(week.periodStart()).isEqualTo(Instant.parse("2026-10-12T00:00:00Z"));
+      assertThat(BudgetService.periodEnd("WEEK", week.periodStart())).isEqualTo(Instant.parse("2026-10-19T00:00:00Z"));
+      assertThat(week.used()).as("Monday 00:00:00 through Sunday 23:59:59 UTC").isEqualByComparingTo("320");
+
+      assertThat(serviceAt("2026-10-11T23:59:59Z").snapshot(budget, USER).used()).as("the week before").isEqualByComparingTo("1");
+      assertThat(serviceAt("2026-10-18T23:59:59Z").snapshot(budget, USER).periodStart()).isEqualTo(Instant.parse("2026-10-12T00:00:00Z"));
+      BudgetService.Snapshot next = serviceAt("2026-10-19T00:00:00Z").snapshot(budget, USER);
+      assertThat(next.periodStart()).as("the count starts again on Monday at 00:00 UTC").isEqualTo(Instant.parse("2026-10-19T00:00:00Z"));
+      assertThat(next.used()).isEqualByComparingTo("4000");
+
+      // Sunday 21:00 in Chicago is already Monday in UTC: the week is UTC's, not the reader's
+      assertThat(BudgetService.periodStart("WEEK", Instant.parse("2026-10-19T02:00:00Z"))).isEqualTo(Instant.parse("2026-10-19T00:00:00Z"));
+      assertThat(BudgetService.periodStart("WEEK", Instant.parse("2026-12-31T12:00:00Z"))).as("a week spans the turn of a month and a year")
+         .isEqualTo(Instant.parse("2026-12-28T00:00:00Z"));
+      assertThat(BudgetService.periodEnd("WEEK", Instant.parse("2026-12-28T00:00:00Z"))).isEqualTo(Instant.parse("2027-01-04T00:00:00Z"));
+      assertThat(BudgetService.periodStart("DAY", NOW)).isEqualTo(Instant.parse("2026-10-13T00:00:00Z"));
+      assertThat(BudgetService.periodStart("MONTH", NOW)).isEqualTo(Instant.parse("2026-10-01T00:00:00Z"));
+      assertThat(BudgetService.periodEnd("MONTH", Instant.parse("2026-10-01T00:00:00Z"))).isEqualTo(Instant.parse("2026-11-01T00:00:00Z"));
+   }
+
+
+
+   /*******************************************************************************
+    ** Cost is counted in micro-USD, millionths of a dollar, and a limit is in
+    ** dollars: 499,999,999 micros are 499.999999 dollars, below a 500 dollar
+    ** limit; one micro more is the limit. At the limit the refusal says which
+    ** limit, how much, when it starts again and who can change it; a week later
+    ** nothing is refused.
+    *******************************************************************************/
+   @Test
+   void weeklyLimitRefusesAtFiveHundredDollarsAndStartsAgainOnMonday() throws Exception
+   {
+      AssistantBudget budget = weekly();
+      usage(499_999_999L, NOW);
+      BudgetService service = service(new ArrayList<>());
+      BudgetService.Snapshot below = service.snapshot(budget, USER);
+      assertThat(below.used()).isEqualByComparingTo("499.999999");
+      assertThat(below.state()).as("above the 80 percent warning, below the limit").isEqualTo("WARNED");
+      BudgetService.Decision warned = service.evaluate(USER, null, false, false);
+      assertThat(warned.stopped()).isFalse();
+      assertThat(warned.notices()).containsExactly("You have used 99% of the weekly assistant budget 'Everyone, a week'.");
+
+      usage(1L, NOW);
+      assertThat(service.snapshot(budget, USER).used()).isEqualByComparingTo("500");
+      BudgetService.Decision stopped = service.evaluate(USER, null, false, false);
+      assertThat(stopped.stopped()).isTrue();
+      assertThat(stopped.reason()).isEqualTo("The assistant has reached the weekly limit of $500.00 of the budget 'Everyone, a week'."
+         + " It starts again on Monday 19 October 2026 at 00:00 UTC. An administrator can raise the limit or grant an override.");
+
+      assertThat(serviceAt("2026-10-19T00:00:00Z").evaluate(USER, null, false, false).stopped()).as("the next week").isFalse();
+      assertThat(BudgetService.amount(budget, new BigDecimal("1234.5"))).isEqualTo("$1,234.50");
+      assertThat(BudgetService.amount(new AssistantBudget().withMetric("TOKENS"), new BigDecimal("1500000"))).isEqualTo("1,500,000 tokens");
+   }
+
+
+
+   /*******************************************************************************
+    ** A person who asks at the limit is refused before any model call: HTTP 429,
+    ** code BUDGET, and the sentence.
+    *******************************************************************************/
+   @Test
+   void aQuestionAtTheWeeklyLimitIsRefusedWithTheReason() throws Exception
+   {
+      weekly();
+      usage(500_000_000L, Instant.now());
+      assertThatThrownBy(() -> runner.run(USER, "Hello")).isInstanceOf(AssistantApiException.class)
+         .hasMessageStartingWith("The assistant has reached the weekly limit of $500.00 of the budget 'Everyone, a week'. It starts again on Monday ")
+         .hasMessageEndingWith(" at 00:00 UTC. An administrator can raise the limit or grant an override.").satisfies(e ->
+         {
+            assertThat(((AssistantApiException) e).getStatus()).isEqualTo(429);
+            assertThat(((AssistantApiException) e).getCode()).isEqualTo("BUDGET");
+         });
+   }
+
+
+
+   /*******************************************************************************
+    ** The limit is read from its row at every evaluation: an administrator's
+    ** change applies to the next one, on the same running service.
+    *******************************************************************************/
+   @Test
+   void aChangedLimitAppliesToTheNextEvaluation() throws Exception
+   {
+      AssistantBudget budget = weekly();
+      usage(500_000_000L, NOW);
+      BudgetService service = service(new ArrayList<>());
+      assertThat(service.evaluate(USER, null, false, false).stopped()).isTrue();
+
+      store().updateFields(AssistantBudget.TABLE_NAME, new QRecord().withValue("id", budget.getId()).withValue("limitValue", BigDecimal.valueOf(1000)));
+      BudgetService.Decision raised = service.evaluate(USER, null, false, false);
+      assertThat(raised.stopped()).as("raised to 1,000: 500 spent is half").isFalse();
+      assertThat(raised.notices()).isEmpty();
+
+      store().updateFields(AssistantBudget.TABLE_NAME, new QRecord().withValue("id", budget.getId()).withValue("limitValue", BigDecimal.valueOf(100)));
+      assertThat(service.evaluate(USER, null, false, false).reason()).as("lowered to 100").contains("weekly limit of $100.00");
+
+      store().updateFields(AssistantBudget.TABLE_NAME, new QRecord().withValue("id", budget.getId()).withValue("enabled", false));
+      assertThat(service.evaluate(USER, null, false, false).stopped()).as("turned off").isFalse();
+   }
+
+
+
+   /*******************************************************************************
+    ** A budget is saved only by an administrator and only with a sane limit: a
+    ** known period, a positive number, and a cost limit no larger than the
+    ** ceiling the host configured.
+    *******************************************************************************/
+   @Test
+   void onlyAnAdministratorSavesABudgetAndOnlyASaneOne() throws Exception
+   {
+      AssistantBudget budget = weekly();
+      assertThatThrownBy(() -> store().updateFields(AssistantBudget.TABLE_NAME, new QRecord().withValue("id", budget.getId()).withValue("period", "FORTNIGHT")))
+         .hasMessageContaining("Invalid period");
+      assertThatThrownBy(() -> store().updateFields(AssistantBudget.TABLE_NAME, new QRecord().withValue("id", budget.getId()).withValue("limitValue", BigDecimal.ZERO)))
+         .hasMessageContaining("Limit must be positive");
+      assertThatThrownBy(() -> store().updateFields(AssistantBudget.TABLE_NAME, new QRecord().withValue("id", budget.getId()).withValue("limitValue", new BigDecimal("-5"))))
+         .hasMessageContaining("Limit must be positive");
+      assertThatThrownBy(() -> store().updateFields(AssistantBudget.TABLE_NAME, new QRecord().withValue("id", budget.getId()).withValue("limitValue", new BigDecimal("1000000.01"))))
+         .hasMessageContaining("must not be more than 1000000 US dollars");
+      config.setBudgetCostLimitCeilingUsd(new BigDecimal("10000"));
+      assertThatThrownBy(() -> store().updateFields(AssistantBudget.TABLE_NAME, new QRecord().withValue("id", budget.getId()).withValue("limitValue", new BigDecimal("50000"))))
+         .hasMessageContaining("must not be more than 10000 US dollars");
+      store().updateFields(AssistantBudget.TABLE_NAME, new QRecord().withValue("id", budget.getId()).withValue("limitValue", new BigDecimal("10000")));
+      assertThat(store().budget(budget.getId()).getLimitValue()).isEqualByComparingTo("10000");
+      AssistantBudget tokens = store().insert(new AssistantBudget().withName("Tokens").withScopeType("INSTANCE").withPeriod("WEEK")
+         .withMetric("TOKENS").withLimitValue(new BigDecimal("5000000000")));
+      assertThat(tokens.getId()).as("the dollar ceiling does not apply to a token limit").isNotNull();
+
+      AssistantStore store = store();
+      QContext.init(qInstance, AssistantTestFixture.ownerSession(USER, config));
+      assertThatThrownBy(() -> PermissionsHelper.checkTablePermissionThrowing(new UpdateInput(AssistantBudget.TABLE_NAME), TablePermissionSubType.EDIT))
+         .as("the table refuses a person without assistant.admin").isInstanceOf(QPermissionDeniedException.class);
+      assertThatThrownBy(() -> store.updateFields(AssistantBudget.TABLE_NAME, new QRecord().withValue("id", budget.getId()).withValue("limitValue", new BigDecimal("9000"))))
+         .hasMessageContaining("assistant.admin");
+      assertThatThrownBy(() -> store.insert(new AssistantBudget().withName("Mine").withScopeType("INSTANCE").withPeriod("WEEK")
+         .withMetric("COST_USD").withLimitValue(BigDecimal.TEN))).hasMessageContaining("assistant.admin");
+      QContext.init(qInstance, AssistantTestFixture.ownerSession("admin-budget", config));
+      assertThat(store.budget(budget.getId()).getLimitValue()).as("the limit is as the administrator left it").isEqualByComparingTo("10000");
    }
 
 
