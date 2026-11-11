@@ -686,7 +686,7 @@ public final class AssistantHomeView
          AssistantBudget budget = snapshot.budget();
          html.append("<div style=\"").append(ROW).append("\"><strong>")
             .append(recordLink(prefix, AssistantBudget.TABLE_NAME, budget.getId(), budget.getName())).append("</strong>");
-         html.append("<p>").append(esc(snapshot.scopeKey() + " · " + budget.getPeriod() + " (UTC) · " + budget.getMetric())).append("</p>");
+         html.append("<p>").append(esc(snapshot.scopeKey() + " · " + budget.getPeriod() + ("WEEK".equals(budget.getPeriod()) ? " (UTC, from Monday) · " : " (UTC) · ") + budget.getMetric())).append("</p>");
          html.append("<p>").append(esc(snapshot.used().stripTrailingZeros().toPlainString() + " / "
             + (snapshot.limit() == null ? "Unlimited" : snapshot.limit().stripTrailingZeros().toPlainString()) + " · " + snapshot.state())).append("</p>");
          bar(html, snapshot.percent().doubleValue(), snapshot.percent().intValue() >= 100 ? RED

@@ -20,6 +20,7 @@ package com.kingsrook.qbits.assistant.metadata;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.AssistantSecurity;
+import com.kingsrook.qbits.assistant.engine.BudgetService;
 import com.kingsrook.qbits.assistant.model.AssistantBudget;
 import com.kingsrook.qbits.assistant.model.AssistantBudgetOverride;
 import com.kingsrook.qqq.backend.core.actions.customizers.TableCustomizerInterface;
@@ -39,6 +40,9 @@ import java.util.Optional;
 
 /*******************************************************************************
  ** Validates budgets and attributes admin overrides to the current session.
+ ** Both are saved only by a session that holds assistant.admin: the tables'
+ ** permission rules refuse anybody else at the door, and this refuses a save
+ ** that reaches the table some other way.
  *******************************************************************************/
 public class AssistantBudgetCustomizer implements TableCustomizerInterface
 {
@@ -73,6 +77,10 @@ public class AssistantBudgetCustomizer implements TableCustomizerInterface
     *******************************************************************************/
    private static void checkBudget(QRecord record, QRecord merged) throws QException
    {
+      if(!QContext.getQSession().hasPermission(AssistantQBitConfig.ADMIN_PERMISSION))
+      {
+         error(record, "Only assistant.admin may create or change budgets.");
+      }
       defaults(record, merged, "enabled", true);
       defaults(record, merged, "warnPercent", 80);
       defaults(record, merged, "hardCeilingPercent", 120);
@@ -80,7 +88,7 @@ public class AssistantBudgetCustomizer implements TableCustomizerInterface
       String scope = merged.getValueString("scopeType");
       String value = merged.getValueString("scopeValue");
       choice(record, merged, "scopeType", List.of("INSTANCE", "USER", "ROLE", "PROVIDER", "MODEL"));
-      choice(record, merged, "period", List.of("DAY", "MONTH"));
+      choice(record, merged, "period", BudgetService.PERIODS);
       choice(record, merged, "metric", List.of("COST_USD", "TOKENS"));
       choice(record, merged, "atLimitAction", List.of("DOWNGRADE", "STOP"));
       if("INSTANCE".equals(scope) ? value != null && !value.isBlank() : value == null || value.isBlank())
@@ -113,6 +121,11 @@ public class AssistantBudgetCustomizer implements TableCustomizerInterface
       if(limit == null || limit.signum() <= 0 || ("TOKENS".equals(merged.getValueString("metric")) && limit.stripTrailingZeros().scale() > 0))
       {
          error(record, "Limit must be positive; token limits must be whole numbers.");
+      }
+      BigDecimal ceiling = runtime.getConfig().getBudgetCostLimitCeilingUsd();
+      if(limit != null && ceiling != null && "COST_USD".equals(merged.getValueString("metric")) && limit.compareTo(ceiling) > 0)
+      {
+         error(record, "A cost limit must not be more than " + ceiling.stripTrailingZeros().toPlainString() + " US dollars for one period.");
       }
       int warn = merged.getValueInteger("warnPercent");
       if(warn < 0 || warn >= 100 || merged.getValueInteger("hardCeilingPercent") < 100)
