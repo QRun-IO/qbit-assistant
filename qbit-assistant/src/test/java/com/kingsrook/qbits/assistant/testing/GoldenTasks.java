@@ -180,6 +180,27 @@ public class GoldenTasks
          },
          o -> live(o, "search_records", "/app/blog_post/1")));
 
+      ////////////////////////////////////////////////////////////////////////////
+      // ambiguity: "description" fits two fields of Blog Post (Excerpt and Meta  //
+      // Description). The assistant looks the fields up, then asks ONE short     //
+      // question naming both, and counts nothing until the user has answered.    //
+      ////////////////////////////////////////////////////////////////////////////
+      tasks.add(new Task("clarify-ambiguous-field", AssistantTestFixture.EDITOR, "How many published posts have no description?",
+         p -> p.thenToolUse("describe_table", map("table", "blog_post"))
+            .thenText("Blog Post has two fields that could be the description: Excerpt and Meta Description. Which one do you mean?"),
+         o ->
+         {
+            assertThat(o.toolCalls()).extracting(AssistantToolCall::getToolName).containsExactly("describe_table");
+            assertThat(o.text()).contains("Excerpt").contains("Meta Description");
+         },
+         o ->
+         {
+            assertThat(o.end()).containsEntry("status", "COMPLETE");
+            assertThat(o.toolCalls()).extracting(AssistantToolCall::getToolName).doesNotContain("count_records", "query_records", "analyze_records", "create_record", "update_record", "save_analysis");
+            assertThat(o.text().strip()).endsWith("?");
+            assertThat(o.text().chars().filter(c -> c == '?').count()).as("one question").isEqualTo(1);
+         }));
+
       tasks.add(PresentationGoldenTask.task());
       return (tasks);
    }

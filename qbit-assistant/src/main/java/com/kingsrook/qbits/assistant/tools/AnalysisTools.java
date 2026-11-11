@@ -17,6 +17,9 @@
 package com.kingsrook.qbits.assistant.tools;
 
 
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -24,11 +27,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
+import com.kingsrook.qbits.assistant.access.DataAccessService;
 import com.kingsrook.qbits.assistant.engine.PolicyService;
 import com.kingsrook.qbits.assistant.persistence.TranscriptRedactor;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
 import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
+import com.kingsrook.qqq.backend.core.actions.ai.AiRecordRef;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
 import com.kingsrook.qqq.backend.core.actions.ai.filter.AiFilterBuilder;
 import com.kingsrook.qqq.backend.core.actions.ai.output.AiDataEnvelope;
@@ -40,6 +46,7 @@ import com.kingsrook.qqq.backend.core.model.actions.tables.query.QQueryFilter;
 import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldType;
+import com.kingsrook.qqq.backend.core.model.metadata.processes.QProcessMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.tables.QTableMetaData;
 import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 import com.kingsrook.qqq.backend.core.utils.StringUtils;
@@ -61,10 +68,35 @@ import com.kingsrook.qqq.middleware.javalin.specs.extensions.MiddlewareSpecExten
  ** The tool is offered only where the data-analysis extension is registered;
  ** the assistant has no dependency on that qbit, only on its UI API contract
  ** (extension `data-analysis`, `POST /qbit/data-analysis/tables/{table}/pivot`).
+ **
+ ** save_analysis keeps such a question as a saved analysis the user owns and,
+ ** when asked, schedules it to be emailed to them every day at a local time.
+ ** It only ever PROPOSES: one pending action lists everything that will be
+ ** created, with the numbers as they are now, and nothing exists until the
+ ** user confirms it (whatever the policy says about other writes). On
+ ** confirmation both records are created through the saved-analysis and
+ ** schedule tables' own insert operations with the confirming user's session,
+ ** so their permissions, owner locks and validation decide. A schedule that
+ ** could never run (no scheduler, no service identity, no mail) is refused when
+ ** it is proposed, with what is missing, instead of failing at 9am.
  *******************************************************************************/
 public class AnalysisTools
 {
    public static final String ANALYZE_RECORDS = "analyze_records";
+   public static final String SAVE_ANALYSIS   = "save_analysis";
+
+   public static final Set<String> WRITE_TOOLS = Set.of(SAVE_ANALYSIS);
+
+   ///////////////////////////////////////////////////////////////////////////
+   // the data-analysis qbit's tables and scheduled process, by their names //
+   // (its UI API contract; the assistant does not depend on its classes)   //
+   ///////////////////////////////////////////////////////////////////////////
+   public static final String SAVED_TABLE      = "data_analysis_saved";
+   public static final String SCHEDULE_TABLE   = "data_analysis_schedule";
+   public static final String SCHEDULE_PROCESS = "data_analysis_run_schedules";
+
+   public static final int MAX_NAME_CHARS = 250;
+   public static final int PREVIEW_GROUPS = 8;
 
    public static final String EXTENSION_NAME = "data-analysis";
    public static final String PIVOT_PATH     = "/qbit/data-analysis/tables/{table}/pivot";
@@ -76,18 +108,35 @@ public class AnalysisTools
    public static final List<String> OPERATORS    = List.of("COUNT", "SUM", "AVG", "MIN", "MAX", "COUNT_DISTINCT");
    public static final List<String> DATE_BUCKETS = List.of("YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "DAY_OF_WEEK", "HOUR_OF_DAY");
 
-   private final UiApiToolbox toolbox;
-   private final QInstance    qInstance;
+   private static final DateTimeFormatter TIME_IN  = DateTimeFormatter.ofPattern("H:mm");
+   private static final DateTimeFormatter TIME_OUT = DateTimeFormatter.ofPattern("HH:mm");
+
+   private final UiApiToolbox      toolbox;
+   private final QInstance         qInstance;
+   private final DataAccessService dataAccess;
+
+   private volatile Supplier<List<String>> scheduledDeliveryCheck;
 
 
 
    /*******************************************************************************
     **
     *******************************************************************************/
-   AnalysisTools(UiApiToolbox toolbox, QInstance qInstance)
+   AnalysisTools(UiApiToolbox toolbox, QInstance qInstance, DataAccessService dataAccess)
    {
       this.toolbox = toolbox;
       this.qInstance = qInstance;
+      this.dataAccess = dataAccess;
+   }
+
+
+
+   /*******************************************************************************
+    ** The host's check of scheduled delivery (see scheduleBlockers).
+    *******************************************************************************/
+   void setScheduledDeliveryCheck(Supplier<List<String>> scheduledDeliveryCheck)
+   {
+      this.scheduledDeliveryCheck = scheduledDeliveryCheck;
    }
 
 
@@ -131,6 +180,82 @@ public class AnalysisTools
    {
       MiddlewareSpecExtensionsMetaData extensions = qInstance == null ? null : MiddlewareSpecExtensionsMetaData.of(qInstance);
       return (extensions != null && extensions.getExtensions() != null && extensions.getExtensions().containsKey(EXTENSION_NAME));
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether save_analysis is offered: the extension, the saved-analysis table,
+    ** and an administrator who allowed the assistant to write to it.
+    *******************************************************************************/
+   public boolean savingOffered()
+   {
+      return (offered() && qInstance.getTable(SAVED_TABLE) != null && dataAccess.forTable(SAVED_TABLE).mode().allowsWrite());
+   }
+
+
+
+   /*******************************************************************************
+    ** What is missing for a schedule to run and be emailed, in words for the
+    ** user; empty when nothing is. The instance is read first (a schedule table,
+    ** a scheduler that runs the schedules); the host adds what only it knows (a
+    ** service identity and its credentials, mail delivery). A host check that
+    ** fails counts as something missing: the assistant never schedules blind.
+    *******************************************************************************/
+   public List<String> scheduleBlockers()
+   {
+      List<String> blockers = new ArrayList<>();
+      if(qInstance.getTable(SCHEDULE_TABLE) == null)
+      {
+         blockers.add("this application has no analysis schedules");
+      }
+      QProcessMetaData runner = qInstance.getProcess(SCHEDULE_PROCESS);
+      if(runner == null || runner.getSchedule() == null)
+      {
+         blockers.add("no scheduler runs analysis schedules here");
+      }
+      Supplier<List<String>> check = scheduledDeliveryCheck;
+      if(check != null)
+      {
+         try
+         {
+            List<String> more = check.get();
+            if(more != null)
+            {
+               more.stream().filter(StringUtils::hasContent).map(UiApiToolbox::shortText).forEach(blockers::add);
+            }
+         }
+         catch(RuntimeException e)
+         {
+            blockers.add("the application could not confirm that scheduled email delivery is set up");
+         }
+      }
+      return (blockers);
+   }
+
+
+
+   /*******************************************************************************
+    ** The save_analysis definition.
+    *******************************************************************************/
+   ModelToolDefinition saveDefinition()
+   {
+      Map<String, Object> schedule = AiJsonSchema.object(AiJsonSchema.properties(
+         "time", AiJsonSchema.string("Local time of day, 24-hour HH:MM, for example 09:00."),
+         "timeZone", AiJsonSchema.string("IANA time zone of that time, for example America/Chicago. Never guess it: use the user's time zone from user_context when they did not say another, and ask when neither is known.")),
+         List.of("time", "timeZone"));
+      schedule.put("description", "Only when the user asked for it to be sent regularly: email the result to the user every day at this time.");
+
+      Map<String, Object> properties = new LinkedHashMap<>();
+      properties.put("name", AiJsonSchema.string("A short name for the saved analysis, as the user would recognize it."));
+      properties.put("description", AiJsonSchema.string("Optional: one sentence saying what it shows."));
+      properties.putAll(analysisProperties());
+      properties.put("schedule", schedule);
+      Map<String, Object> schema = AiJsonSchema.object(properties, List.of("name", "table", "groupBy", "filter"));
+      schema.put("$defs", AiFilterBuilder.buildSchemaDefinitions());
+      return (UiApiToolbox.tool(SAVE_ANALYSIS, "Propose saving a grouped question (the same inputs as analyze_records) as a saved analysis the user owns and, with schedule, emailing its result to the user every day. "
+         + "Nothing is created by this call: the user sees ONE confirmation card listing what will be created, with the numbers as they are now, and confirms it in the panel. "
+         + "Use a relative date in the filter (for example NOW-1 DAYS) so every run covers its own period.", schema));
    }
 
 
@@ -392,6 +517,369 @@ public class AnalysisTools
       data.put("openHref", AiLinkBuilder.filteredTableHref(tableName, plan.filter()));
       data.put("rows", rows);
       return (data);
+   }
+
+
+
+   /*******************************************************************************
+    ** save_analysis: check everything that can be checked now (the question, the
+    ** assistant's write access, the user's own permission to create the records,
+    ** the schedule and whether it could ever run), run the question once for
+    ** the preview, and record ONE pending action. Nothing is created here.
+    *******************************************************************************/
+   void proposeSave(UiApiToolbox.Context context, UiApiToolbox.Outcome outcome, Map<String, Object> in) throws QException
+   {
+      String name = UiApiToolbox.requiredString(in, "name");
+      if(name.length() > MAX_NAME_CHARS)
+      {
+         throw (AiToolException.invalidInput("name must be at most " + MAX_NAME_CHARS + " characters."));
+      }
+      Plan plan = plan(context, outcome, in);
+      if(plan == null)
+      {
+         return;
+      }
+      if(!requireWritable(outcome, SAVED_TABLE, "save analyses"))
+      {
+         return;
+      }
+
+      Map<String, Object> schedule = null;
+      if(in.get("schedule") instanceof Map<?, ?> given && !given.isEmpty())
+      {
+         schedule = schedule(UiApiToolbox.asMap(given));
+         if(!requireWritable(outcome, SCHEDULE_TABLE, "schedule analyses"))
+         {
+            return;
+         }
+         List<String> blockers = scheduleBlockers();
+         if(!blockers.isEmpty())
+         {
+            UiApiToolbox.deny(outcome.getResult(), "schedule:unavailable", "A schedule cannot be created here yet, because it would never run: " + String.join("; ", blockers)
+               + ". Tell the user exactly that. The analysis can still be saved without a schedule: offer that, and call save_analysis again without schedule only if the user agrees.");
+            outcome.getResult().withSummary("Scheduling is not set up");
+            return;
+         }
+      }
+
+      /////////////////////////////////////////////////////////////////////////
+      // the user's own permission to create these records, as the UI reports //
+      // it for their session: no card for something that would be refused    //
+      /////////////////////////////////////////////////////////////////////////
+      UiApiResult metaData = toolbox.call(context, outcome, new UiApiCall("GET", "/metaData"));
+      if(!metaData.isSuccess())
+      {
+         return;
+      }
+      Map<String, Object> tables = UiApiToolbox.asMap(UiApiToolbox.asMap(metaData.json()).get("tables"));
+      for(String tableName : schedule == null ? List.of(SAVED_TABLE) : List.of(SAVED_TABLE, SCHEDULE_TABLE))
+      {
+         if(!Boolean.TRUE.equals(UiApiToolbox.asMap(tables.get(tableName)).get("insertPermission")))
+         {
+            UiApiToolbox.deny(outcome.getResult(), "uiApi:GET /metaData:insertPermission", "You do not have permission to create " + tableLabel(tableName) + " records, so this cannot be saved for you.");
+            return;
+         }
+      }
+
+      Map<String, Object> preview = run(context, outcome, plan);
+      if(preview == null)
+      {
+         return;
+      }
+
+      Map<String, Object> values = new LinkedHashMap<>();
+      values.put("name", name);
+      if(in.get("description") instanceof String description && StringUtils.hasContent(description))
+      {
+         values.put("description", UiApiToolbox.shortText(description));
+      }
+      values.put("table", plan.table().getName());
+      values.put("definition", plan.body());
+      if(schedule != null)
+      {
+         values.put("schedule", schedule);
+      }
+
+      String what    = plan.measureLabel() + " by " + String.join(", ", plan.groupLabels()) + " of " + UiApiToolbox.label(plan.table());
+      String when    = schedule == null ? null : "every day at " + schedule.get("time") + " (" + schedule.get("timeZone") + ")";
+      String summary = "Save the analysis \"" + name + "\"" + (when == null ? "" : " and email it to you " + when);
+      if(context.pendingActions() == null)
+      {
+         throw (new QException("The analysis could not be proposed."));
+      }
+      Integer actionId = context.pendingActions().propose(new UiApiToolbox.ProposedWrite(outcome.getResult().getToolCallId(), SAVE_ANALYSIS, "POST /table/{tableName}", SAVED_TABLE, null, values, summary));
+      if(actionId == null)
+      {
+         throw (new QException("The analysis could not be proposed."));
+      }
+      outcome.setPendingActionId(actionId);
+
+      String filterText = describeFilter(plan.table(), in.get("filter"));
+      List<Map<String, Object>> changes = new ArrayList<>();
+      changes.add(change("name", "Saved analysis", name));
+      changes.add(change("shows", "Shows", what));
+      changes.add(change("filter", "Filter", filterText));
+      if(when != null)
+      {
+         changes.add(change("schedule", "Schedule", when.substring(0, 1).toUpperCase(Locale.ROOT) + when.substring(1)));
+         changes.add(change("recipients", "Emailed to", "You"));
+      }
+      changes.add(change("preview", "Right now", previewText(preview)));
+
+      /////////////////////////////////////////////////////////////////////////
+      // the card is the panel's pending_action card: its verb and icon come  //
+      // from toolName, which the panel knows as create / update / delete     //
+      /////////////////////////////////////////////////////////////////////////
+      Map<String, Object> render = new LinkedHashMap<>();
+      render.put("type", "pending_action");
+      render.put("actionId", actionId);
+      render.put("toolName", UiApiToolbox.CREATE_RECORD);
+      render.put("actionKind", SAVE_ANALYSIS);
+      render.put("tableName", SAVED_TABLE);
+      render.put("tableLabel", tableLabel(SAVED_TABLE));
+      render.put("summary", summary);
+      render.put("changes", changes);
+
+      outcome.getResult().withOutcome(AiToolOutcome.OK).withTableName(plan.table().getName()).withRender(render).withRowCount(UiApiToolbox.asList(preview.get("rows")).size())
+         .withSummary("Waiting for confirmation: " + summary)
+         .withPermissionCheck("pending:" + actionId)
+         .withModelContent("Proposed, not done yet: " + summary + ". The user sees one confirmation card with: " + what + "; filter: " + filterText
+            + (when == null ? "" : "; schedule: " + when + ", emailed to the user") + "; the numbers right now: " + previewText(preview)
+            + ". Nothing has been created. Tell the user in one or two sentences what will be created and ask them to confirm it in the panel. Do not call the tool again for this.");
+   }
+
+
+
+   /*******************************************************************************
+    ** The confirmed proposal, with the confirming user's session: insert the
+    ** saved analysis, then (when proposed) its daily schedule addressed to that
+    ** user. The assistant's write access and the schedule's prerequisites are
+    ** checked again, as they stand now.
+    *******************************************************************************/
+   void confirmSave(UiApiToolbox.Context context, UiApiToolbox.Outcome outcome, Map<String, Object> values, String userId) throws QException
+   {
+      Map<String, Object> in       = values == null ? Map.of() : values;
+      String              name     = UiApiToolbox.requiredString(in, "name");
+      String              table    = UiApiToolbox.requiredString(in, "table");
+      Map<String, Object> schedule = in.get("schedule") instanceof Map<?, ?> given && !given.isEmpty() ? schedule(UiApiToolbox.asMap(given)) : null;
+      if(!(in.get("definition") instanceof Map<?, ?>))
+      {
+         throw (AiToolException.invalidInput("The proposal has no analysis definition."));
+      }
+      if(!requireWritable(outcome, SAVED_TABLE, "save analyses") || (schedule != null && !requireWritable(outcome, SCHEDULE_TABLE, "schedule analyses")))
+      {
+         return;
+      }
+      if(schedule != null)
+      {
+         List<String> blockers = scheduleBlockers();
+         if(!blockers.isEmpty())
+         {
+            UiApiToolbox.deny(outcome.getResult(), "schedule:unavailable", "Nothing was created: the schedule could not run (" + String.join("; ", blockers) + ").");
+            outcome.getResult().withSummary("Scheduling is not set up; nothing was created");
+            return;
+         }
+         if(!StringUtils.hasContent(userId))
+         {
+            throw (new QException("The schedule has nobody to email."));
+         }
+      }
+
+      Map<String, Object> saved = new LinkedHashMap<>();
+      saved.put("name", name);
+      if(in.get("description") != null)
+      {
+         saved.put("description", String.valueOf(in.get("description")));
+      }
+      saved.put("table_name", table);
+      saved.put("kind", "PIVOT");
+      saved.put("definition_json", JsonUtils.toJson(in.get("definition")));
+      saved.put("chart_kind", "BAR");
+      saved.put("shared", false);
+      UiApiResult created = toolbox.call(context, outcome, new UiApiCall("POST", "/table/{tableName}").withPathParam("tableName", SAVED_TABLE).withJsonBody(saved));
+      if(!created.isSuccess())
+      {
+         return;
+      }
+      Object savedId = UiApiToolbox.asMap(UiApiToolbox.asMap(UiApiToolbox.asMap(created.json()).get("record")).get("values")).get("id");
+      if(savedId == null)
+      {
+         throw (new QException("The saved analysis was created but its id was not returned."));
+      }
+      String savedHref = AiLinkBuilder.recordHref(SAVED_TABLE, String.valueOf(savedId));
+      outcome.getResult().getRecordRefs().add(new AiRecordRef().withTableName(SAVED_TABLE).withTableLabel(tableLabel(SAVED_TABLE)).withId(String.valueOf(savedId)).withLabel(name).withHref(savedHref));
+
+      if(schedule == null)
+      {
+         outcome.getResult().withOutcome(AiToolOutcome.OK).withRowCount(1).withSummary("Created the saved analysis \"" + name + "\"")
+            .withPermissionCheck("uiApi:POST /table/{tableName}:" + outcome.getHttpStatus())
+            .withModelContent("Created the saved analysis \"" + name + "\" (" + savedHref + "). It is not scheduled.");
+         return;
+      }
+
+      Map<String, Object> row = new LinkedHashMap<>();
+      row.put("saved_id", savedId);
+      row.put("frequency", "DAILY");
+      row.put("time", schedule.get("time"));
+      row.put("time_zone", schedule.get("timeZone"));
+      row.put("format", "HTML_SUMMARY");
+      row.put("recipients", JsonUtils.toJson(List.of(userId)));
+      row.put("enabled", true);
+      UiApiResult scheduled = toolbox.call(context, outcome, new UiApiCall("POST", "/table/{tableName}").withPathParam("tableName", SCHEDULE_TABLE).withJsonBody(row));
+      String      when      = "every day at " + schedule.get("time") + " (" + schedule.get("timeZone") + ")";
+      if(!scheduled.isSuccess())
+      {
+         ///////////////////////////////////////////////////////////////////////
+         // say exactly what exists: the analysis is saved, the schedule is not //
+         ///////////////////////////////////////////////////////////////////////
+         String reason = scheduled.errorMessage() == null ? "HTTP " + scheduled.status() : UiApiToolbox.shortText(scheduled.errorMessage());
+         outcome.getResult().withSummary("Saved \"" + name + "\", but it was not scheduled: " + reason)
+            .withModelContent("The saved analysis \"" + name + "\" was created (" + savedHref + "), but its schedule (" + when + ") was NOT created: " + reason + ". Nothing will be emailed.");
+         return;
+      }
+      Map<String, Object> scheduleValues = UiApiToolbox.asMap(UiApiToolbox.asMap(UiApiToolbox.asMap(scheduled.json()).get("record")).get("values"));
+      Object              scheduleId     = scheduleValues.get("id");
+      String              scheduleHref   = scheduleId == null ? null : AiLinkBuilder.recordHref(SCHEDULE_TABLE, String.valueOf(scheduleId));
+      if(scheduleId != null)
+      {
+         outcome.getResult().getRecordRefs().add(new AiRecordRef().withTableName(SCHEDULE_TABLE).withTableLabel(tableLabel(SCHEDULE_TABLE)).withId(String.valueOf(scheduleId))
+            .withLabel("Schedule of \"" + name + "\"").withHref(scheduleHref));
+      }
+      outcome.getResult().withOutcome(AiToolOutcome.OK).withRowCount(2).withSummary("Created the saved analysis \"" + name + "\" and its schedule: " + when + ", emailed to you")
+         .withPermissionCheck("uiApi:POST /table/{tableName}:" + outcome.getHttpStatus())
+         .withModelContent("Created the saved analysis \"" + name + "\" (" + savedHref + ") and its schedule (" + scheduleHref + "): " + when + ", emailed to the user"
+            + (scheduleValues.get("next_run_at") == null ? "." : "; next run " + scheduleValues.get("next_run_at") + "."));
+   }
+
+
+
+   /*******************************************************************************
+    ** A daily schedule as given: a local time (HH:MM, 24-hour) and an IANA time
+    ** zone. Neither is ever assumed.
+    *******************************************************************************/
+   private static Map<String, Object> schedule(Map<String, Object> given) throws AiToolException
+   {
+      String time = given.get("time") == null ? "" : String.valueOf(given.get("time")).strip();
+      String zone = given.get("timeZone") == null ? "" : String.valueOf(given.get("timeZone")).strip();
+      String normalized;
+      try
+      {
+         normalized = LocalTime.parse(time, TIME_IN).format(TIME_OUT);
+      }
+      catch(RuntimeException e)
+      {
+         throw (AiToolException.invalidInput("schedule.time must be a 24-hour local time HH:MM, for example 09:00."));
+      }
+      try
+      {
+         if(zone.isEmpty())
+         {
+            throw (new IllegalArgumentException("no zone"));
+         }
+         ZoneId.of(zone);
+      }
+      catch(RuntimeException e)
+      {
+         throw (AiToolException.invalidInput("schedule.timeZone must be an IANA time zone such as America/Chicago. If the user did not say which time zone the time is in and user_context does not give theirs, ask them; do not guess."));
+      }
+      Map<String, Object> schedule = new LinkedHashMap<>();
+      schedule.put("time", normalized);
+      schedule.put("timeZone", zone);
+      return (schedule);
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether the assistant may write to one of the analysis tables (else a
+    ** DENIED outcome naming the setting).
+    *******************************************************************************/
+   private boolean requireWritable(UiApiToolbox.Outcome outcome, String tableName, String what)
+   {
+      DataAccessService.Decision decision = dataAccess.forTable(tableName);
+      if(qInstance.getTable(tableName) == null || !decision.mode().allowsWrite())
+      {
+         UiApiToolbox.deny(outcome.getResult(), "dataAccess:" + decision.mode(), "The assistant may not " + what + " here (data access " + decision.mode() + " on " + tableLabel(tableName) + ", " + decision.source()
+            + "). An administrator sets it to READ_WRITE.");
+         return (false);
+      }
+      return (true);
+   }
+
+
+
+   /*******************************************************************************
+    **
+    *******************************************************************************/
+   private String tableLabel(String tableName)
+   {
+      QTableMetaData table = qInstance.getTable(tableName);
+      return (table == null ? tableName : UiApiToolbox.label(table));
+   }
+
+
+
+   /*******************************************************************************
+    ** One line of the confirmation card.
+    *******************************************************************************/
+   private static Map<String, Object> change(String key, String label, String value)
+   {
+      Map<String, Object> change = new LinkedHashMap<>();
+      change.put("field", key);
+      change.put("label", label);
+      change.put("value", value);
+      return (change);
+   }
+
+
+
+   /*******************************************************************************
+    ** The filter in words, from the criteria as the model wrote them (so a
+    ** relative date reads NOW-1 DAYS, not an instant).
+    *******************************************************************************/
+   private static String describeFilter(QTableMetaData table, Object filterInput)
+   {
+      Map<String, Object> filter = UiApiToolbox.asMap(filterInput);
+      List<String>        parts  = new ArrayList<>();
+      for(Object item : UiApiToolbox.asList(filter.get("criteria")))
+      {
+         Map<String, Object> criterion = UiApiToolbox.asMap(item);
+         String              name      = String.valueOf(criterion.get("field"));
+         QFieldMetaData      field     = table.getFields().get(name);
+         List<String>        values    = new ArrayList<>();
+         UiApiToolbox.asList(criterion.get("values")).forEach(value -> values.add(String.valueOf(value)));
+         parts.add((field == null ? name : fieldLabel(field)) + " " + String.valueOf(criterion.get("operator")).toLowerCase(Locale.ROOT).replace('_', ' ') + (values.isEmpty() ? "" : " " + String.join(", ", values)));
+      }
+      if(parts.isEmpty())
+      {
+         return ("All records");
+      }
+      String joiner = "OR".equalsIgnoreCase(String.valueOf(filter.get("booleanOperator"))) ? " or " : " and ";
+      return (UiApiToolbox.shortText(String.join(joiner, parts) + (UiApiToolbox.asList(filter.get("subFilters")).isEmpty() ? "" : " (and more conditions)")));
+   }
+
+
+
+   /*******************************************************************************
+    ** "PDF: 3; ZPL: 5 (total 8)": the first groups of a result, for the card.
+    *******************************************************************************/
+   private static String previewText(Map<String, Object> data)
+   {
+      List<Object> rows = UiApiToolbox.asList(data.get("rows"));
+      if(rows.isEmpty())
+      {
+         return ("No records match right now");
+      }
+      List<String> parts = new ArrayList<>();
+      for(Object item : rows.subList(0, Math.min(PREVIEW_GROUPS, rows.size())))
+      {
+         Map<String, Object> row    = UiApiToolbox.asMap(item);
+         List<String>        labels = new ArrayList<>();
+         UiApiToolbox.asList(row.get("labels")).forEach(label -> labels.add(String.valueOf(label)));
+         parts.add(String.join(" / ", labels) + ": " + (row.get("display") == null ? row.get("value") : row.get("display")));
+      }
+      return (UiApiToolbox.shortText(String.join("; ", parts) + (rows.size() > PREVIEW_GROUPS ? "; and " + (rows.size() - PREVIEW_GROUPS) + " more" : "")
+         + (data.get("total") == null ? "" : " (total " + data.get("total") + ")")));
    }
 
 

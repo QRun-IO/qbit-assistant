@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -336,6 +337,7 @@ public class TurnEngine implements Runnable
                history.add(message);
             }
          }
+         annotateDecidedActions(history);
 
          String                  appName = runtime.appNameFor(pageContext);
          ProfileService.Persona  persona = runtime.getProfileService().persona(session, appName, scheduledTask == null ? null : scheduledTask.getProfileId());
@@ -991,6 +993,57 @@ public class TurnEngine implements Runnable
       }
       persistPendingEvents();
       return (response);
+   }
+
+
+
+   /*******************************************************************************
+    ** Tell the model what became of the actions earlier turns proposed. A
+    ** proposal's own step only says "waiting for confirmation"; the user decides
+    ** later, outside any turn. So each earlier answer that proposed something
+    ** gets one line per action that is no longer waiting: done (with its
+    ** result), failed, cancelled by the user, or expired. Only the copies of
+    ** the messages used for this request change; nothing is stored.
+    *******************************************************************************/
+   private void annotateDecidedActions(List<AssistantMessage> history)
+   {
+      try
+      {
+         Map<Integer, StringBuilder> notes = new HashMap<>();
+         Instant                      now   = runtime.getClock().instant();
+         for(AssistantPendingAction action : store.listPendingActions(userId, conversation.getId()))
+         {
+            if(action.getTurnId() == null || action.getStatus() == null)
+            {
+               continue;
+            }
+            boolean overdue = AssistantPendingAction.STATUS_PENDING.equals(action.getStatus()) && action.getExpiresAt() != null && action.getExpiresAt().isBefore(now);
+            String  what    = action.getSummary() == null ? "the proposed action" : action.getSummary();
+            String  line    = switch(overdue ? AssistantPendingAction.STATUS_EXPIRED : action.getStatus())
+            {
+               case AssistantPendingAction.STATUS_EXECUTED -> "The user confirmed it and it was done: " + what + (action.getResultSummary() == null ? "" : " (" + action.getResultSummary() + ")");
+               case AssistantPendingAction.STATUS_FAILED -> "The user confirmed it but it failed: " + what + (action.getResultSummary() == null ? "" : " (" + action.getResultSummary() + ")");
+               case AssistantPendingAction.STATUS_REJECTED -> "The user cancelled it; nothing changed: " + what;
+               case AssistantPendingAction.STATUS_EXPIRED -> "It expired before the user confirmed it; nothing changed: " + what;
+               default -> null;
+            };
+            if(line != null)
+            {
+               notes.computeIfAbsent(action.getTurnId(), k -> new StringBuilder()).append("\n[proposed action ").append(action.getId()).append(": ").append(line).append("]");
+            }
+         }
+         for(AssistantMessage message : history)
+         {
+            if("ASSISTANT".equals(message.getRole()) && message.getTurnId() != null && notes.containsKey(message.getTurnId()))
+            {
+               message.setPartsJson(MessageParts.fromJson(message.getPartsJson()).addText(notes.remove(message.getTurnId()).toString()).toJson());
+            }
+         }
+      }
+      catch(QException | RuntimeException e)
+      {
+         LOG.warn("Could not read the conversation's decided actions", hipaaSafe(e), logPair("turnId", turn.getId()));
+      }
    }
 
 

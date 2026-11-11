@@ -149,6 +149,8 @@ public class AssistantQBitConfig implements QBitConfig
    private String                    uiApiBaseUrl;
    private UiApiGateway              uiApiGateway;
    private com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadRunner bulkLoadRunner;
+   @JsonIgnore
+   private transient java.util.function.Supplier<List<String>> scheduledDeliveryCheck;
    private Integer                   pendingActionTtlSeconds  = 900;
    private List<String>              customRedactionPatterns  = new ArrayList<>();
    private Integer                   killSwitchPollMillis     = 2000;
@@ -1374,6 +1376,43 @@ public class AssistantQBitConfig implements QBitConfig
    public AssistantQBitConfig withUiApiBaseUrl(String uiApiBaseUrl)
    {
       this.uiApiBaseUrl = uiApiBaseUrl;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for scheduledDeliveryCheck: the host's answer to "could a scheduled
+    ** analysis run and be emailed here?", as the list of what is missing, in
+    ** words a user can read (empty: nothing is missing). The assistant refuses
+    ** to propose a schedule while the list is not empty, and says why. Null: only
+    ** what the instance itself shows is checked (a schedule table and a
+    ** scheduler that runs the schedules).
+    *******************************************************************************/
+   @JsonIgnore
+   public java.util.function.Supplier<List<String>> getScheduledDeliveryCheck()
+   {
+      return (this.scheduledDeliveryCheck);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for scheduledDeliveryCheck
+    *******************************************************************************/
+   public void setScheduledDeliveryCheck(java.util.function.Supplier<List<String>> scheduledDeliveryCheck)
+   {
+      this.scheduledDeliveryCheck = scheduledDeliveryCheck;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for scheduledDeliveryCheck
+    *******************************************************************************/
+   public AssistantQBitConfig withScheduledDeliveryCheck(java.util.function.Supplier<List<String>> scheduledDeliveryCheck)
+   {
+      this.scheduledDeliveryCheck = scheduledDeliveryCheck;
       return (this);
    }
 
