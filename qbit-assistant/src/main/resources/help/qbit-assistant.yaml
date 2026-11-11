@@ -1194,7 +1194,7 @@ entries:
 - key: table:assistant_budget;field:period
   summary: How long the count runs before it starts again at zero, in UTC.
   content: |
-    **DAY** starts at midnight UTC. **MONTH** starts at midnight UTC on the first of the month. UTC may differ from your local calendar day.
+    **DAY** starts at midnight UTC. **WEEK** starts at midnight UTC on Monday. **MONTH** starts at midnight UTC on the first of the month. UTC may differ from your local calendar day.
 - key: table:assistant_budget;field:notes
   summary: Optional note about why the budget exists, up to {{maxLength:assistant_budget.notes}} characters.
 - key: table:assistant_budget;field:hardCeilingPercent
@@ -1222,7 +1222,7 @@ entries:
 - key: table:assistant_budget;field:limitValue
   summary: 'The size of the limit: US dollars for cost budgets, whole tokens for token budgets.'
   content: |
-    Must be greater than zero. Overrides add to this number.
+    Must be greater than zero. A cost limit above the largest amount this site allows for one period is refused when you save. Overrides add to this number. A change applies to the next question; nothing needs restarting.
 - key: table:assistant_budget_override;slot:help
   summary: A temporary extra allowance or lifted limit on one budget, granted by an assistant admin.
   content: |

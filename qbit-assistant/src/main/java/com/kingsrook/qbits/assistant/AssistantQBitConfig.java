@@ -19,6 +19,7 @@ package com.kingsrook.qbits.assistant;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -120,6 +121,7 @@ public class AssistantQBitConfig implements QBitConfig
    private Integer               toolResultRetentionDays    = 30;
    private Integer               approvalRetentionDays      = 365;
    private Integer               policyCacheSeconds         = 30;
+   private BigDecimal            budgetCostLimitCeilingUsd  = new BigDecimal("1000000");
    private String                ownerSecurityKeyType       = DEFAULT_OWNER_KEY_TYPE;
    private String                shortcut                   = DEFAULT_SHORTCUT;
    private Set<String> allowedScheduledCredentialEnvNames = new LinkedHashSet<>();
@@ -285,6 +287,10 @@ public class AssistantQBitConfig implements QBitConfig
          {
             errors.add("customRedactionPatterns: not a valid regular expression: " + pattern);
          }
+      }
+      if(budgetCostLimitCeilingUsd != null && budgetCostLimitCeilingUsd.signum() <= 0)
+      {
+         errors.add("budgetCostLimitCeilingUsd must be positive, or null for no ceiling");
       }
       if(policyCacheSeconds == null || policyCacheSeconds < 0)
       {
@@ -1128,6 +1134,40 @@ public class AssistantQBitConfig implements QBitConfig
    public AssistantQBitConfig withApprovalRetentionDays(Integer approvalRetentionDays)
    {
       this.approvalRetentionDays = approvalRetentionDays;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for budgetCostLimitCeilingUsd
+    *******************************************************************************/
+   public BigDecimal getBudgetCostLimitCeilingUsd()
+   {
+      return (this.budgetCostLimitCeilingUsd);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for budgetCostLimitCeilingUsd
+    *******************************************************************************/
+   public void setBudgetCostLimitCeilingUsd(BigDecimal budgetCostLimitCeilingUsd)
+   {
+      this.budgetCostLimitCeilingUsd = budgetCostLimitCeilingUsd;
+   }
+
+
+
+   /*******************************************************************************
+    ** The most US dollars an administrator may save as the limit of one cost
+    ** budget (Assistant > Budgets), for one period. A larger number is refused
+    ** when the budget is saved, so a slip of the keyboard cannot remove the
+    ** limit in effect. Default 1,000,000; null removes the ceiling.
+    *******************************************************************************/
+   public AssistantQBitConfig withBudgetCostLimitCeilingUsd(BigDecimal budgetCostLimitCeilingUsd)
+   {
+      this.budgetCostLimitCeilingUsd = budgetCostLimitCeilingUsd;
       return (this);
    }
 

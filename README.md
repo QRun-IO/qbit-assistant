@@ -666,8 +666,11 @@ See [UPGRADE.md](UPGRADE.md) for schema changes, plaintext migration, and key ha
 
 ## Data-driven budgets
 
-Admins configure **Assistant > Budgets** for UTC DAY or MONTH allowances in USD or
-TOKENS, scoped to INSTANCE, USER, ROLE (a permission), PROVIDER or MODEL. Provider
+Admins configure **Assistant > Budgets** for UTC DAY, WEEK (from Monday 00:00 UTC) or
+MONTH allowances in USD or TOKENS, scoped to INSTANCE, USER, ROLE (a permission, each
+holder counted separately), PROVIDER or MODEL. The rows are read at every question
+and before every model call, so a changed limit applies at once. A cost limit above
+`budgetCostLimitCeilingUsd` (default 1,000,000) is refused when saved. Provider
 and model scope values are registry record ids. Warnings default to 80%; at 100%
 the default action is DOWNGRADE, and the hard ceiling defaults to 120% (always
 STOP). Multiple budgets apply together and STOP wins.
