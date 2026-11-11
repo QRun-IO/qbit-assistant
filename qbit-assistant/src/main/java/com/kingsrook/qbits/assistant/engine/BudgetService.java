@@ -32,20 +32,39 @@ import com.kingsrook.qqq.backend.core.model.actions.tables.query.QQueryFilter;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 
 
 /*******************************************************************************
  ** Data-driven budgets layered on the existing policy and provider caps.
  ** Evaluation occurs at dispatch boundaries, never during streaming tokens.
+ **
+ ** The budget rows are read from their table at every evaluation and nothing
+ ** of them is cached, so a limit an administrator changes applies to the next
+ ** question and to the next model call of a running answer, with no restart.
+ **
+ ** Periods are UTC: a DAY starts at 00:00 UTC, a WEEK on Monday at 00:00 UTC
+ ** (the ISO week) and a MONTH on the first of the month at 00:00 UTC.
  *******************************************************************************/
 public class BudgetService
 {
+   public static final String PERIOD_DAY   = "DAY";
+   public static final String PERIOD_WEEK  = "WEEK";
+   public static final String PERIOD_MONTH = "MONTH";
+
+   public static final List<String> PERIODS = List.of(PERIOD_DAY, PERIOD_WEEK, PERIOD_MONTH);
+
+   private static final DateTimeFormatter RESET_DAY = DateTimeFormatter.ofPattern("EEEE d MMMM uuuu", Locale.ENGLISH);
+
    private final AssistantStore store;
    private final ProviderService providers;
    private final Clock clock;
@@ -138,12 +157,12 @@ public class BudgetService
             }
             if("STOPPED".equals(state))
             {
-               message = "Assistant budget '" + budget.getName() + "' has been reached. Ask an administrator for an override.";
+               message = stoppedMessage(snapshot);
             }
             if("WARNED".equals(state))
             {
                message = "You have used " + snapshot.percent().setScale(0, RoundingMode.DOWN) + "% of the "
-                  + ("DAY".equals(budget.getPeriod()) ? "daily" : "monthly") + " assistant budget '" + budget.getName() + "'.";
+                  + periodWord(budget.getPeriod()) + " assistant budget '" + budget.getName() + "'.";
             }
             if("STOPPED".equals(state))
             {
@@ -223,6 +242,83 @@ public class BudgetService
 
 
    /*******************************************************************************
+    ** The first instant of the period that holds `now`: 00:00 UTC of the day, of
+    ** the Monday of the week (ISO week) or of the first of the month.
+    *******************************************************************************/
+   public static Instant periodStart(String period, Instant now)
+   {
+      LocalDate day = LocalDate.ofInstant(now, ZoneOffset.UTC);
+      LocalDate start = switch(String.valueOf(period))
+      {
+         case PERIOD_MONTH -> day.withDayOfMonth(1);
+         case PERIOD_WEEK -> day.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+         default -> day;
+      };
+      return (start.atStartOfDay().toInstant(ZoneOffset.UTC));
+   }
+
+
+
+   /*******************************************************************************
+    ** The first instant after the period that starts at `start`, which is when
+    ** its count starts again at zero.
+    *******************************************************************************/
+   public static Instant periodEnd(String period, Instant start)
+   {
+      LocalDate day = LocalDate.ofInstant(start, ZoneOffset.UTC);
+      LocalDate end = switch(String.valueOf(period))
+      {
+         case PERIOD_MONTH -> day.plusMonths(1);
+         case PERIOD_WEEK -> day.plusWeeks(1);
+         default -> day.plusDays(1);
+      };
+      return (end.atStartOfDay().toInstant(ZoneOffset.UTC));
+   }
+
+
+
+   /*******************************************************************************
+    ** "daily", "weekly" or "monthly".
+    *******************************************************************************/
+   public static String periodWord(String period)
+   {
+      return (switch(String.valueOf(period))
+      {
+         case PERIOD_MONTH -> "monthly";
+         case PERIOD_WEEK -> "weekly";
+         default -> "daily";
+      });
+   }
+
+
+
+   /*******************************************************************************
+    ** A limit as a person reads it: US dollars with cents, or whole tokens.
+    *******************************************************************************/
+   public static String amount(AssistantBudget budget, BigDecimal value)
+   {
+      return ("COST_USD".equals(budget.getMetric()) ? "$" + String.format(Locale.ENGLISH, "%,.2f", value.setScale(2, RoundingMode.HALF_UP))
+         : String.format(Locale.ENGLISH, "%,d", value.toBigInteger()) + " tokens");
+   }
+
+
+
+   /*******************************************************************************
+    ** What a person is told when a budget refuses: which limit, how much it is,
+    ** when its count starts again, and who can change it.
+    *******************************************************************************/
+   static String stoppedMessage(Snapshot snapshot)
+   {
+      AssistantBudget budget = snapshot.budget();
+      Instant end = periodEnd(budget.getPeriod(), snapshot.periodStart());
+      return ("The assistant has reached the " + periodWord(budget.getPeriod()) + " limit" + (snapshot.limit() == null ? "" : " of " + amount(budget, snapshot.limit()))
+         + " of the budget '" + budget.getName() + "'. It starts again on " + RESET_DAY.format(LocalDate.ofInstant(end, ZoneOffset.UTC))
+         + " at 00:00 UTC. An administrator can raise the limit or grant an override.");
+   }
+
+
+
+   /*******************************************************************************
     ** UTC period, usage, active overrides and effective state, without events.
     ** ROLE allowances are per permission holder, evaluated with their session.
     *******************************************************************************/
@@ -230,10 +326,8 @@ public class BudgetService
    {
       userId = "USER".equals(budget.getScopeType()) ? budget.getScopeValue() : userId;
       Instant now = clock.instant();
-      LocalDate day = LocalDate.ofInstant(now, ZoneOffset.UTC);
-      LocalDate start = "MONTH".equals(budget.getPeriod()) ? day.withDayOfMonth(1) : day;
-      Instant from = start.atStartOfDay().toInstant(ZoneOffset.UTC);
-      Instant until = ("MONTH".equals(budget.getPeriod()) ? start.plusMonths(1) : start.plusDays(1)).atStartOfDay().toInstant(ZoneOffset.UTC);
+      Instant from = periodStart(budget.getPeriod(), now);
+      Instant until = periodEnd(budget.getPeriod(), from);
       String scopeKey = budget.getScopeType() + ":" + ("ROLE".equals(budget.getScopeType()) ? budget.getScopeValue() + ":" + userId : Objects.toString(budget.getScopeValue(), ""));
       boolean shared = List.of("INSTANCE", "PROVIDER", "MODEL").contains(budget.getScopeType());
       String dateField = shared ? "occurredAt" : "createDate";
