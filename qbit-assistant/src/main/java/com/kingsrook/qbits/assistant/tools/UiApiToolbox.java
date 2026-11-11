@@ -93,6 +93,7 @@ import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
  ** | create_record  | POST /table/{tableName}                    |
  ** | update_record  | PATCH /table/{tableName}/{primaryKey}      |
  ** | delete_record  | DELETE /table/{tableName}/{primaryKey}     |
+ ** | analyze_records | POST /qbit/data-analysis/tables/{table}/pivot (AnalysisTools; offered only when the data-analysis extension is registered) |
  *******************************************************************************/
 public class UiApiToolbox
 {
@@ -126,6 +127,13 @@ public class UiApiToolbox
       Map.entry(UPDATE_RECORD, new String[] {"PATCH", "/table/{tableName}/{primaryKey}"}),
       Map.entry(DELETE_RECORD, new String[] {"DELETE", "/table/{tableName}/{primaryKey}"}));
 
+   /////////////////////////////////////////////////////////////////////////
+   // tools whose operation belongs to an optional UI API extension: they //
+   // are offered, and invocable, only where that extension is registered //
+   /////////////////////////////////////////////////////////////////////////
+   public static final Map<String, String[]> EXTENSION_OPERATIONS = Map.ofEntries(
+      Map.entry(AnalysisTools.ANALYZE_RECORDS, new String[] {"POST", AnalysisTools.PIVOT_PATH}));
+
    public static final int DEFAULT_LIMIT = 20;
 
    private final QInstance         qInstance;
@@ -133,6 +141,7 @@ public class UiApiToolbox
    private final AiExposurePolicy  exposurePolicy;
    private final AiRedactor        redactor;
    private final int               maxCellChars;
+   private final AnalysisTools     analysis;
 
 
 
@@ -146,6 +155,7 @@ public class UiApiToolbox
       this.exposurePolicy = exposurePolicy;
       this.redactor = redactor;
       this.maxCellChars = maxCellChars;
+      this.analysis = new AnalysisTools(this, qInstance);
    }
 
 
@@ -377,6 +387,10 @@ public class UiApiToolbox
       {
          byName.remove(RECORD_HISTORY);
       }
+      if(analysis.offered())
+      {
+         byName.put(AnalysisTools.ANALYZE_RECORDS, analysis.analyzeDefinition());
+      }
       return (new ArrayList<>(byName.values()));
    }
 
@@ -450,7 +464,7 @@ public class UiApiToolbox
       long         started = System.nanoTime();
       try
       {
-         String[] operation = OPERATIONS.get(toolName);
+         String[] operation = OPERATIONS.containsKey(toolName) ? OPERATIONS.get(toolName) : EXTENSION_OPERATIONS.get(toolName);
          if(operation == null)
          {
             throw (AiToolException.invalidInput("Unknown tool \"" + toolName + "\". Use only the tools provided."));
@@ -485,6 +499,7 @@ public class UiApiToolbox
             case SEARCH_RECORDS -> searchRecords(context, outcome, in);
             case RENDER_WIDGET -> renderWidget(context, outcome, in);
             case RECORD_HISTORY -> recordHistory(context, outcome, in);
+            case AnalysisTools.ANALYZE_RECORDS -> analysis.analyze(context, outcome, in);
             case CREATE_RECORD, UPDATE_RECORD, DELETE_RECORD -> write(context, outcome, toolName, in);
             default -> throw (AiToolException.invalidInput("Unknown tool \"" + toolName + "\"."));
          }
@@ -1334,7 +1349,7 @@ public class UiApiToolbox
     ** Make the call with the user's session; map a non-2xx status to the
     ** outcome the UI's status means, with the API's own message.
     *******************************************************************************/
-   private UiApiResult call(Context context, Outcome outcome, UiApiCall call) throws QException
+   UiApiResult call(Context context, Outcome outcome, UiApiCall call) throws QException
    {
       context.prepare(call).withInvokedBy("assistant");
       outcome.operation = call.operation();
@@ -1363,7 +1378,7 @@ public class UiApiToolbox
     ** The table, when the assistant may read it (else a DENIED outcome; the
     ** message does not reveal whether the table exists).
     *******************************************************************************/
-   private QTableMetaData requireReadable(Outcome outcome, String tableName)
+   QTableMetaData requireReadable(Outcome outcome, String tableName)
    {
       QTableMetaData             table    = tableName == null ? null : qInstance.getTable(tableName);
       DataAccessService.Decision decision = dataAccess.forTable(tableName);
@@ -1380,7 +1395,7 @@ public class UiApiToolbox
    /*******************************************************************************
     **
     *******************************************************************************/
-   private static void deny(AiToolResult result, String check, String message)
+   static void deny(AiToolResult result, String check, String message)
    {
       result.withOutcome(AiToolOutcome.DENIED).withSummary("Not allowed").withPermissionCheck(check).withModelContent(message);
    }
@@ -1390,7 +1405,7 @@ public class UiApiToolbox
    /*******************************************************************************
     ** The model's filter, on fields whose values the assistant may see.
     *******************************************************************************/
-   private QQueryFilter buildFilter(QTableMetaData table, Object filterInput) throws QException
+   QQueryFilter buildFilter(QTableMetaData table, Object filterInput) throws QException
    {
       QQueryFilter filter = AiFilterBuilder.build(filterInput, filterable(table));
       return (filter == null ? new QQueryFilter() : filter);
@@ -1411,7 +1426,7 @@ public class UiApiToolbox
    /*******************************************************************************
     ** Fields the model may filter and sort on (exposure VALUES).
     *******************************************************************************/
-   private Map<String, QFieldMetaData> filterable(QTableMetaData table)
+   Map<String, QFieldMetaData> filterable(QTableMetaData table)
    {
       Map<String, QFieldMetaData> rs = new LinkedHashMap<>();
       table.getFields().forEach((name, field) ->
@@ -1474,7 +1489,7 @@ public class UiApiToolbox
    /*******************************************************************************
     ** Redact (when the policy says so) and truncate one value.
     *******************************************************************************/
-   private String sanitize(String value, Context context, Set<String> redactions)
+   String sanitize(String value, Context context, Set<String> redactions)
    {
       if(value == null)
       {
@@ -1536,7 +1551,7 @@ public class UiApiToolbox
    /*******************************************************************************
     **
     *******************************************************************************/
-   private static String label(QTableMetaData table)
+   static String label(QTableMetaData table)
    {
       return (table.getLabel() == null ? table.getName() : table.getLabel());
    }
@@ -1546,7 +1561,7 @@ public class UiApiToolbox
    /*******************************************************************************
     **
     *******************************************************************************/
-   private static String shortText(String text)
+   static String shortText(String text)
    {
       if(text == null)
       {
@@ -1565,7 +1580,7 @@ public class UiApiToolbox
    /*******************************************************************************
     **
     *******************************************************************************/
-   private static String requiredString(Map<String, Object> in, String name) throws AiToolException
+   static String requiredString(Map<String, Object> in, String name) throws AiToolException
    {
       Object value = in.get(name);
       if(value == null || !StringUtils.hasContent(String.valueOf(value)))
@@ -1581,7 +1596,7 @@ public class UiApiToolbox
     **
     *******************************************************************************/
    @SuppressWarnings("unchecked")
-   private static Map<String, Object> asMap(Object value)
+   static Map<String, Object> asMap(Object value)
    {
       return (value instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of());
    }
@@ -1592,7 +1607,7 @@ public class UiApiToolbox
     **
     *******************************************************************************/
    @SuppressWarnings("unchecked")
-   private static List<Object> asList(Object value)
+   static List<Object> asList(Object value)
    {
       return (value instanceof List<?> list ? (List<Object>) list : List.of());
    }
@@ -1602,7 +1617,7 @@ public class UiApiToolbox
    /*******************************************************************************
     **
     *******************************************************************************/
-   private static ModelToolDefinition tool(String name, String description, Map<String, Object> schema)
+   static ModelToolDefinition tool(String name, String description, Map<String, Object> schema)
    {
       return (new ModelToolDefinition().withName(name).withDescription(description).withInputSchema(schema).withStrict(false));
    }
