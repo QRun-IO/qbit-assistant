@@ -53,8 +53,19 @@ public abstract class BaseAssistantTest
          .withProviderName(ScriptedModelProvider.DEFAULT_NAME)
          .withModelProvider(provider);
       customizeConfig(config);
-      qInstance = AssistantTestFixture.build(config);
+      qInstance = AssistantTestFixture.build(config, instanceCustomizer());
       runner = new TurnRunner(qInstance, config);
+   }
+
+
+
+   /*******************************************************************************
+    ** Hook to add metadata (e.g. another qbit) to the fixture instance; null
+    ** for the plain fixture.
+    *******************************************************************************/
+   protected AssistantTestFixture.InstanceCustomizer instanceCustomizer()
+   {
+      return (null);
    }
 
 
