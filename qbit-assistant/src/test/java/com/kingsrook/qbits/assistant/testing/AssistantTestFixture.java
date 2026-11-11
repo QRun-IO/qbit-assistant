@@ -331,7 +331,7 @@ public class AssistantTestFixture
       {
          session.withSecurityKeyValue(AssistantMetaDataBuilder.allAccessKeyName(AssistantQBitConfig.DEFAULT_OWNER_KEY_TYPE), true);
       }
-      if(userId.startsWith("reporter") || userId.startsWith("viewer"))
+      if(userId.startsWith("reporter") || userId.startsWith("viewer") || userId.startsWith("grouper"))
       {
          ///////////////////////////////////////////////////////////////////////
          // the data-analysis qbit's owner key, as a host's sign-in sets it   //
@@ -350,6 +350,7 @@ public class AssistantTestFixture
     **   limited-*  assistant only (no table reads at all)
     **   admin-*    assistant + assistant.admin + everything
     **   reporter-* assistant + read and analyze on print_job + their own saved analyses (AnalysisTestFixture)
+    **   grouper-*  assistant + read and analyze on print_job, no saved analyses
     **   viewer-*   assistant + read on print_job, without analyze
     **   seeder-*   everything (fixture seeding)
     **   anything else: nothing
@@ -358,17 +359,20 @@ public class AssistantTestFixture
    {
       Set<String> permissions = new HashSet<>();
       boolean     all         = userId.startsWith("seeder") || userId.startsWith("admin");
-      if(all || userId.startsWith("editor") || userId.startsWith("analyst") || userId.startsWith("limited") || userId.startsWith("reporter") || userId.startsWith("viewer"))
+      if(all || userId.startsWith("editor") || userId.startsWith("analyst") || userId.startsWith("limited") || userId.startsWith("reporter") || userId.startsWith("viewer") || userId.startsWith("grouper"))
       {
          permissions.add(AssistantQBitConfig.ACCESS_PERMISSION);
       }
-      if(userId.startsWith("reporter") || userId.startsWith("viewer"))
+      if(userId.startsWith("reporter") || userId.startsWith("viewer") || userId.startsWith("grouper"))
       {
          permissions.add("print_job.read");
       }
-      if(userId.startsWith("reporter"))
+      if(userId.startsWith("reporter") || userId.startsWith("grouper"))
       {
          permissions.add("print_job.analyze");
+      }
+      if(userId.startsWith("reporter"))
+      {
          permissions.addAll(List.of("data_analysis.saved.read", "data_analysis.saved.insert", "data_analysis.saved.edit", "data_analysis.saved.delete"));
       }
       if(all)

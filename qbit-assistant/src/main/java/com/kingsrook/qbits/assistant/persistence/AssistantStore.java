@@ -431,6 +431,17 @@ public class AssistantStore
 
 
    /*******************************************************************************
+    ** The user's own pending actions of a conversation (any status), oldest first.
+    *******************************************************************************/
+   public List<AssistantPendingAction> listPendingActions(String userId, Integer conversationId) throws QException
+   {
+      return (query(AssistantPendingAction.TABLE_NAME, owned(userId).withCriteria("conversationId", QCriteriaOperator.EQUALS, conversationId)
+         .withOrderBy(new QFilterOrderBy("id", true)).withLimit(200), AssistantPendingAction.class));
+   }
+
+
+
+   /*******************************************************************************
     ** One of the user's own pending actions, or null.
     *******************************************************************************/
    public AssistantPendingAction getPendingAction(String userId, Integer id) throws QException
