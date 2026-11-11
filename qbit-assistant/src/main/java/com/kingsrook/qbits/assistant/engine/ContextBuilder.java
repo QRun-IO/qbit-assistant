@@ -317,13 +317,15 @@ public class ContextBuilder
     *******************************************************************************/
    String userBlock(QSession session)
    {
-      ZoneId zone = ZoneId.of("UTC");
+      ZoneId  zone  = ZoneId.of("UTC");
+      boolean known = false;
       try
       {
          String timezone = session.getValue(QSession.VALUE_KEY_USER_TIMEZONE);
          if(StringUtils.hasContent(timezone))
          {
             zone = ZoneId.of(timezone);
+            known = true;
          }
       }
       catch(Exception e)
@@ -332,7 +334,13 @@ public class ContextBuilder
          // unknown zone: stay on UTC //
          //////////////////////////////
       }
-      return ("<user_context>\n" + kernel.buildUserDigest(session) + "\nToday's date: " + LocalDate.now(zone) + "\n</user_context>");
+
+      ////////////////////////////////////////////////////////////////////////
+      // the zone's name, when the browser sent one: a clock time the user   //
+      // gives ("9am") is in it unless they say otherwise (never guessed)    //
+      ////////////////////////////////////////////////////////////////////////
+      return ("<user_context>\n" + kernel.buildUserDigest(session) + "\nToday's date: " + LocalDate.now(zone)
+         + (known ? "\nThe user's time zone (from their browser): " + zone.getId() : "") + "\n</user_context>");
    }
 
 

@@ -94,6 +94,7 @@ import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
  ** | update_record  | PATCH /table/{tableName}/{primaryKey}      |
  ** | delete_record  | DELETE /table/{tableName}/{primaryKey}     |
  ** | analyze_records | POST /qbit/data-analysis/tables/{table}/pivot (AnalysisTools; offered only when the data-analysis extension is registered) |
+ ** | save_analysis  | proposes; on confirmation POST /table/{tableName} on data_analysis_saved and, with a schedule, on data_analysis_schedule (AnalysisTools) |
  *******************************************************************************/
 public class UiApiToolbox
 {
@@ -132,7 +133,8 @@ public class UiApiToolbox
    // are offered, and invocable, only where that extension is registered //
    /////////////////////////////////////////////////////////////////////////
    public static final Map<String, String[]> EXTENSION_OPERATIONS = Map.ofEntries(
-      Map.entry(AnalysisTools.ANALYZE_RECORDS, new String[] {"POST", AnalysisTools.PIVOT_PATH}));
+      Map.entry(AnalysisTools.ANALYZE_RECORDS, new String[] {"POST", AnalysisTools.PIVOT_PATH}),
+      Map.entry(AnalysisTools.SAVE_ANALYSIS, new String[] {"POST", AnalysisTools.PIVOT_PATH}));
 
    public static final int DEFAULT_LIMIT = 20;
 
@@ -155,7 +157,7 @@ public class UiApiToolbox
       this.exposurePolicy = exposurePolicy;
       this.redactor = redactor;
       this.maxCellChars = maxCellChars;
-      this.analysis = new AnalysisTools(this, qInstance);
+      this.analysis = new AnalysisTools(this, qInstance, dataAccess);
    }
 
 
@@ -258,6 +260,16 @@ public class UiApiToolbox
          outcome.httpStatus = httpStatus;
          outcome.pendingActionId = pendingActionId;
          return (outcome);
+      }
+
+
+
+      /*******************************************************************************
+       ** Record the pending action a tool of this package proposed.
+       *******************************************************************************/
+      void setPendingActionId(Integer pendingActionId)
+      {
+         this.pendingActionId = pendingActionId;
       }
 
 
@@ -391,6 +403,10 @@ public class UiApiToolbox
       {
          byName.put(AnalysisTools.ANALYZE_RECORDS, analysis.analyzeDefinition());
       }
+      if(analysis.savingOffered())
+      {
+         byName.put(AnalysisTools.SAVE_ANALYSIS, analysis.saveDefinition());
+      }
       return (new ArrayList<>(byName.values()));
    }
 
@@ -500,6 +516,7 @@ public class UiApiToolbox
             case RENDER_WIDGET -> renderWidget(context, outcome, in);
             case RECORD_HISTORY -> recordHistory(context, outcome, in);
             case AnalysisTools.ANALYZE_RECORDS -> analysis.analyze(context, outcome, in);
+            case AnalysisTools.SAVE_ANALYSIS -> analysis.proposeSave(context, outcome, in);
             case CREATE_RECORD, UPDATE_RECORD, DELETE_RECORD -> write(context, outcome, toolName, in);
             default -> throw (AiToolException.invalidInput("Unknown tool \"" + toolName + "\"."));
          }
@@ -560,6 +577,65 @@ public class UiApiToolbox
          result.setDurationMs((System.nanoTime() - started) / 1_000_000);
       }
       return (outcome);
+   }
+
+
+
+   /*******************************************************************************
+    ** Run a confirmed save_analysis (from a pending action) with the confirming
+    ** user's session: the saved analysis and, when one was proposed, its
+    ** schedule, emailed to that user.
+    *******************************************************************************/
+   public Outcome executeConfirmedAnalysis(Context context, String toolCallId, String toolName, Map<String, Object> values, String userId)
+   {
+      AiToolResult result  = new AiToolResult().withToolCallId(toolCallId).withToolName(toolName).withTableName(AnalysisTools.SAVED_TABLE);
+      Outcome      outcome = new Outcome(result);
+      long         started = System.nanoTime();
+      try
+      {
+         if(!AnalysisTools.WRITE_TOOLS.contains(toolName))
+         {
+            throw (AiToolException.invalidInput("Not an analysis write tool: " + toolName));
+         }
+         outcome.operation = "POST /table/{tableName}";
+         analysis.confirmSave(context, outcome, values, userId);
+      }
+      catch(AiToolException e)
+      {
+         result.withOutcome(e.getOutcome() == null ? AiToolOutcome.INVALID_INPUT : e.getOutcome()).withSummary(shortText(e.getMessage())).withModelContent(e.getMessage());
+      }
+      catch(QException | RuntimeException e)
+      {
+         result.withOutcome(AiToolOutcome.ERROR).withSummary("Failed").withModelContent("The analysis could not be saved: " + shortText(e.getMessage()));
+      }
+      finally
+      {
+         result.setDurationMs((System.nanoTime() - started) / 1_000_000);
+      }
+      return (outcome);
+   }
+
+
+
+   /*******************************************************************************
+    ** The host's check of scheduled delivery (what is missing for a schedule to
+    ** run and be emailed; empty when nothing is). Null: only what the instance
+    ** itself shows is checked.
+    *******************************************************************************/
+   public UiApiToolbox withScheduledDeliveryCheck(java.util.function.Supplier<List<String>> check)
+   {
+      analysis.setScheduledDeliveryCheck(check);
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** The analysis tools (grouped questions, saved and scheduled analyses).
+    *******************************************************************************/
+   public AnalysisTools getAnalysisTools()
+   {
+      return (analysis);
    }
 
 
