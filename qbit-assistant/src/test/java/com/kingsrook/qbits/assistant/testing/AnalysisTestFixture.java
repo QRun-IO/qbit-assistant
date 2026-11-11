@@ -30,6 +30,7 @@ import com.kingsrook.qqq.backend.core.model.data.QRecord;
 import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldType;
+import com.kingsrook.qqq.backend.core.model.metadata.scheduleing.simple.SimpleSchedulerMetaData;
 
 
 /*******************************************************************************
@@ -37,6 +38,7 @@ import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldType;
  ** (format PDF or ZPL, a real date-time, a hidden note), for the analysis
  ** tools. Users (AssistantTestFixture.permissionsFor):
  ** - reporter-*: read and analyze print_job, and their own saved analyses;
+ ** - grouper-*: read and analyze print_job, but no saved analyses;
  ** - viewer-*: read print_job, without the analyze permission.
  *******************************************************************************/
 public final class AnalysisTestFixture
@@ -44,6 +46,9 @@ public final class AnalysisTestFixture
    public static final String TABLE    = "print_job";
    public static final String REPORTER = "reporter-1";
    public static final String VIEWER   = "viewer-1";
+   public static final String GROUPER  = "grouper-1";
+
+   public static final String SCHEDULER = "fixtureScheduler";
 
    public static final String NOTE_SENTINEL = "OPERATOR_NOTE_SENTINEL_5d1e";
 
@@ -68,6 +73,18 @@ public final class AnalysisTestFixture
    public static void customize(QInstance qInstance) throws Exception
    {
       customize(qInstance, new DataAnalysisQBitConfig());
+   }
+
+
+
+   /*******************************************************************************
+    ** Add print_job and the data-analysis qbit with its schedules run by a
+    ** scheduler (as a host that delivers scheduled analyses would).
+    *******************************************************************************/
+   public static void customizeScheduled(QInstance qInstance) throws Exception
+   {
+      qInstance.addScheduler(new SimpleSchedulerMetaData().withName(SCHEDULER));
+      customize(qInstance, new DataAnalysisQBitConfig().withSchedulerName(SCHEDULER));
    }
 
 

@@ -167,12 +167,21 @@ This matches core's design (`docs/UI-API-EXTENSIONS.md` §5, `UiApiInvoker`, QRu
 | `get_record_history` | `GET /table/{tableName}/{primaryKey}`, then `POST /table/{tableName}/query` on `audit_table`, `audit` and `audit_detail` |
 | `create_record` / `update_record` / `delete_record` | `POST /table/{tableName}` / `PATCH /table/{tableName}/{primaryKey}` / `DELETE /table/{tableName}/{primaryKey}` |
 | `analyze_records` | `POST /qbit/data-analysis/tables/{table}/pivot` (the data-analysis qbit's UI API extension; offered only where it is registered) |
+| `save_analysis` | proposes only; on confirmation `POST /table/{tableName}` on `data_analysis_saved` and, with a schedule, on `data_analysis_schedule` |
 
 `navigate` and `search_help` stay on the core kernel because they read no records:
 - `navigate` only builds an `/app` link, and the page enforces permissions when it opens.
 - `search_help` reads help text from metadata.
 
 `analyze_records` answers grouped questions (a count, sum, average, minimum, maximum or distinct count per group, for one or two group-by fields). The user needs what the Analyses screens need: read on the table and the table's analyze permission. The assistant adds its own limits first: data access READ on the table, and group-by, measure and filter fields whose values it may see (a hidden field is refused as an unknown one, before any request). It returns at most the policy's rows per call.
+
+`save_analysis` is the first write that creates more than one record. It follows W below (create and schedule a report through the saved-analysis and schedule tables' own insert operations) with these fixed points:
+- One proposal, one card: the pending action stores the whole plan (the analysis definition and the schedule); the card lists what will be created and the numbers as they are now. It is never auto-confirmed, also where the policy turns confirmation off for record writes.
+- The confirming user's session creates both records, the saved analysis first. If the schedule's insert is refused, the outcome says exactly that: the analysis exists, the schedule does not.
+- The schedule is DAILY at a local time in an IANA time zone, emailed to the confirming user. A time zone is never guessed: the tool refuses a schedule without one and tells the model to ask.
+- A schedule is refused, with the reason, while it could not run: the assistant reads the instance and asks the host (`withScheduledDeliveryCheck`). Whether a scheduled run can get the owner's current access when they are signed out is the host's to answer (a service principal, QQQ `docs/SERVICE-IDENTITY.md`).
+
+**A decided action is told to the conversation.** Confirming adds a stored message of the assistant ("Done. ..." with links), and the next request annotates each earlier proposal with what became of it (`[proposed action N: ...]`: done, failed, cancelled, expired). The annotation is built per request from `assistant_pending_action`; nothing else is stored.
 
 Running processes and reports through the assistant (`/processes/...`, `/reports/...`) is not offered yet. Process data access rows are stored so that the screens can already show and set them.
 

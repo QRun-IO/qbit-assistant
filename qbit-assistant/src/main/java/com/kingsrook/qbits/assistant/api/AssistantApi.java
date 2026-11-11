@@ -56,8 +56,10 @@ import com.kingsrook.qbits.assistant.model.AssistantTurnEvent;
 import com.kingsrook.qbits.assistant.persistence.AssistantStore;
 import com.kingsrook.qbits.assistant.persistence.TranscriptRedactor;
 import com.kingsrook.qbits.assistant.spi.ModelCapabilities;
+import com.kingsrook.qbits.assistant.tools.AnalysisTools;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadTools;
+import com.kingsrook.qqq.backend.core.actions.ai.AiRecordRef;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolResult;
 import com.kingsrook.qqq.backend.core.actions.ai.output.AiRedactor;
@@ -984,9 +986,23 @@ public class AssistantApi
       }
       PolicyService.EffectivePolicy policy = runtime.getPolicyService().current(true);
       UiApiToolbox.Context context = new UiApiToolbox.Context(session.getUuid(), session.getValue(QSession.VALUE_KEY_USER_TIMEZONE), runtime.getUiApiGateway(), policy.tools(), null, credentials, action.getTurnId() == null ? null : String.valueOf(action.getTurnId()));
-      UiApiToolbox.Outcome outcome = BulkLoadTools.WRITE_TOOLS.contains(action.getToolName())
-         ? runtime.getBulkLoadTools().executeConfirmed(context, action.getToolCallId(), action.getToolName(), action.getTableName(), values)
-         : runtime.getToolbox().executeConfirmedWrite(context, action.getToolCallId(), action.getToolName(), action.getTableName(), action.getRecordId(), values);
+      UiApiToolbox.Outcome outcome;
+      if(BulkLoadTools.WRITE_TOOLS.contains(action.getToolName()))
+      {
+         outcome = runtime.getBulkLoadTools().executeConfirmed(context, action.getToolCallId(), action.getToolName(), action.getTableName(), values);
+      }
+      else if(AnalysisTools.WRITE_TOOLS.contains(action.getToolName()))
+      {
+         ///////////////////////////////////////////////////////////////////////
+         // a saved analysis and its schedule: created as, and emailed to, the //
+         // user who confirms (this request's session)                         //
+         ///////////////////////////////////////////////////////////////////////
+         outcome = runtime.getToolbox().executeConfirmedAnalysis(context, action.getToolCallId(), action.getToolName(), values, userId);
+      }
+      else
+      {
+         outcome = runtime.getToolbox().executeConfirmedWrite(context, action.getToolCallId(), action.getToolName(), action.getTableName(), action.getRecordId(), values);
+      }
       AiToolResult result = outcome.getResult();
       boolean ok = result.getOutcome() == AiToolOutcome.OK;
 
@@ -1016,6 +1032,8 @@ public class AssistantApi
          .withAuditHref(outcome.getAuditHref())
          .withPendingActionId(id));
 
+      reportDecision(action, result, ok);
+
       Map<String, Object> rs = toJson(store.getPendingAction(userId, id));
       rs.put("outcome", result.getOutcome() == null ? null : result.getOutcome().name());
       rs.put("message", result.getModelContent());
@@ -1031,6 +1049,60 @@ public class AssistantApi
          rs.put("href", result.getRecordRefs().get(0).getHref());
       }
       return (rs);
+   }
+
+
+
+   /*******************************************************************************
+    ** Put the outcome of a confirmed action into the conversation, as a message
+    ** of the assistant: what was done (or that it was not) and links to the
+    ** records. The user sees it in the thread, and the model reads it as history
+    ** on the next question, so work that continues after a confirmation knows
+    ** what exists. A failure to store it never fails the confirmation.
+    *******************************************************************************/
+   private void reportDecision(AssistantPendingAction action, AiToolResult result, boolean ok)
+   {
+      if(action.getConversationId() == null)
+      {
+         return;
+      }
+      try
+      {
+         List<Map<String, Object>> refs  = new ArrayList<>();
+         StringBuilder             links = new StringBuilder();
+         for(AiRecordRef ref : result.getRecordRefs() == null ? List.<AiRecordRef>of() : result.getRecordRefs())
+         {
+            if(ref.getHref() != null && TurnEngine.isAppHref(ref.getHref()))
+            {
+               Map<String, Object> one = new LinkedHashMap<>();
+               one.put("tableName", ref.getTableName());
+               one.put("tableLabel", ref.getTableLabel());
+               one.put("id", ref.getId());
+               one.put("label", ref.getLabel());
+               one.put("href", ref.getHref());
+               refs.add(one);
+               links.append("\n- [").append(String.valueOf(ref.getLabel()).replace("[", "(").replace("]", ")")).append("](").append(ref.getHref()).append(")");
+            }
+         }
+         String summary = StringUtils.hasContent(result.getSummary()) ? result.getSummary() : (ok ? "The change was made" : "The change was not made");
+         String text    = (ok ? "Done. " : "That did not work. ") + summary + (summary.endsWith(".") ? "" : ".") + links;
+         MessageParts parts = new MessageParts().addText(truncate(text, 2000));
+         if(!refs.isEmpty())
+         {
+            parts.addRecordRefs(refs);
+         }
+         store.insert(new AssistantMessage()
+            .withConversationId(action.getConversationId())
+            .withUserId(userId)
+            .withRole("ASSISTANT")
+            .withStatus("COMPLETE")
+            .withSeq(store.nextMessageSeq(userId, action.getConversationId()))
+            .withPartsJson(parts.toJson()));
+      }
+      catch(QException | RuntimeException e)
+      {
+         LOG.warn("Could not add the outcome of a confirmed action to its conversation", logPair("actionId", action.getId()), logPair("errorClass", e.getClass().getSimpleName()));
+      }
    }
 
 
