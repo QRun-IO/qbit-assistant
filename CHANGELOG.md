@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased - One tool registry (no behaviour change); built against QQQ 4.1.0-RC.32
+
+- The assistant builds against QQQ 4.1.0-RC.32 (was RC.25), the version applications pin. Nothing had to change for it; the chat's tool list is byte for byte the same under both versions.
+- Every tool is now registered once, in `tools.registry.ToolRegistry`: its name, its kind (`READ`, `PROPOSE`, `DISPLAY`), the checks it runs, its definition (description and input schema) and how one call of it runs. The chat's tool list (`ContextBuilder.tools`), a tool call of a turn and a confirmed write (`POST /actions/{id}/confirm`) all look a tool up there; none of them chooses a tool family any more.
+- "Run one tool call for this person under this policy, and log it" moved out of the turn engine into `engine.ToolCallService`, which the confirm route uses too: the refusal of a tool that is not offered, the call itself (with the person's own session), and the `assistant_tool_call` row.
+- Nothing a person, a model or an administrator sees changed: the same tools are offered in the same order with the same definitions, a call goes through the same checks in the same order, refusals read the same and the same log rows are written. `ChatToolSetTest` holds the tool list of the code before this change and compares it; `ToolCallChecksTest` passes unchanged on the code before and after.
+- A tool family is a class under `com.kingsrook.qbits.assistant.tools` that implements `ToolFamily` and has a public no-argument constructor. It is found when the runtime starts; no existing class has to name it. The runtime refuses to start if no family is found or two tools share a name.
+- `UiApiToolbox`, `AnalysisTools`, `BulkLoadTools`, `KnowledgeTool`, `PresentResultsTool` and the core kernel keep all of their behaviour; `UiApiToolFamily`, `BulkLoadToolFamily`, `KnowledgeToolFamily`, `PresentResultsToolFamily` and `engine.KernelToolFamily` register their tools. `ContextBuilder` is constructed with the registry (`withKnowledgeTool` and `withBulkLoadTools` are gone).
+
 ## Unreleased - The assistant works for people who do not administer it on a host that enforces table permissions in core actions; a person's own budget (UI API extension 1.8.0)
 
 - Fixed: on a host with `QInstance.enforcePermissionsInCoreActions` on, a person with `assistant.hasAccess` and without `assistant.admin` was refused before any model call ("Not authorized to access the assistant admin data."). The assistant read its settings (policy, providers, models, prices, budgets, data access) and wrote that person's messages, tool calls and usage through tables whose permission rule is `assistant.admin`, with the person's session. `AssistantStore` now marks every one of its calls as the assistant's own service code (`withPermissionBypass`), the way qbit-collaboration and qbit-backups do.

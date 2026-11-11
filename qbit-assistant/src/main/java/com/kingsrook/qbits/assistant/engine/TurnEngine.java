@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -41,6 +42,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.attachments.AttachmentService;
@@ -48,7 +50,6 @@ import com.kingsrook.qbits.assistant.model.AssistantConversation;
 import com.kingsrook.qbits.assistant.model.AssistantMessage;
 import com.kingsrook.qbits.assistant.model.AssistantPendingAction;
 import com.kingsrook.qbits.assistant.model.AssistantScheduledTask;
-import com.kingsrook.qbits.assistant.model.AssistantToolCall;
 import com.kingsrook.qbits.assistant.model.AssistantTurn;
 import com.kingsrook.qbits.assistant.persistence.AssistantStore;
 import com.kingsrook.qbits.assistant.persistence.TranscriptRedactor;
@@ -65,14 +66,16 @@ import com.kingsrook.qbits.assistant.spi.ModelRequest;
 import com.kingsrook.qbits.assistant.spi.ModelResponse;
 import com.kingsrook.qbits.assistant.spi.ModelUsage;
 import com.kingsrook.qbits.assistant.spi.StreamHandle;
-import com.kingsrook.qbits.assistant.tools.KnowledgeTool;
 import com.kingsrook.qbits.assistant.tools.PresentResultsTool;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
-import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadTools;
+import com.kingsrook.qbits.assistant.tools.registry.ToolCallOutcome;
+import com.kingsrook.qbits.assistant.tools.registry.ToolCallRequest;
+import com.kingsrook.qbits.assistant.tools.registry.ToolCallScope;
 import com.kingsrook.qqq.backend.core.actions.ai.AiRecordRef;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolCall;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolResult;
+import com.kingsrook.qqq.backend.core.actions.ai.DataClassification;
 import com.kingsrook.qqq.backend.core.actions.ai.output.AiRedactor;
 import com.kingsrook.qqq.backend.core.context.CapturedContext;
 import com.kingsrook.qqq.backend.core.context.QContext;
@@ -121,7 +124,7 @@ public class TurnEngine implements Runnable
 
    private static final Set<AiToolOutcome> ERROR_OUTCOMES = Set.of(AiToolOutcome.DENIED, AiToolOutcome.NOT_FOUND, AiToolOutcome.INVALID_INPUT, AiToolOutcome.ERROR);
 
-   private final PresentResultsTool         presenter;
+   private final ToolCallScope              toolScope = new TurnToolScope();
    private final AssistantRuntime           runtime;
    private final AssistantQBitConfig        config;
    private final AssistantStore             store;
@@ -189,7 +192,6 @@ public class TurnEngine implements Runnable
       AssistantTurn turn, String userText, Map<String, Object> pageContext, PolicyService.EffectivePolicy policy, RunningTurn running, String softBudgetNotice)
    {
       this.runtime = runtime;
-      this.presenter = new PresentResultsTool(runtime.getQInstance());
       this.config = runtime.getConfig();
       this.store = runtime.getStore();
       this.session = session;
@@ -1077,10 +1079,10 @@ public class TurnEngine implements Runnable
          phase("tool", use.getToolName());
          emit(TurnEvent.TOOL_START, map("messageId", assistantMessage.getId(), "toolCallId", use.getToolUseId(), "name", use.getToolName(), "summary", ToolLabels.running(use.getToolName())));
 
-         if(!allowedTools.contains(use.getToolName()))
+         AiToolResult refusal = runtime.getToolCalls().refusal(use.getToolUseId(), use.getToolName(), allowedTools);
+         if(refusal != null)
          {
-            results[i] = new AiToolResult().withToolCallId(use.getToolUseId()).withToolName(use.getToolName()).withOutcome(AiToolOutcome.INVALID_INPUT)
-               .withSummary("Unknown tool").withModelContent("Unknown tool \"" + use.getToolName() + "\". Use only the tools provided.");
+            results[i] = refusal;
             continue;
          }
 
@@ -1104,45 +1106,13 @@ public class TurnEngine implements Runnable
                {
                   if(!running.isCancelled())
                   {
-                     if(PresentResultsTool.NAME.equals(call.getName()))
-                     {
-                        results[index] = presenter.execute(toolContext(), call.getId(), call.getInput());
-                     }
-                     else if(ContextBuilder.KERNEL_TOOLS.contains(call.getName()))
-                     {
-                        ///////////////////////////////////////////////////
-                        // navigate / search_help: no records are read  //
-                        ///////////////////////////////////////////////////
-                        results[index] = runtime.getKernel().execute(session, call);
-                     }
-                     else
-                     {
-                        ///////////////////////////////////////////////////////////
-                        // data tools: a /qqq/v1 call with the user's session   //
-                        ///////////////////////////////////////////////////////////
-                        QContext.init(runtime.getQInstance(), session);
-                        try
-                        {
-                           if(KnowledgeTool.NAME.equals(call.getName()))
-                           {
-                              results[index] = runtime.getKnowledgeTool().execute(toolContext(), call.getId(), call.getInput(), classification.getClassification(), conversation.getId(), turn.getId());
-                           }
-                           else if(BulkLoadTools.NAMES.contains(call.getName()))
-                           {
-                              outcomes[index] = runtime.getBulkLoadTools().execute(toolContext(), call.getId(), call.getName(), call.getInput(), hipaaRoute());
-                              results[index] = outcomes[index].getResult();
-                           }
-                           else
-                           {
-                              outcomes[index] = runtime.getToolbox().execute(toolContext(), call.getId(), call.getName(), call.getInput());
-                              results[index] = outcomes[index].getResult();
-                           }
-                        }
-                        finally
-                        {
-                           QContext.clear();
-                        }
-                     }
+                     ///////////////////////////////////////////////////////////////
+                     // the registry's tool runs the call, as the user: with the  //
+                     // user's own session, policy and pending-action store       //
+                     ///////////////////////////////////////////////////////////////
+                     ToolCallOutcome done = runtime.getToolCalls().execute(new ToolCallRequest(session, toolContext(), call.getId(), call.getName(), call.getInput(), toolScope));
+                     outcomes[index] = done.extras();
+                     results[index] = done.result();
                   }
                }
                finally
@@ -1338,28 +1308,8 @@ public class TurnEngine implements Runnable
       try
       {
          String inputJson = redactInput(PresentResultsTool.NAME.equals(use.getToolName()) ? (presentation ? result.getRender() : Map.of()) : use.getInput());
-         store.insert(new AssistantToolCall()
-            .withTurnId(turn.getId())
-            .withConversationId(conversation.getId())
-            .withUserId(userId)
-            .withToolCallId(use.getToolUseId())
-            .withToolName(use.getToolName())
-            .withClientChannel(scheduledTask == null ? "assistant/" + turn.getId() : "assistant/scheduled/" + scheduledTask.getId())
-            .withInputJson(BulkLoadTools.NAMES.contains(use.getToolName()) ? BulkLoadTools.forLog(inputJson) : inputJson)
-            .withOutcome(outcome)
-            .withPermissionCheck(result.getPermissionCheck())
-            .withTableName(result.getTableName())
-            .withProcessName(result.getProcessName())
-            .withWidgetName(result.getWidgetName())
-            .withRowCount(result.getRowCount())
-            .withDurationMs(result.getDurationMs())
-            .withResultSummary(summary)
-            .withResultJson(BulkLoadTools.NAMES.contains(use.getToolName()) ? BulkLoadTools.forLog(result.getModelContent()) : result.getModelContent())
-            .withRedactionsJson(result.getRedactions() == null || result.getRedactions().isEmpty() ? null : JsonUtils.toJson(result.getRedactions()))
-            .withUiApiOperation(extras == null ? ("search_knowledge".equals(use.getToolName()) ? "GET /table/{tableName}/{primaryKey}" : null) : extras.getOperation())
-            .withHttpStatus(extras == null ? null : extras.getHttpStatus())
-            .withAuditHref(extras == null ? null : extras.getAuditHref())
-            .withPendingActionId(extras == null ? null : extras.getPendingActionId()));
+         runtime.getToolCalls().log(new ToolCallService.Finished(turn.getId(), conversation.getId(), userId, use.getToolUseId(), use.getToolName(),
+            scheduledTask == null ? "assistant/" + turn.getId() : "assistant/scheduled/" + scheduledTask.getId(), inputJson, outcome, summary, result, extras));
       }
       catch(QException e)
       {
@@ -1370,17 +1320,68 @@ public class TurnEngine implements Runnable
 
 
    /*******************************************************************************
-    ** Where a data tool runs: the user's own session (by its UUID, for the UI
-    ** API), the gateway, the policy's tool settings, and the pending-action
-    ** store for writes that need confirmation.
+    ** What a tool call may know about this turn. Every value is the server's:
+    ** the classification reached so far, the turn's rows, and the turn's
+    ** provider's HIPAA eligibility (never anything the model says).
     *******************************************************************************/
-   private boolean hipaaRoute()
+   private final class TurnToolScope implements ToolCallScope
    {
-      ///////////////////////////////////////////////////////////////////////
-      // the X-QQQ-AI-Route the bulk-load tools send: the turn's provider's //
-      // HIPAA eligibility, never anything the model says                  //
-      ///////////////////////////////////////////////////////////////////////
-      return (active != null && active.row() != null && Boolean.TRUE.equals(active.row().getHipaaEligible()));
+      private final Map<Class<?>, Object> state = new ConcurrentHashMap<>();
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public DataClassification classification()
+      {
+         return (classification.getClassification());
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public Integer conversationId()
+      {
+         return (conversation.getId());
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public Integer turnId()
+      {
+         return (turn.getId());
+      }
+
+
+
+      /*******************************************************************************
+       ** The X-QQQ-AI-Route the bulk-load tools send.
+       *******************************************************************************/
+      @Override
+      public boolean hipaaRoute()
+      {
+         return (active != null && active.row() != null && Boolean.TRUE.equals(active.row().getHipaaEligible()));
+      }
+
+
+
+      /*******************************************************************************
+       ** State a tool keeps for this turn (the presenter).
+       *******************************************************************************/
+      @Override
+      public <T> T state(Class<T> type, Supplier<T> create)
+      {
+         return (type.cast(state.computeIfAbsent(type, key -> create.get())));
+      }
    }
 
 

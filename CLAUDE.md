@@ -63,6 +63,8 @@ Always use the wrapper: Maven 3.10 cannot read the parent POM. The committed def
 - **Data access:**
   - The vector index stores no record content: only source/table/key/field/chunk, content hash and embedding. Retrieval re-reads every hit through the UI API as the asking user, then applies the existing get_record exposure/masking path.
   - Only `persistence/` calls QueryAction, InsertAction and the other data actions (ArchUnit).
+  - Every tool is registered once in `tools/registry/ToolRegistry` (name, kind, checks, definition, execute) by a `ToolFamily` found under `tools/` at startup; `engine/KernelToolFamily` (navigate, search_help) is the one the runtime names. A new tool family is new files only.
+  - A tool is looked up only in the registry. Outside `tools/`, only `engine/ToolCallService` runs a tool or writes an `assistant_tool_call` row (ArchUnit); the turn engine and the confirm route both go through it. A tool call runs as the signed-in person, never as the assistant.
   - Data tools run only through `UiApiToolbox` → `UiApiGateway` (spec'd `/qqq/v1` operations with the user's `sessionUUID`); never core data actions for user data. Only `navigate` and `search_help` use `AiToolKernel.execute`.
   - Data access (`DataAccessService`) and the policy only ever narrow what the UI API allows; a table whose AI exposure is NONE stays NONE.
   - A write runs only after the owner confirms its pending action (unless the policy turns confirmation off), with the confirming request's session, once.

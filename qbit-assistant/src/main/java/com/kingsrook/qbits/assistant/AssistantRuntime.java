@@ -21,6 +21,7 @@ import java.lang.ref.WeakReference;
 import java.net.InetAddress;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -34,12 +35,14 @@ import com.kingsrook.qbits.assistant.attachments.UploadRefSource;
 import com.kingsrook.qbits.assistant.engine.BudgetService;
 import com.kingsrook.qbits.assistant.engine.ClientErrors;
 import com.kingsrook.qbits.assistant.engine.ContextBuilder;
+import com.kingsrook.qbits.assistant.engine.KernelToolFamily;
 import com.kingsrook.qbits.assistant.engine.PolicyService;
 import com.kingsrook.qbits.assistant.engine.ProfileService;
 import com.kingsrook.qbits.assistant.engine.StarterPrompts;
 import com.kingsrook.qbits.assistant.engine.ProviderService;
 import com.kingsrook.qbits.assistant.engine.RateLimiter;
 import com.kingsrook.qbits.assistant.engine.RunningTurn;
+import com.kingsrook.qbits.assistant.engine.ToolCallService;
 import com.kingsrook.qbits.assistant.metadata.AssistantChannelWall;
 import com.kingsrook.qbits.assistant.persistence.AssistantStore;
 import com.kingsrook.qbits.assistant.rag.InMemoryVectorStore;
@@ -49,6 +52,7 @@ import com.kingsrook.qbits.assistant.scheduled.ScheduledTurn;
 import com.kingsrook.qbits.assistant.tools.KnowledgeTool;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadTools;
+import com.kingsrook.qbits.assistant.tools.registry.ToolRegistry;
 import com.kingsrook.qbits.assistant.uiapi.CoreUiApiGateway;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
@@ -93,6 +97,8 @@ public class AssistantRuntime
    private final RateLimiter                      rateLimiter;
    private final ClientErrors                     clientErrors;
    private final AiToolKernel                     kernel;
+   private final ToolRegistry                     toolRegistry;
+   private final ToolCallService                  toolCalls;
    private final ContextBuilder                   contextBuilder;
    private final DataAccessService                dataAccessService;
    private final ProfileService                   profileService;
@@ -187,7 +193,13 @@ public class AssistantRuntime
       this.knowledgeTool = new KnowledgeTool(this, ragService, vectors);
       this.bulkLoadTools = new BulkLoadTools(qInstance, dataAccessService, config.getBulkLoadRunner());
       this.attachmentService = new AttachmentService(config.getAttachments(), new UploadRefSource());
-      this.contextBuilder = new ContextBuilder(config, kernel, toolbox).withKnowledgeTool(knowledgeTool).withBulkLoadTools(bulkLoadTools).withBudgets(budgetService);
+      ///////////////////////////////////////////////////////////////////////
+      // every tool, registered once: the families found under the tools   //
+      // package, and the two record-free tools that stay on the kernel    //
+      ///////////////////////////////////////////////////////////////////////
+      this.toolRegistry = ToolRegistry.discover(this, List.of(new KernelToolFamily()));
+      this.toolCalls = new ToolCallService(toolRegistry, store);
+      this.contextBuilder = new ContextBuilder(config, kernel, toolRegistry).withBudgets(budgetService);
       if(Boolean.TRUE.equals(config.getRegisterShutdownHook()))
       {
          ///////////////////////////////////////////////////////////////////////
@@ -312,6 +324,26 @@ public class AssistantRuntime
    public UiApiToolbox getToolbox()
    {
       return (toolbox);
+   }
+
+
+
+   /*******************************************************************************
+    ** Every tool the assistant has; the only place a tool is looked up.
+    *******************************************************************************/
+   public ToolRegistry getToolRegistry()
+   {
+      return (toolRegistry);
+   }
+
+
+
+   /*******************************************************************************
+    ** Runs and logs one tool call for the signed-in person.
+    *******************************************************************************/
+   public ToolCallService getToolCalls()
+   {
+      return (toolCalls);
    }
 
 
