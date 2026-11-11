@@ -203,6 +203,54 @@ public class BudgetService
 
 
    /*******************************************************************************
+    ** The budgets that are this person's own: scoped to them (USER) or to a
+    ** permission they hold (ROLE, where every holder is counted separately), with
+    ** what that person has used in the current period. It is asked with that
+    ** person's session, so the usage read is their own rows and nobody else's.
+    ** Budgets shared by several people (INSTANCE, PROVIDER, MODEL) are left out:
+    ** their count is other people's spending too.
+    *******************************************************************************/
+   public List<Snapshot> own(String userId) throws QException
+   {
+      List<Snapshot> rs = new ArrayList<>();
+      if(userId == null)
+      {
+         return (rs);
+      }
+      for(AssistantBudget budget : store.budgets())
+      {
+         boolean mine = switch(budget.getScopeType())
+         {
+            case "USER" -> Objects.equals(budget.getScopeValue(), userId);
+            case "ROLE" -> QContext.getQSession().hasPermission(budget.getScopeValue());
+            default -> false;
+         };
+         if(mine)
+         {
+            rs.add(snapshot(budget, userId));
+         }
+      }
+      return (rs);
+   }
+
+
+
+   /*******************************************************************************
+    ** One of a person's own budgets as a sentence: what is used, of how much, and
+    ** when the count starts again.
+    *******************************************************************************/
+   public static String ownLine(Snapshot snapshot)
+   {
+      AssistantBudget budget = snapshot.budget();
+      Instant end = periodEnd(budget.getPeriod(), snapshot.periodStart());
+      return (periodWord(budget.getPeriod()) + " budget '" + budget.getName() + "': " + amount(budget, snapshot.used()) + " used"
+         + (snapshot.limit() == null ? ", no limit at the moment" : " of " + amount(budget, snapshot.limit()) + " (" + snapshot.percent().setScale(0, RoundingMode.DOWN) + "%)")
+         + "; the count starts again on " + RESET_DAY.format(LocalDate.ofInstant(end, ZoneOffset.UTC)) + " at 00:00 UTC");
+   }
+
+
+
+   /*******************************************************************************
     ** Whether the caller and selected provider/model are within this scope.
     *******************************************************************************/
    private boolean applies(AssistantBudget budget, String userId, ProviderService.Active active) throws QException

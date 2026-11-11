@@ -36,6 +36,7 @@ import com.kingsrook.qbits.assistant.access.DataAccessMode;
 import com.kingsrook.qbits.assistant.attachments.AttachmentService;
 import com.kingsrook.qbits.assistant.attachments.UploadRefSource;
 import com.kingsrook.qbits.assistant.engine.AbandonedTurns;
+import com.kingsrook.qbits.assistant.engine.BudgetService;
 import com.kingsrook.qbits.assistant.engine.ClientErrors;
 import com.kingsrook.qbits.assistant.engine.ContextBuilder;
 import com.kingsrook.qbits.assistant.engine.MessageParts;
@@ -207,7 +208,45 @@ public class AssistantApi
       {
          result.put("conversationsTable", AssistantConversation.TABLE_NAME);
       }
+      if(hasAccess())
+      {
+         result.put("budgets", ownBudgets());
+      }
       return (result);
+   }
+
+
+
+   /*******************************************************************************
+    ** This person's own budgets with what they have used (BudgetService.own):
+    ** their own spending against their own limits, never a shared budget's count
+    ** and never another person's. Never throws.
+    *******************************************************************************/
+   private List<Map<String, Object>> ownBudgets()
+   {
+      List<Map<String, Object>> rs = new ArrayList<>();
+      try
+      {
+         for(BudgetService.Snapshot snapshot : runtime.getBudgetService().own(userId))
+         {
+            Map<String, Object> budget = new LinkedHashMap<>();
+            budget.put("name", snapshot.budget().getName());
+            budget.put("period", snapshot.budget().getPeriod());
+            budget.put("metric", snapshot.budget().getMetric());
+            budget.put("used", snapshot.used());
+            budget.put("limit", snapshot.limit());
+            budget.put("percent", snapshot.percent());
+            budget.put("state", snapshot.state());
+            budget.put("startsAgainAt", String.valueOf(BudgetService.periodEnd(snapshot.budget().getPeriod(), snapshot.periodStart())));
+            budget.put("text", BudgetService.ownLine(snapshot));
+            rs.add(budget);
+         }
+      }
+      catch(QException | RuntimeException e)
+      {
+         LOG.warn("Could not read the user's own assistant budgets", e);
+      }
+      return (rs);
    }
 
 
