@@ -163,6 +163,34 @@ class TurnEngineTest extends BaseAssistantTest
 
 
    /*******************************************************************************
+    ** The live thread after a tool-using turn: when message.end arrives the panel
+    ** reloads, and must find the real title, the question, the answer and the tool
+    ** steps - not the transcript redactor's placeholders (changed:v1, [], {}).
+    *******************************************************************************/
+   @Test
+   void testLiveThreadIsNotPlaceholdersAtMessageEnd() throws Exception
+   {
+      provider.thenToolUse("count_records", input("table", "blog_post", "filter", filter("AND", "status", "EQUALS", List.of("PUBLISHED"))))
+         .thenText("Four posts are published.");
+
+      TurnRunner.Outcome outcome = runner.run(EDITOR, "how many published posts?");
+      assertThat(outcome.end()).containsEntry("status", "COMPLETE");
+
+      assertThat(runner.conversationAtEnd().getTitle()).isEqualTo("how many published posts?");
+      List<AssistantMessage> stored = runner.messagesAtEnd();
+      assertThat(stored).extracting(AssistantMessage::getPartsJson).noneMatch(parts -> parts.equals("[]") || parts.contains("changed:v1"));
+      assertThat(stored.get(0).getPartsJson()).contains("how many published posts?");
+      assertThat(stored.get(stored.size() - 1).getPartsJson()).contains("Four posts are published.");
+      assertThat(runner.toolCallsAtEnd()).isNotEmpty().allSatisfy(call ->
+      {
+         assertThat(call.getInputJson()).isNotEqualTo("{}");
+         assertThat(call.getResultSummary()).doesNotContain("changed:v1");
+      });
+   }
+
+
+
+   /*******************************************************************************
     ** Parallel tool calls: all results in ONE user message, in order.
     *******************************************************************************/
    @Test

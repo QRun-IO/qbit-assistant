@@ -32,6 +32,7 @@ public class ToolLabels
       Map.entry("describe_table", new String[] { "Reading table details", "Read table details" }),
       Map.entry("query_records", new String[] { "Querying records", "Queried records" }),
       Map.entry("count_records", new String[] { "Counting records", "Counted records" }),
+      Map.entry("analyze_records", new String[] { "Grouping and counting records", "Analyzed records" }),
       Map.entry("get_record", new String[] { "Opening a record", "Read a record" }),
       Map.entry("search_records", new String[] { "Searching", "Searched" }),
       Map.entry("get_record_history", new String[] { "Reading the change history", "Read the change history" }),
