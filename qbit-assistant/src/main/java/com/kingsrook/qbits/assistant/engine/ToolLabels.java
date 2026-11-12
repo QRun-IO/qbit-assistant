@@ -46,7 +46,11 @@ public class ToolLabels
       Map.entry("bulk_mapping_suggest", new String[] { "Suggesting a column mapping", "Suggested a column mapping" }),
       Map.entry("bulk_load_dry_run", new String[] { "Checking the mapping (dry run)", "Checked the mapping (dry run)" }),
       Map.entry("bulk_profile_save", new String[] { "Preparing to save the profile", "Prepared to save the profile" }),
-      Map.entry("bulk_load_run", new String[] { "Preparing the load", "Prepared the load" })
+      Map.entry("bulk_load_run", new String[] { "Preparing the load", "Prepared the load" }),
+      Map.entry("list_processes", new String[] { "Listing processes", "Listed processes" }),
+      Map.entry("describe_process", new String[] { "Reading a process's inputs", "Read a process's inputs" }),
+      Map.entry("run_process", new String[] { "Preparing the run", "Prepared the run" }),
+      Map.entry("get_run_status", new String[] { "Checking the run", "Checked the run" })
    );
 
 

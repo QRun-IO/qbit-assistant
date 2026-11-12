@@ -28,9 +28,9 @@ public enum ToolKind
    READ,
 
    /////////////////////////////////////////////////////////////////////////
-   // proposes a write: nothing is saved until the person confirms the    //
-   // pending action (unless the policy turned confirmation off), and the //
-   // write then runs with the confirming request's session               //
+   // proposes a change: nothing is saved or run until the person confirms //
+   // the pending action (nothing can switch that off), and the change     //
+   // then runs with the confirming request's session                      //
    /////////////////////////////////////////////////////////////////////////
    PROPOSE,
 

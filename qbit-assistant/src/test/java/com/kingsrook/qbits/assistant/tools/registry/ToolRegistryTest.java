@@ -42,6 +42,7 @@ import com.kingsrook.qbits.assistant.tools.KnowledgeTool;
 import com.kingsrook.qbits.assistant.tools.PresentResultsTool;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadTools;
+import com.kingsrook.qbits.assistant.tools.process.ProcessTools;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
@@ -83,6 +84,10 @@ class ToolRegistryTest extends BaseAssistantTest
       Map.entry(AnalysisTools.SAVE_ANALYSIS, ToolKind.PROPOSE),
       Map.entry(BulkLoadTools.SAVE, ToolKind.PROPOSE),
       Map.entry(BulkLoadTools.RUN, ToolKind.PROPOSE),
+      Map.entry(ProcessTools.LIST, ToolKind.READ),
+      Map.entry(ProcessTools.DESCRIBE, ToolKind.READ),
+      Map.entry(ProcessTools.STATUS, ToolKind.READ),
+      Map.entry(ProcessTools.RUN, ToolKind.PROPOSE),
       Map.entry(PresentResultsTool.NAME, ToolKind.DISPLAY),
       Map.entry("navigate", ToolKind.DISPLAY)));
 

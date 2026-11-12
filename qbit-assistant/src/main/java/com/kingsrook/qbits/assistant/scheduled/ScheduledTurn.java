@@ -104,7 +104,7 @@ public class ScheduledTurn
    public static PolicyService.ToolPolicy tools(AssistantRuntime runtime, AssistantScheduledTask task, PolicyService.ToolPolicy policy) throws QException
    {
       Set<String> allowed = runtime.getContextBuilder().toolNames(policy).stream()
-         .filter(name -> !Set.of("create_record", "update_record", "delete_record").contains(name) || approved(task))
+         .filter(name -> !Set.of("create_record", "update_record", "delete_record", "run_process").contains(name) || approved(task))
          .collect(Collectors.toSet());
       if(allowed.isEmpty())
       {

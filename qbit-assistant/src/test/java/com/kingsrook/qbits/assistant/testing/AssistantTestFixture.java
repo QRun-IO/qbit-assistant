@@ -94,6 +94,8 @@ public class AssistantTestFixture
    public static final long FIXTURE_SPENDING_LIMIT_MICROS = 1_000_000_000_000L;
 
    private static final Map<String, Set<String>> REVOKED = new ConcurrentHashMap<>();
+   private static final Map<String, Set<String>> GRANTED = new ConcurrentHashMap<>();
+   private static final Map<String, Map<String, Serializable>> KEYS = new ConcurrentHashMap<>();
 
    public static final String HIDDEN_SENTINEL   = "HIDDEN_SENTINEL_7f3a2c";
    public static final String PASSWORD_SENTINEL = "PASSWORD_SENTINEL_91c2d4";
@@ -127,6 +129,8 @@ public class AssistantTestFixture
       MemoryRecordStore.fullReset();
       QContext.clear();
       REVOKED.clear();
+      GRANTED.clear();
+      KEYS.clear();
       AssistantBudgets budgets = config.getBudgets();
       if(budgets != null && budgets.getUserDailyTokensHard() == null && budgets.getUserDailyCostMicrosHard() == null && budgets.getInstanceMonthlyTokensHard() == null
          && budgets.getInstanceMonthlyCostMicrosHard() == null)
@@ -229,6 +233,29 @@ public class AssistantTestFixture
    public static void revoke(String userId, String permission)
    {
       REVOKED.computeIfAbsent(userId, key -> ConcurrentHashMap.newKeySet()).add(permission);
+   }
+
+
+
+   /*******************************************************************************
+    ** Give a user a permission from now on (one the prefix of their id does
+    ** not carry: a process or a table one test class added), as an
+    ** administrator would in the identity provider. Reset by build().
+    *******************************************************************************/
+   public static void grant(String userId, String permission)
+   {
+      GRANTED.computeIfAbsent(userId, key -> ConcurrentHashMap.newKeySet()).add(permission);
+   }
+
+
+
+   /*******************************************************************************
+    ** Give a user a value of a record security key from now on. Reset by
+    ** build().
+    *******************************************************************************/
+   public static void giveKey(String userId, String keyType, Serializable value)
+   {
+      KEYS.computeIfAbsent(userId, key -> new ConcurrentHashMap<>()).put(keyType, value);
    }
 
 
@@ -386,6 +413,7 @@ public class AssistantTestFixture
          ///////////////////////////////////////////////////////////////////////
          session.withSecurityKeyValue("data_analysis_user", userId);
       }
+      KEYS.getOrDefault(userId, Map.of()).forEach(session::withSecurityKeyValue);
       return (session);
    }
 
@@ -448,6 +476,7 @@ public class AssistantTestFixture
             permissions.addAll(List.of(table + ".insert", table + ".edit", table + ".delete"));
          }
       }
+      permissions.addAll(GRANTED.getOrDefault(userId, Set.of()));
       permissions.removeAll(REVOKED.getOrDefault(userId, Set.of()));
       return (permissions);
    }

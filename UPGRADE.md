@@ -1,5 +1,41 @@
 # Upgrading qbit-assistant
 
+## The assistant runs a process the signed-in person may run (Unreleased, UI API extension assistant 1.10.0)
+
+**After this upgrade the assistant can run, for a person who may run it themselves, every process that is not on the never-runnable list below, once that person confirmed the run on a card.** The setting that decides this, `AssistantQBitConfig.defaultProcessAccess`, has been `READ_WRITE` since the previous release; it had no effect until now, because there was no process tool. No DDL changes.
+
+### What a host should do before deploying
+
+1. **Review which processes become runnable, and commit the list.** Add a test to the application that calls `RunnableProcessReview.assertReviewed(qInstance, person, Path.of("src/test/resources/assistant-runnable-processes.txt"))` (see the README, "The reviewed list"). Its first run fails and prints every runnable process. For each: accept it (its line goes in the file) or keep the assistant away from it:
+   - a process of your own that a model should never drive (running SQL, restoring a backup, changing identity or permissions, acting on another person's work): `QPermissionRules.withDeniedClients(Set.of("assistant"))` on the process;
+   - a process of a QBit you do not own: `ClientChannelsMetaData` (by name or pattern), or `AssistantQBitConfig.withProcessAccess(name, DataAccessMode.NONE)`;
+   - everything, to stay as before: `AssistantQBitConfig.withDefaultProcessAccess(DataAccessMode.NONE)`, then `withProcessAccess(name, DataAccessMode.READ_WRITE)` for the ones to open.
+
+   From then on the test fails whenever a process becomes runnable that nobody reviewed.
+2. **Nothing to change for an administrator's rows.** A `PROCESS` row on Assistant > Data Access can only narrow: `NONE` (or `READ`) keeps the assistant from running that process. A `READ_WRITE` row opens nothing the code or the person's permissions do not.
+
+### What is never runnable through the assistant
+
+A process denied to the `assistant` channel; the assistant's own processes; a hidden process (except a table's own bulk edit and bulk delete); a process no screen offers (in no app and on no table); a process on a table the assistant may not change; a process with a screen the assistant cannot present (a file upload, a required password, a download, a bulk-load form, a folder picker, a widget, custom content). The README has the list with its reasons.
+
+### What a person sees
+
+The person asks; the assistant looks up the process and its inputs, asks for a required value it was not given (it never makes one up), and proposes the run. A card shows the process, every input, the records (how many, of which table) and the steps that will stop for the person. Nothing runs until they confirm. A process that may run as a durable job is created as a job that waits for the person: they start it on its job record (core does not let the assistant start a job). Any other process runs until it ends or needs the person: at a review, or at a required field with no value, it stops, and going on takes a second card.
+
+**A released panel** draws the card as a record change (heading from the summary, one line per input, the button of an update), because it knows only the three record tools; the run works. The process card proper is the panel's package.
+
+### Other changes in this release
+
+- **The write tools no longer say confirmation can be turned off.** The descriptions of `create_record`, `update_record` and `delete_record` ended "unless the administrator turned confirmation off". Tool descriptions are part of the cached request prefix: **the prefix changes once with this release** (one uncached request per conversation in flight), and again for a person who is offered the process tools.
+- **The routing classifier asks whether a spending limit is in force**, like every other model call. Without one it is not called and the heuristic chooses the route. Only a host whose limits are all scoped to single models or providers that do not include the classifier's notices a difference.
+- **Test connection stays available without a spending limit**, by decision, and is documented as the one exemption (README, "No answer without a spending limit").
+- **Scheduled tasks**: `run_process` is offered to a scheduled task only with its write approval, like the record write tools.
+- UI API extension `assistant` 1.10.0: `AssistantActionV1` gains `processName` and `processLabel`, and `changes` carries the card's lines for a `process_run`. No operation changed.
+
+### Java API
+
+- New: `tools.process.ProcessTools`, `ProcessToolFamily`, `ProcessRunnability`, `RunnableProcessReview`; `ActionKinds.PROCESS_RUN`; `DataAccessService.forProcessInCode` and `forTableInCode` (what versioned code alone allows, with no administrator's row).
+
 ## Writes follow the signed-in person; the assistant needs a spending limit (Unreleased)
 
 **After this upgrade the assistant proposes changes on every table the signed-in person may change themselves, with no settings row, and it refuses to answer anybody for whom no spending limit is in force.** Both are owner decisions of 2026-11-12. Every change still waits for the person's confirmation card, runs as that person through the UI API, and is refused there, with the screen's own message, when they may not make it. No DDL changes.
@@ -15,6 +51,22 @@
    It deletes the rows of `assistant_data_access` that the retired table action "Add rows for every table" wrote and nobody changed since: type `TABLE`, mode `READ`, the action's fixed note, and a modify date less than one second after the create date. It touches no other row: not a row an administrator wrote or changed, not a `NONE` or `READ_WRITE` row, not a `PROCESS` row. Its rollback is empty. A host that never ran that action has nothing to remove and may still include it. A host with its own migration tool runs the one `DELETE` of that file.
 
    Without the changeset nothing breaks: each of those rows now reads as a restriction, and the assistant stays read-only on that table until the row is deleted.
+
+   **Before upgrading, look at the rows the changeset will remove. A table that an administrator deliberately left read-only for the assistant by running "Add rows for every table" and never editing its row becomes writable through the assistant after the upgrade** (for the people who may change it themselves, each change on a confirmation card): the changeset cannot tell such a row from one nobody meant. This query, which has the changeset's own predicate, shows them. Run it in every environment before the changeset runs:
+
+   ```sql
+   SELECT object_name, mode, notes, create_date, modify_date
+   FROM assistant_data_access
+   WHERE object_type = 'TABLE'
+     AND mode = 'READ'
+     AND notes = 'Added by ''Add rows for every table'': the assistant''s default for this table. The user''s own permissions still apply.'
+     AND create_date IS NOT NULL
+     AND modify_date IS NOT NULL
+     AND modify_date < create_date + INTERVAL '1' SECOND
+   ORDER BY object_name;
+   ```
+
+   To keep a table read-only for the assistant, edit its row on Assistant > Data Access before upgrading: change its note to one of your own and save. An edited row is an administrator's row; the changeset leaves it, and after the upgrade it reads as the restriction you meant. A row the query does not show is not touched.
 
 2. **Review the rows that remain** on Assistant > Data Access in every environment, before deploying. A row no longer opens anything. What each row means now:
 

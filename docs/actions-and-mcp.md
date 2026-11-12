@@ -393,6 +393,42 @@ notices a long process that is not eligible and names it eligible (one line of c
 Refusals carry the operation's own message. A process the person may not run answers exactly as its
 screen does.
 
+### 4.5 As built (package A4), and where it differs from 4.1 to 4.4
+
+The package is built as `tools/process` in qbit-assistant. Where this section and the code disagree, the
+code is right; the differences, each with its reason:
+
+- **A process the person may not run is refused in the words used for a process that does not exist**, on
+  the two lookups (`describe_process`, `run_process`), not with the operation's own "permission denied".
+  The owner's rule is that a person is never told about a process they may not run. The operation's own
+  status and message are what a person is told when the confirmed run itself is refused.
+- **Two more processes are never runnable** than 4.2 lists: one that no screen offers (in no app, and no
+  table's action: for example the process the record screen calls to read a record's history), and one on
+  a table the assistant may not change (a table an administrator made read-only for the assistant is not
+  changed through its bulk edit).
+- **A download is not drivable.** 4.3 lists it; the assistant only ever emits links into the application
+  (`/app/...`), and a file link is not one. The person is told to run the process in the application.
+- **The link for a process the assistant cannot present** is the process's place in the application
+  (`/app/{processName}`), without records or values filled in: the panel's query parameters for that are
+  the panel package's to define.
+- **Path A sends no expected row count.** Core starts an assistant-launched job by itself when the host
+  set `assistantAutoStartMaxRows` and the launch names a row count under it. The assistant never sends
+  one, so every job it creates waits for the person, on every host.
+- **The review's second card is proposed, not created by the confirmation.** A confirmation runs outside
+  a turn and has nowhere to keep a new proposal. The run stops, its result (with a run reference) goes
+  into the conversation, and `run_process` with that reference proposes going on: a new card, whose text
+  about the run is what the server kept of it, never what the model passed. "Validate fully" is the same
+  proposal with `validateFully`. A required field with no value works the same way.
+- **`get_run_status` never moves a run on.** A run that finished a background step and could go on is
+  reported as waiting; going on is a proposal and a card.
+- **A run over records is refused at confirmation when the count changed** since the card: the records
+  are found again as the person when the run starts, and the card's count is what was approved.
+- **Possible values are not listed.** `describe_process` says that an input has possible values; the
+  value is passed as given and the process validates it. Listing them is left for the panel package or A5.
+- **The review-list helper takes a session, or none.** It lists what a person with that session's
+  permissions could run through the assistant, or, with no session, what a person with every permission
+  could (4.2's "fully permitted person"). It reads the code's data access only.
+
 ## 5. Reports and analyses
 
 ### 5.1 Which of the two the assistant creates

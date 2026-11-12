@@ -225,6 +225,54 @@ public class DataAccessService
 
 
    /*******************************************************************************
+    ** What versioned code alone allows for a process: the assistant's own
+    ** processes NONE, then the pin, then the default, with no administrator's
+    ** row read. A row can only narrow this, so it is the most the assistant may
+    ** ever do with the process on this host: what a host reviews at build time
+    ** (tools.process.RunnableProcessReview), where there is no database.
+    *******************************************************************************/
+   public Decision forProcessInCode(String processName)
+   {
+      QProcessMetaData process = processName == null ? null : qInstance.getProcess(processName);
+      if(process == null)
+      {
+         return (new Decision(DataAccessMode.NONE, "unknown process"));
+      }
+      if(isOwnProcess(process))
+      {
+         return (new Decision(DataAccessMode.NONE, SOURCE_OWN));
+      }
+      return (decide(config.getProcessAccess() == null ? null : config.getProcessAccess().get(processName), config.getDefaultProcessAccess(), false, false, null));
+   }
+
+
+
+   /*******************************************************************************
+    ** What versioned code alone allows for a table (see
+    ** {@link #forProcessInCode}): the assistant's own tables and a table whose
+    ** AI exposure is NONE are NONE, then the pin, then the default.
+    *******************************************************************************/
+   public Decision forTableInCode(String tableName)
+   {
+      QTableMetaData table = tableName == null ? null : qInstance.getTable(tableName);
+      if(table == null)
+      {
+         return (new Decision(DataAccessMode.NONE, "unknown table"));
+      }
+      if(isOwnTable(tableName))
+      {
+         return (new Decision(DataAccessMode.NONE, SOURCE_OWN));
+      }
+      if(exposurePolicy.getTableExposure(table) == AiExposure.NONE)
+      {
+         return (new Decision(DataAccessMode.NONE, SOURCE_SENSITIVE));
+      }
+      return (decide(config.getTableAccess() == null ? null : config.getTableAccess().get(tableName), config.getDefaultTableAccess(), false, false, null));
+   }
+
+
+
+   /*******************************************************************************
     ** What the code allows (the pin, else the default), narrowed by the
     ** administrator's row. The more restrictive of the two wins; a row never
     ** raises. A row whose mode cannot be read is NONE: a restriction that

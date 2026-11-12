@@ -33,14 +33,21 @@ import com.kingsrook.qqq.backend.core.model.metadata.tables.QTableMetaData;
  **
  ** A proposing tool names its kind in UiApiToolbox.ProposedWrite. A proposal
  ** that names none has its tool's name as its kind, so a tool family of a host
- ** needs no entry here, and a later kind (a process run, a schedule, a report)
- ** is a new constant and no schema change.
+ ** needs no entry here, and a later kind (a schedule, a report) is a new
+ ** constant and no schema change.
  *******************************************************************************/
 public final class ActionKinds
 {
    public static final String RECORD_CREATE = "record_create";
    public static final String RECORD_UPDATE = "record_update";
    public static final String RECORD_DELETE = "record_delete";
+
+   ///////////////////////////////////////////////////////////////////////////
+   // a run of a process the person may start themselves (tools.process); its //
+   // card shows the process, every input, the records it runs over and where //
+   // it stops for the person                                                 //
+   ///////////////////////////////////////////////////////////////////////////
+   public static final String PROCESS_RUN = "process_run";
 
 
 

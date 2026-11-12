@@ -45,6 +45,7 @@ import com.kingsrook.qbits.assistant.tools.KnowledgeTool;
 import com.kingsrook.qbits.assistant.tools.PresentResultsTool;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadTools;
+import com.kingsrook.qbits.assistant.tools.process.ProcessTools;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.model.actions.tables.query.QQueryFilter;
 import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
@@ -82,6 +83,19 @@ import static org.assertj.core.api.Assertions.assertThat;
  **   is still offered the record write tools there: this host's saved bulk
  **   load profiles are a table anybody may change, and the tools follow that.)
  ** - "plainHost" asks as the editor, as before, and is unchanged.
+ **
+ ** The file changed once more, with the process tools, and the cached request
+ ** prefix changes once with it. The new file was compared with the old one
+ ** line by line, and differs in exactly two ways:
+ ** - the descriptions of create_record, update_record and delete_record no
+ **   longer end in "unless the administrator turned confirmation off":
+ **   confirmation cannot be turned off. Nothing else of those lines changed.
+ ** - list_processes, describe_process, run_process and get_run_status are
+ **   offered to a person who may run at least one process through the
+ **   assistant (the author and the analyst of this host, who may each change
+ **   a table and so run its bulk edit and bulk delete), and not when the
+ **   policy leaves them out. "plainHost", the editor who may run nothing, is
+ **   byte for byte what it was.
  *******************************************************************************/
 class ChatToolSetTest extends BaseAssistantTest
 {
@@ -242,6 +256,15 @@ class ChatToolSetTest extends BaseAssistantTest
          UiApiToolbox.RENDER_WIDGET, UiApiToolbox.RECORD_HISTORY, UiApiToolbox.CREATE_RECORD, UiApiToolbox.UPDATE_RECORD, UiApiToolbox.DELETE_RECORD,
          AnalysisTools.ANALYZE_RECORDS, AnalysisTools.SAVE_ANALYSIS, KnowledgeTool.NAME, "search_help", PresentResultsTool.NAME, "navigate",
          BulkLoadTools.LIST, BulkLoadTools.DESCRIBE, BulkLoadTools.ATTACH, BulkLoadTools.SUGGEST, BulkLoadTools.DRY_RUN, BulkLoadTools.SAVE, BulkLoadTools.RUN);
+
+      assertThat(names(actual, "everything")).as("a person who may run a process is offered the process tools")
+         .contains(ProcessTools.LIST, ProcessTools.DESCRIBE, ProcessTools.RUN, ProcessTools.STATUS);
+      for(String scenario : List.of("plainHost", "restrictedByPolicy"))
+      {
+         assertThat(names(actual, scenario)).as(scenario + ": a person who may run no process, or a policy without the process tools")
+            .doesNotContain(ProcessTools.LIST, ProcessTools.DESCRIBE, ProcessTools.RUN, ProcessTools.STATUS);
+      }
+      assertThat(canonical(actual)).as("no tool says confirmation can be turned off").doesNotContain("turned confirmation off").doesNotContain("unless the administrator");
 
       String expected;
       try(InputStream stream = ChatToolSetTest.class.getResourceAsStream(EXPECTED))

@@ -1308,7 +1308,9 @@ public class AssistantApi
 
 
    /*******************************************************************************
-    ** A pending action as its owner's card needs it: its state, and for a
+    ** A pending action as its owner's card needs it: its state; for a process
+    ** run the process and the lines of its card (the process, every input, the
+    ** records it runs over, where it stops); and for a
     ** change to one record the table's label, a link to the record, and one
     ** line per field (an update: the value before and after; a create: the
     ** value; a delete: what the record held). The values before are what was
@@ -1318,6 +1320,27 @@ public class AssistantApi
    {
       Map<String, Object> map  = toJson(action);
       String              kind = actionKind(action);
+      if(ActionKinds.PROCESS_RUN.equals(kind))
+      {
+         ///////////////////////////////////////////////////////////////////////
+         // a process run: the lines its card showed when it was proposed     //
+         // (the process, every input, the records, where it stops), as they //
+         // were stored with the proposal                                     //
+         ///////////////////////////////////////////////////////////////////////
+         Map<String, Object> plan = storedObject(action.getParamsJson());
+         if(plan != null)
+         {
+            map.put("processName", plan.get("process"));
+            map.put("processLabel", plan.get("label"));
+            map.put("changes", plan.get("card") instanceof List<?> card ? card : List.of());
+         }
+         if(action.getTableName() != null && runtime.getQInstance().getTable(action.getTableName()) != null)
+         {
+            QTableMetaData table = runtime.getQInstance().getTable(action.getTableName());
+            map.put("tableLabel", table.getLabel() == null ? action.getTableName() : table.getLabel());
+         }
+         return (map);
+      }
       if(!ActionKinds.isRecordWrite(kind) || action.getTableName() == null)
       {
          return (map);

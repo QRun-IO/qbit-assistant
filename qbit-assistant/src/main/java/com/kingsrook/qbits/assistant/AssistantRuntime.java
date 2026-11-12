@@ -57,6 +57,8 @@ import com.kingsrook.qbits.assistant.tools.UiApiToolFamily;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadToolFamily;
 import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadTools;
+import com.kingsrook.qbits.assistant.tools.process.ProcessToolFamily;
+import com.kingsrook.qbits.assistant.tools.process.ProcessTools;
 import com.kingsrook.qbits.assistant.tools.registry.ToolFamily;
 import com.kingsrook.qbits.assistant.tools.registry.ToolRegistry;
 import com.kingsrook.qbits.assistant.uiapi.CoreUiApiGateway;
@@ -91,6 +93,7 @@ public class AssistantRuntime
    private final RagService ragService;
    private final KnowledgeTool knowledgeTool;
    private final BulkLoadTools bulkLoadTools;
+   private final ProcessTools  processTools;
    private final AttachmentService attachmentService;
 
    private final QInstance                        qInstance;
@@ -198,6 +201,7 @@ public class AssistantRuntime
       this.ragService = new RagService(this, vectors, uiApiGateway);
       this.knowledgeTool = new KnowledgeTool(this, ragService, vectors);
       this.bulkLoadTools = new BulkLoadTools(qInstance, dataAccessService, config.getBulkLoadRunner());
+      this.processTools = new ProcessTools(qInstance, dataAccessService, uiApiGateway, exposurePolicy, new AiRedactor(settings.getCustomRedactionPatterns()));
       this.attachmentService = new AttachmentService(config.getAttachments(), new UploadRefSource());
       ///////////////////////////////////////////////////////////////////////
       // every tool, registered once: the QBit's own families, named here, //
@@ -338,7 +342,7 @@ public class AssistantRuntime
     *******************************************************************************/
    List<ToolFamily> ownToolFamilies()
    {
-      return (List.of(new UiApiToolFamily(toolbox), new BulkLoadToolFamily(bulkLoadTools), new KnowledgeToolFamily(knowledgeTool), new PresentResultsToolFamily(), new KernelToolFamily()));
+      return (List.of(new UiApiToolFamily(toolbox), new BulkLoadToolFamily(bulkLoadTools), new ProcessToolFamily(processTools), new KnowledgeToolFamily(knowledgeTool), new PresentResultsToolFamily(), new KernelToolFamily()));
    }
 
 

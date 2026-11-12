@@ -17,6 +17,7 @@
 package com.kingsrook.qbits.assistant.tools;
 
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -37,8 +38,15 @@ import com.kingsrook.qbits.assistant.tools.registry.ToolCallOutcome;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
 import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
+import com.kingsrook.qqq.backend.core.actions.tables.InsertAction;
 import com.kingsrook.qqq.backend.core.context.QContext;
+import com.kingsrook.qqq.backend.core.model.actions.tables.insert.InsertInput;
 import com.kingsrook.qqq.backend.core.model.actions.tables.query.QQueryFilter;
+import com.kingsrook.qqq.backend.core.model.data.QRecord;
+import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldMetaData;
+import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldType;
+import com.kingsrook.qqq.backend.core.model.metadata.security.QSecurityKeyType;
+import com.kingsrook.qqq.backend.core.model.metadata.security.RecordSecurityLock;
 import org.junit.jupiter.api.Test;
 import static com.kingsrook.qbits.assistant.testing.AssistantTestFixture.ADMIN;
 import static com.kingsrook.qbits.assistant.testing.AssistantTestFixture.AUTHOR;
@@ -62,8 +70,73 @@ class WritesFollowThePersonTest extends BaseAssistantTest
    private static final List<String> READ_TOOLS = List.of("count_records", "describe_table", "get_record", "list_tables", "navigate", "present_results", "query_records", "render_widget",
       "search_help", "search_records");
 
-   private static final List<String> WITH_WRITES = List.of("count_records", "create_record", "delete_record", "describe_table", "get_record", "list_tables", "navigate", "present_results",
-      "query_records", "render_widget", "search_help", "search_records", "update_record");
+   ///////////////////////////////////////////////////////////////////////////
+   // a person who may change a table may also run that table's bulk edit   //
+   // and bulk delete, so with the write tools they are offered the process  //
+   // tools (and a person who may change nothing is offered neither)         //
+   ///////////////////////////////////////////////////////////////////////////
+   private static final List<String> WITH_WRITES = List.of("count_records", "create_record", "delete_record", "describe_process", "describe_table", "get_record", "get_run_status",
+      "list_processes", "list_tables", "navigate", "present_results", "query_records", "render_widget", "run_process", "search_help", "search_records", "update_record");
+
+
+
+   /*******************************************************************************
+    ** A table whose records belong to a tenant: a person sees and changes only
+    ** the records of a tenant they hold the key of.
+    *******************************************************************************/
+   @Override
+   protected AssistantTestFixture.InstanceCustomizer instanceCustomizer()
+   {
+      return (instance ->
+      {
+         instance.addSecurityKeyType(new QSecurityKeyType().withName("tenant"));
+         instance.addTable(AssistantTestFixture.table("tenant_note", "Tenant Note", "title")
+            .withField(new QFieldMetaData("title", QFieldType.STRING).withLabel("Title"))
+            .withField(new QFieldMetaData("tenantId", QFieldType.INTEGER).withLabel("Tenant"))
+            .withRecordSecurityLock(new RecordSecurityLock().withSecurityKeyType("tenant").withFieldName("tenantId")));
+      });
+   }
+
+
+
+   /*******************************************************************************
+    ** A confirmed update that would move a record into a record-security key
+    ** the person does not hold is refused when it is confirmed, by the
+    ** application, with the answer its screen gives; nothing changes. (The
+    ** person may read and edit the record as it is, so the change can be
+    ** proposed: the application decides when it runs.)
+    *******************************************************************************/
+   @Test
+   void anUpdateIntoARecordSecurityKeyThePersonLacksIsRefusedAtConfirmAndNothingChanges() throws Exception
+   {
+      for(String permission : List.of("read", "insert", "edit", "delete"))
+      {
+         AssistantTestFixture.grant(AUTHOR, "tenant_note." + permission);
+      }
+      AssistantTestFixture.giveKey(AUTHOR, "tenant", 1);
+      QContext.init(qInstance, AssistantTestFixture.sessionFor(AUTHOR));
+      new InsertAction().execute(new InsertInput("tenant_note").withRecords(new ArrayList<>(List.of(new QRecord().withValue("title", "Ours").withValue("tenantId", 1)))));
+      QContext.clear();
+
+      provider.thenToolUse(UiApiToolbox.UPDATE_RECORD, input("table", "tenant_note", "id", "1", "values", Map.of("tenantId", 2))).thenText("Please confirm.");
+      TurnRunner.Outcome outcome = runner.run(AUTHOR, "Move note 1 to tenant 2");
+      AssistantToolCall proposed = outcome.toolCalls().get(0);
+      assertThat(proposed.getPendingActionId()).as("the person may read and edit the record as it is, so the change is proposed").isNotNull();
+
+      Map<String, Object> confirmed = api(AUTHOR).confirmAction(proposed.getPendingActionId());
+      UiApiResult onScreen = RuntimeInternals.gateway(config.getRuntime()).invoke(new UiApiCall("PATCH", "/table/{tableName}/{primaryKey}").withPathParam("tableName", "tenant_note")
+         .withPathParam("primaryKey", "1").withJsonBody(Map.of("tenantId", 2)).withSessionUUID(AUTHOR));
+      assertThat(onScreen.isSuccess()).as("the screen refuses the same change").isFalse();
+      assertThat(onScreen.errorMessage()).isNotBlank();
+      assertThat(confirmed).containsEntry("status", AssistantPendingAction.STATUS_FAILED).containsEntry("httpStatus", onScreen.status());
+      assertThat(String.valueOf(confirmed.get("outcome"))).isNotEqualTo("OK");
+      assertThat(String.valueOf(confirmed.get("message"))).as("the application's own message").contains(onScreen.errorMessage());
+
+      UiApiResult record = RuntimeInternals.gateway(config.getRuntime()).invoke(new UiApiCall("GET", "/table/{tableName}/{primaryKey}").withPathParam("tableName", "tenant_note")
+         .withPathParam("primaryKey", "1").withSessionUUID(AUTHOR));
+      assertThat(record.isSuccess()).as("the person still sees the record: it did not move").isTrue();
+      assertThat(String.valueOf(UiApiToolbox.asMap(UiApiToolbox.asMap(UiApiToolbox.asMap(record.json()).get("record")).get("values")).get("tenantId"))).isEqualTo("1");
+   }
 
 
 
