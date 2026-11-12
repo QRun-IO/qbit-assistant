@@ -118,7 +118,7 @@ Owner: *"the agent should have to go through the same API that the UIUX does. th
 
 1. **Tools via the UI API.** Every tool that reads or writes data, or runs a process, report or widget, runs a spec'd `/qqq/v1` operation with the calling user's own session. That means the UI's authentication, permission checks, record locks, validation, audit and error mapping. There are no direct core data actions and no elevated sessions.
 2. **Data access is configured and verifiable in the UI.**
-   - Each table and process has an AI data access setting: NONE, READ or READ_WRITE. Sensitive tables default to NONE.
+   - Each table and process has an AI data access mode: NONE, READ or READ_WRITE. It is declared in code (READ_WRITE by default: the assistant follows the signed-in person) and an administrator's setting can only narrow it. Sensitive tables and the assistant's own are NONE.
    - Admins can see what the assistant could do for a given user, and why.
 3. **Writes need confirmation.** A write tool only *proposes* the change, as a pending action card. Nothing changes until the user confirms in the panel. No policy, setting or caller can turn confirmation off (owner, 2026-11-12).
 4. **Persona and skills, never more access** (owner, 2026-10-13): *"in the config for the AI settings, we should be able to set a name and personality and extra skills etc for the agent - and again - the agent should be limited to only using our UIUX API and being able to only do the things that the currently logged in user could do with the same UIUX API via the UIUX"*.
@@ -133,7 +133,7 @@ Owner: *"the agent should have to go through the same API that the UIUX does. th
      - Every data, process, report or widget capability is a `/qqq/v1` operation, called through the gateway (core `UiApiInvoker` once it is released) with the CURRENT user's session.
      - The tool list is the spec'd operations ∩ data access ∩ policy. Profiles and skills are never read when tools are built or run.
      - It is enforced by ArchUnit: the tool, UI API and access code may not use QQQ table, process, report, dashboard or async actions, the core AI kernel, or the profile and skill classes. It is also enforced by a runtime guard: `AssistantStore` refuses any table that is not `assistant_*`.
-     - `UiApiToolsSecurityTest.testDenialMatrix` checks that a user without permission gets the identical status and message from the UI API and through the assistant for query, get, insert, update and delete. The assistant has no process or report tool, and process data access defaults to NONE.
+     - `UiApiToolsSecurityTest.testDenialMatrix` checks that a user without permission gets the identical status and message from the UI API and through the assistant for query, get, insert, update and delete. The assistant has no process or report tool yet; its own processes are NONE, and an application's follow the code default.
 5. All other open questions in this section were decided as recommended (shared rule: "all recommendations accepted").
 
 ## Tools through the UI API (0.1.0-RC.6)
@@ -188,11 +188,12 @@ Running processes and reports through the assistant (`/processes/...`, `/reports
 ### Layers (each one can only narrow the one before)
 
 1. **The user's own permissions and record locks**, enforced by the UI API itself. A user who cannot do something in the UI gets the identical status and message through the assistant: the tool result is `DENIED`/`NOT_FOUND`/`INVALID_INPUT` with `"<operation> answered HTTP <status>: <message>"`.
-2. **Data access** (`assistant_data_access`, editable by `assistant.admin`). A row sets NONE, READ or READ_WRITE per table (`TABLE`) or process (`PROCESS`). Without a row:
-   - tables whose AI exposure is NONE (the `assistant_*` tables, sessions, OAuth, and any table whose metadata says so) are NONE, and a row cannot raise them;
-   - other tables are READ, so the assistant never writes unless an admin allows it;
-   - processes are NONE.
-   The write tools are offered only when some table is READ_WRITE.
+2. **Data access** (declared in code, narrowed by `assistant_data_access` rows that `assistant.admin` edits). What decides, most restrictive first:
+   - the `assistant_*` tables and the QBit's own processes are NONE; no row and no host pin raises them;
+   - tables whose AI exposure is NONE (sessions, OAuth, and any table whose metadata says so) are NONE;
+   - the code says the rest: a pin for the object (`withTableAccess`, `withProcessAccess`), else the default (`withDefaultTableAccess`, `withDefaultProcessAccess`), which is READ_WRITE: the assistant may propose what the signed-in person may do themselves;
+   - a row sets NONE or READ per table (`TABLE`) or process (`PROCESS`) and can only narrow what the code says. A READ_WRITE row is "no restriction".
+   The write tools are offered to a person who may create, edit or delete records of some table themselves (asked of the UI API as that person). See `docs/actions-and-mcp.md` sections 2 and 3.
 3. **Policy** (`assistant_policy`):
    - every write waits for the user's confirmation card; no policy switches that off (the `writesRequireConfirmation` column is no longer read);
    - `allowedTools` (empty allows all);

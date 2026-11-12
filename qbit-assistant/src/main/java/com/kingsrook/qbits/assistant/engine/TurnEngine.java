@@ -368,7 +368,7 @@ public class TurnEngine implements Runnable
             attachments.notices().forEach(text -> notice("warning", text));
          }
          ModelRequest request = runtime.getContextBuilder().build(session, model, route.effort(), history, userText, pageContext, toolPolicy, profileText,
-            turn.getId() == null ? null : String.valueOf(turn.getId()), attachments.parts());
+            turn.getId() == null ? null : String.valueOf(turn.getId()), attachments.parts(), person == null ? null : person.credentials());
          Integer maxPerRequest = active.row() == null ? null : active.row().getMaxOutputTokensPerRequest();
          if(maxPerRequest != null && (request.getMaxTokens() == null || request.getMaxTokens() > maxPerRequest))
          {
@@ -873,6 +873,15 @@ public class TurnEngine implements Runnable
          return (new ModelResponse().withStopReason(ModelResponse.STOP_CANCELLED));
       }
       ScheduledTurn.checkCost(runtime, conversation.getId(), turn.getId());
+      ///////////////////////////////////////////////////////////////////////
+      // no model is called for a person with no spending limit in force:  //
+      // asked before every call, with the budgets as they are now, so a   //
+      // limit switched off during an answer stops it at its next step     //
+      ///////////////////////////////////////////////////////////////////////
+      if(!runtime.getBudgetService().limitInForce(userId, candidate, runtime.getPolicyService().current(true).budgets()))
+      {
+         throw (new BudgetService.Blocked(BudgetService.NO_LIMIT_MESSAGE));
+      }
       PolicyService.BudgetStatus configuredBudget = runtime.getPolicyService().checkConfiguredBudget(policy, userId, usage.billableTokens(), costMicros);
       if(configuredBudget.hardExceeded())
       {

@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
+import com.kingsrook.qbits.assistant.tools.UiApiToolFamily;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.tools.registry.AssistantTool;
 import com.kingsrook.qbits.assistant.tools.registry.ConfirmedToolCall;
@@ -48,19 +49,17 @@ public class BulkLoadToolFamily implements ToolFamily
    private static final List<ToolCheck> PROPOSE_CHECKS = List.of(ToolCheck.TOOL_SWITCH, ToolCheck.DATA_ACCESS, ToolCheck.CONFIRMATION, ToolCheck.PERSON_PERMISSIONS);
 
    private final BulkLoadTools bulkLoadTools;
-   private final UiApiToolbox  toolbox;
 
 
 
    /*******************************************************************************
-    ** The bulk-load tools, and the data toolbox (which knows whether any table
-    ** is writable), are handed over by the runtime that made them; nothing
-    ** outside this package can reach them to run a tool around the service.
+    ** The bulk-load tools are handed over by the runtime that made them;
+    ** nothing outside this package can reach them to run a tool around the
+    ** service.
     *******************************************************************************/
-   public BulkLoadToolFamily(BulkLoadTools bulkLoadTools, UiApiToolbox toolbox)
+   public BulkLoadToolFamily(BulkLoadTools bulkLoadTools)
    {
       this.bulkLoadTools = bulkLoadTools;
-      this.toolbox = toolbox;
    }
 
 
@@ -84,7 +83,7 @@ public class BulkLoadToolFamily implements ToolFamily
       List<AssistantTool> tools = new ArrayList<>();
       for(String name : NAMES)
       {
-         tools.add(new Tool(runtime, bulkLoadTools, toolbox, name));
+         tools.add(new Tool(runtime, bulkLoadTools, name));
       }
       return (tools);
    }
@@ -98,7 +97,6 @@ public class BulkLoadToolFamily implements ToolFamily
    {
       private final AssistantRuntime runtime;
       private final BulkLoadTools    bulkLoadTools;
-      private final UiApiToolbox     toolbox;
       private final String           name;
 
 
@@ -106,11 +104,10 @@ public class BulkLoadToolFamily implements ToolFamily
       /*******************************************************************************
        **
        *******************************************************************************/
-      private Tool(AssistantRuntime runtime, BulkLoadTools bulkLoadTools, UiApiToolbox toolbox, String name)
+      private Tool(AssistantRuntime runtime, BulkLoadTools bulkLoadTools, String name)
       {
          this.runtime = runtime;
          this.bulkLoadTools = bulkLoadTools;
-         this.toolbox = toolbox;
          this.name = name;
       }
 
@@ -151,8 +148,8 @@ public class BulkLoadToolFamily implements ToolFamily
 
       /*******************************************************************************
        ** Offered where the instance has saved bulk load profiles; the definitions
-       ** for the policy are built once per offer (the write tools only when some
-       ** table allows writes).
+       ** for the policy are built once per offer (the write tools only when the
+       ** person may change some table).
        *******************************************************************************/
       @Override
       public ModelToolDefinition definition(ToolOffer offer)
@@ -162,7 +159,7 @@ public class BulkLoadToolFamily implements ToolFamily
             Map<String, ModelToolDefinition> byName = new HashMap<>();
             if(bulkLoadTools.offered())
             {
-               for(ModelToolDefinition definition : bulkLoadTools.definitions(offer.policy(), toolbox.anyWritableTable()))
+               for(ModelToolDefinition definition : bulkLoadTools.definitions(offer.policy(), BulkLoadTools.WRITE_TOOLS.stream().anyMatch(offer::allows) && !UiApiToolFamily.writableTables(runtime, offer).isEmpty()))
                {
                   byName.put(definition.getName(), definition);
                }

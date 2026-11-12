@@ -122,7 +122,7 @@ class ToolCallServiceTest extends BaseAssistantTest
 
    /*******************************************************************************
     ** The service refuses a tool the person is not offered now, whoever calls:
-    ** a write tool while no table is writable, and a tool the administrator's
+    ** a write tool for a person who may change no table, and a tool the administrator's
     ** policy switched off (the kernel's navigate has no policy check of its
     ** own). The refusal is the one of a name without a tool, and nothing is
     ** requested. A tool the same policy allows runs.
@@ -130,12 +130,16 @@ class ToolCallServiceTest extends BaseAssistantTest
    @Test
    void aToolThatIsNotOfferedIsRefusedByTheServiceItself() throws Exception
    {
-      assertUnknownTool(execute(ADMIN, UiApiToolbox.CREATE_RECORD, input("table", "blog_post", "values", Map.of("title", "Never proposed"))), UiApiToolbox.CREATE_RECORD);
+      assertUnknownTool(execute(EDITOR, UiApiToolbox.CREATE_RECORD, input("table", "blog_post", "values", Map.of("title", "Never proposed"))), UiApiToolbox.CREATE_RECORD);
 
       policy(new AssistantPolicy().withName("default").withAllowedTools(UiApiToolbox.LIST_TABLES));
       assertUnknownTool(execute(EDITOR, "navigate", input("target", "blog_post")), "navigate");
       assertUnknownTool(execute(EDITOR, UiApiToolbox.COUNT_RECORDS, input("table", "blog_post", "filter", filter("AND"))), UiApiToolbox.COUNT_RECORDS);
-      assertThat(UiApiTestServer.SCHEDULED_REQUESTS).as("nothing was requested").isEmpty();
+      assertThat(UiApiTestServer.SCHEDULED_REQUESTS).as("nothing was requested of a table (what the person may change is asked of the UI API, as the person, to decide the offer)")
+         .noneMatch(seen -> seen.get("path").contains("/table/")).allSatisfy(seen -> assertThat(seen).containsEntry("session", EDITOR));
+      UiApiTestServer.SCHEDULED_REQUESTS.clear();
+      assertUnknownTool(execute(EDITOR, UiApiToolbox.COUNT_RECORDS, input("table", "blog_post", "filter", filter("AND"))), UiApiToolbox.COUNT_RECORDS);
+      assertThat(UiApiTestServer.SCHEDULED_REQUESTS).as("with every write tool switched off by the policy, nothing at all is requested").isEmpty();
 
       ToolCallOutcome allowed = execute(EDITOR, UiApiToolbox.LIST_TABLES, Map.of());
       assertThat(allowed.result().getOutcome()).isEqualTo(AiToolOutcome.OK);
@@ -245,7 +249,8 @@ class ToolCallServiceTest extends BaseAssistantTest
 
       QSession       analyst = AssistantTestFixture.ownerSession(ANALYST, config);
       SignedInPerson person  = SignedInPerson.ofSession(config.getRuntime().getQInstance(), analyst);
-      assertThat(person.session()).isSameAs(analyst);
+      assertThat(person.session()).as("the person is the session the authentication module resolved, not the object passed in").isNotSameAs(analyst);
+      assertThat(person.session().getUuid()).isEqualTo(analyst.getUuid());
       assertThat(person.credentials()).as("the session's own id is the credential").isNull();
       assertThat(person.userId()).isEqualTo(ANALYST);
       assertThat(person.toString()).contains(ANALYST);

@@ -582,9 +582,9 @@ public final class AssistantRecordScreens
    {
       table.getField("objectType").withLabel("Type").withDefaultValue(AssistantDataAccess.TYPE_TABLE);
       table.getField("objectName").withLabel("Table or process name")
-         .withHelpContent(new QHelpContent("The table or process name, e.g. blog_post. Tables without a row use the default: NONE for sensitive tables, READ for the others. Processes default to NONE."));
+         .withHelpContent(new QHelpContent("The table or process name, e.g. blog_post. Without a row the assistant follows the signed-in person's own permissions (sensitive tables stay NONE). A row can only restrict that."));
       table.getField("mode").withLabel("Assistant access").withDefaultValue(DataAccessMode.READ.name())
-         .withHelpContent(new QHelpContent("NONE: the assistant never sees it. READ: the read tools may use it. READ and write: the create, update and delete tools may too. The assistant always acts with the user's own permissions and record locks; this can only narrow them. A sensitive table (AI exposure NONE) stays NONE."));
+         .withHelpContent(new QHelpContent("NONE: the assistant never sees it. READ: the assistant may read it and never proposes a change to it. READ and write: no restriction (what a table has without a row). The assistant always acts with the person's own permissions and record locks; a row can only narrow them, never raise what the application's code allows. A sensitive table (AI exposure NONE) stays NONE."));
       sections(table,
          section("access", "Data Access", "admin_panel_settings", Tier.T1, "id", "objectType", "objectName", "mode"),
          section("notes", "Notes", "notes", Tier.T2, "notes"));

@@ -252,13 +252,13 @@ class AnalysisSaveTest extends BaseAssistantTest
       setAccess(SCHEDULE, DataAccessMode.READ);
       UiApiToolbox.Outcome readOnlySchedules = tool(AnalysisTestFixture.REPORTER, null, lastDayByFormat("09:00", "America/Chicago"));
       assertThat(readOnlySchedules.getResult().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
-      assertThat(readOnlySchedules.getResult().getModelContent()).contains("READ_WRITE");
+      assertThat(readOnlySchedules.getResult().getModelContent()).contains("assistant access READ").contains("administrator setting");
 
       setAccess(SAVED, DataAccessMode.READ);
       assertThat(toolNames()).doesNotContain(AnalysisTools.SAVE_ANALYSIS).contains(AnalysisTools.ANALYZE_RECORDS);
       UiApiToolbox.Outcome readOnly = tool(AnalysisTestFixture.REPORTER, null, lastDayByFormat(null, null));
       assertThat(readOnly.getResult().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
-      assertThat(readOnly.getResult().getModelContent()).contains("READ_WRITE");
+      assertThat(readOnly.getResult().getModelContent()).contains("assistant access READ").contains("administrator setting");
 
       assertThat(count(SAVED)).isZero();
       assertThat(count(SCHEDULE)).isZero();

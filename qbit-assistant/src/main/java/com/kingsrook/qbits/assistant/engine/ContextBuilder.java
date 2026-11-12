@@ -43,6 +43,7 @@ import com.kingsrook.qqq.backend.core.logging.QLogger;
 import com.kingsrook.qqq.backend.core.model.session.QSession;
 import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 import com.kingsrook.qqq.backend.core.utils.StringUtils;
+import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
 
 
 /*******************************************************************************
@@ -103,8 +104,8 @@ public class ContextBuilder
    /*******************************************************************************
     ** The tools a policy allows, sorted by name (a stable cache prefix): every
     ** tool of the registry that is offered now (the UI API data tools, with
-    ** write tools only when some table allows writes, the kernel's navigate and
-    ** search_help, and the rest).
+    ** write tools only when the person in context may change some table
+    ** themselves, the kernel's navigate and search_help, and the rest).
     *******************************************************************************/
    public List<ModelToolDefinition> tools(PolicyService.ToolPolicy policy)
    {
@@ -119,7 +120,19 @@ public class ContextBuilder
     *******************************************************************************/
    private List<ModelToolDefinition> tools(PolicyService.ToolPolicy policy, String turnId)
    {
-      return (registry.definitions(new ToolOffer(policy, QContext.getQSession(), turnId)));
+      return (tools(policy, turnId, null));
+   }
+
+
+
+   /*******************************************************************************
+    ** The same, with the credential of the person's request (when there is
+    ** one), so a UI API request made to find out what they are offered is made
+    ** as that person.
+    *******************************************************************************/
+   private List<ModelToolDefinition> tools(PolicyService.ToolPolicy policy, String turnId, UiApiCredentials credentials)
+   {
+      return (registry.definitions(new ToolOffer(policy, QContext.getQSession(), turnId, credentials)));
    }
 
 
@@ -214,11 +227,24 @@ public class ContextBuilder
    public ModelRequest build(QSession session, String model, String effort, List<AssistantMessage> history, String userText, Map<String, Object> pageContext, PolicyService.ToolPolicy toolPolicy,
       String profileInstructions, String turnId, List<ModelPart> attachmentParts)
    {
+      return (build(session, model, effort, history, userText, pageContext, toolPolicy, profileInstructions, turnId, attachmentParts, null));
+   }
+
+
+
+   /*******************************************************************************
+    ** The same, for a turn that has the credential of the request that started
+    ** it: which tools the person is offered (the write tools only when they may
+    ** change some table themselves) is asked of the UI API as that person.
+    *******************************************************************************/
+   public ModelRequest build(QSession session, String model, String effort, List<AssistantMessage> history, String userText, Map<String, Object> pageContext, PolicyService.ToolPolicy toolPolicy,
+      String profileInstructions, String turnId, List<ModelPart> attachmentParts, UiApiCredentials credentials)
+   {
       ModelRequest request = new ModelRequest()
          .withModel(model)
          .withEffort(effort)
          .withMaxTokens(config.getModels().getMainMaxOutputTokens())
-         .withTools(tools(toolPolicy, turnId));
+         .withTools(tools(toolPolicy, turnId, credentials));
 
       request.getSystem().add(new SystemBlock(SystemPrompt.staticBlock(appDigest()), CacheHint.LONG));
       request.getSystem().add(new SystemBlock(userBlock(session) + (StringUtils.hasContent(profileInstructions) ? "\n" + profileInstructions : ""), CacheHint.SHORT));

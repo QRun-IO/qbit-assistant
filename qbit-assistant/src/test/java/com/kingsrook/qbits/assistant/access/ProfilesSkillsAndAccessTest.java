@@ -161,16 +161,18 @@ class ProfilesSkillsAndAccessTest extends BaseAssistantTest
    void testExplainAccess() throws Exception
    {
       UiApiTestServer.serve(qInstance, config);
-      save(AssistantDataAccess.TABLE_NAME, Map.of("objectType", "TABLE", "objectName", "page", "mode", "READ_WRITE"));
+      save(AssistantDataAccess.TABLE_NAME, Map.of("objectType", "TABLE", "objectName", "media", "mode", "READ"));
 
       QContext.init(qInstance, AssistantTestFixture.sessionFor(AssistantTestFixture.EDITOR));
       AssistantApi editor = new AssistantApi(config.getRuntime(), QContext.getQSession());
       Map<String, Object> blog = only(editor.access("blog_post", null));
       assertThat(verdict(blog, "query_records")).containsEntry("allowed", true);
-      assertThat(String.valueOf(verdict(blog, "create_record").get("reason"))).contains("READ_WRITE");
-      Map<String, Object> page = only(editor.access("page", null));
-      assertThat(page.get("dataAccess")).isEqualTo("READ_WRITE");
-      assertThat(String.valueOf(verdict(page, "create_record").get("reason"))).contains("no insert permission");
+      assertThat(blog.get("dataAccess")).as("no row: the table follows the person").isEqualTo("READ_WRITE");
+      assertThat(String.valueOf(verdict(blog, "create_record").get("reason"))).as("the person's own permission decides").contains("no insert permission");
+      Map<String, Object> media = only(editor.access("media", null));
+      assertThat(media.get("dataAccess")).as("the administrator's row narrows").isEqualTo("READ");
+      assertThat(String.valueOf(verdict(media, "create_record").get("reason"))).contains("READ_WRITE").contains("administrator setting");
+      assertThat(verdict(media, "query_records")).containsEntry("allowed", true);
       assertThat(editor.access(null, "how many blog posts were published")).extracting(m -> ((List<?>) m.get("tables")).size()).isEqualTo(1);
       QContext.clear();
 

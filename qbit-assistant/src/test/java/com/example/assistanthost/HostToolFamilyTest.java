@@ -233,7 +233,7 @@ class HostToolFamilyTest extends BaseAssistantTest
       assertThat(Arrays.stream(ToolCallService.class.getDeclaredMethods()).filter(method -> Modifier.isPublic(method.getModifiers()))).as("no public method hands the permit out")
          .noneMatch(method -> method.getReturnType() == ToolCallService.Permit.class);
       assertThat(Arrays.stream(ToolCallService.class.getDeclaredMethods()).filter(method -> Modifier.isPublic(method.getModifiers())).map(Method::getName).distinct().sorted())
-         .as("the service's public entry points").containsExactly("cancel", "confirm", "executeAndLog", "offers", "outcomeName", "summary");
+         .as("the service's public entry points").containsExactly("cancel", "confirm", "executeAndLog", "expiredIfDue", "failAbandonedActions", "offers", "offersAny", "outcomeName", "readContext", "summary");
       assertThat(Arrays.stream(AssistantRuntime.class.getDeclaredMethods()).filter(method -> Modifier.isPublic(method.getModifiers())).map(method -> method.getReturnType().getSimpleName()))
          .as("the runtime hands out no registry, gateway, toolbox or tool family").doesNotContain("ToolRegistry", "UiApiGateway", "UiApiToolbox", "KnowledgeTool", "BulkLoadTools").noneMatch(type -> type.contains("ToolFamily"));
    }

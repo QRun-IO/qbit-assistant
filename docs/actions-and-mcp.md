@@ -1,6 +1,29 @@
 # Actions and MCP: the assistant does what the signed-in person may do (design)
 
-Status: DRAFT for owner review. Nothing in this document is built yet unless a section says "today".
+Status: approved by the owner on 2026-11-12, with the decisions recorded in section 11.1. Nothing in this
+document is built yet unless a section says "today" or is listed under "Built so far" below.
+
+Built so far in this repository (each entry says where the code differs from the text; the code wins):
+
+- A1, the tool registry and the tool-call service (`tools/registry`, `engine/ToolCallService`).
+- A3, pending actions with before and after values, kinds, the list and retention.
+- A2, data access defaults in code (sections 2.4, 3.1 and 3.2). Differences from the text:
+  - The administrator's row narrows what the code says and never raises it, a code default included. A host
+    that sets `withDefaultTableAccess(READ)` opens single tables with `withTableAccess(table, READ_WRITE)`
+    in code; a READ_WRITE row does not (3.1 lists the code default last, which could be read otherwise).
+  - The write tools are offered to a person who may create, edit or delete records of some table
+    themselves, asked of the UI API as that person, and not merely when some table's data access allows
+    writes (3.1 says "whenever the person can see at least one table that is not READ or NONE").
+    `UiApiToolbox.anyWritableTable()` is gone; `UiApiToolFamily.writableTables` answers per person.
+  - The migration's "never edited" test is `modify_date < create_date + 1 second`, not
+    `create_date = modify_date` (3.2): core sets a row's two dates in the same insert from two readings of
+    the clock, a few microseconds apart, so the equality would match almost no row.
+  - The assistant's own tables and processes are NONE by a pin in code that nothing can raise
+    (`DataAccessService.isOwnTable`), in addition to core's channel wall.
+  - When the administrator's rows cannot be read and none were ever read, every table is NONE (the text
+    does not say; before A2 the fallback was the old default, READ).
+  - The assistant refuses to answer anybody for whom no spending limit is in force (owner decision of
+    2026-11-12, not in this document): `BudgetService.limitInForce`.
 
 Owner direction (2026-11-11): build all of it. The assistant in a QQQ application must be able to do
 everything the signed-in person can do, not only read, and the same abilities must be reachable from a
@@ -37,8 +60,8 @@ Read on 2026-11-11 at these refs. Section 13 names the file behind each statemen
 | Tool transport | Every data tool is one spec'd `/qqq/v1` operation called through core's `UiApiInvoker` with the person's own credentials and the client channel `assistant/<turnId>`. The assistant holds no session of its own (ArchUnit forbids constructing one). |
 | Read tools | `list_tables`, `describe_table`, `query_records`, `count_records`, `get_record`, `search_records`, `render_widget`, `analyze_records`, `get_record_history` (host opt-in), `search_knowledge`, `search_help`, `navigate`, `present_results`. |
 | Write tools | `create_record`, `update_record`, `delete_record`, `save_analysis` (a saved analysis and, when asked, a daily emailed schedule, on one card), `bulk_profile_save`, `bulk_load_run`. |
-| Data access | `assistant_data_access` rows set NONE, READ or READ_WRITE per table or process. Without a row a table is READ and a process is NONE. A table whose AI exposure is NONE stays NONE whatever the row says. Write tools are offered only when some table is READ_WRITE. |
-| Confirmation | A write tool inserts an owner-locked `assistant_pending_action` (15 minutes to live by default) and returns a card. `POST /assistant/actions/{id}/confirm` claims it, runs the stored operation with the confirming request's session, and records the outcome. The policy field `writesRequireConfirmation` can turn confirmation off for record writes. `save_analysis` always confirms. |
+| Data access | Since A2: the mode of a table or process is declared in code (READ_WRITE by default, a pin per object) and an `assistant_data_access` row can only narrow it. A table whose AI exposure is NONE, and every table of the assistant itself, stays NONE whatever anything says. Write tools are offered to a person who may change some table themselves. (When this document was written: without a row a table was READ and a process NONE, and write tools were offered only when some table had a READ_WRITE row.) |
+| Confirmation | A write tool inserts an owner-locked `assistant_pending_action` (15 minutes to live by default) and returns a card. `POST /assistant/actions/{id}/confirm` claims it, runs the stored operation with the confirming request's session, and records the outcome. Every write is confirmed: nothing switches confirmation off (the policy field `writesRequireConfirmation` is still in the schema and is no longer read; see 3.3). |
 | The card | Shows the summary and the proposed values only. No before values, no record line, no expiry (the panel receives `expiresAt` and does not draw it). |
 | After a decision | Confirming adds an assistant message to the conversation ("Done. ..." with links) and later requests annotate each earlier proposal with what became of it. |
 | The wall | Core denies the `assistant` channel every `assistant_*` object, identity and permission tables, audits, and anything named like a key, credential, secret, password or user session. The check runs in `PermissionsHelper`, beneath the assistant. qbit-assistant fails startup if one of its own objects is not denied. |
@@ -70,7 +93,7 @@ Read on 2026-11-11 at these refs. Section 13 names the file behind each statemen
 ### 1.2 Non-goals
 
 - No path where the assistant, a schedule or an agent holds more than the person. No service account does business work on its own authority for these features.
-- No unconfirmed write. This design removes the existing switch that turns confirmation off (see 3.3).
+- No unconfirmed write. The switch that turned confirmation off is removed (see 3.3).
 - No new report engine. The assistant creates the two things that exist: a core saved report and a data-analysis saved analysis.
 - No tool that reads or changes the assistant's own configuration, identity, permissions, audits or secrets. The wall stays where it is, in core.
 - MCP is not a second API. It exposes the registered tools and nothing else. It does not expose `/qqq/v1`.
@@ -215,12 +238,13 @@ environment, an administrator opens Assistant > Data Access there and reviews th
 
 ### 3.3 Confirmation is no longer optional
 
-Today `assistant_policy.writes_require_confirmation = false` makes record writes run without a card. That
-was acceptable when an administrator had to open each table first. With writes following the person's
-permissions on every table, it would let a model change anything the person can change, unseen.
+Until this design, `assistant_policy.writes_require_confirmation = false` made record writes run without a
+card. That was acceptable when an administrator had to open each table first. With writes following the
+person's permissions on every table, it would let a model change anything the person can change, unseen.
 
-Decision: every write is confirmed. The column stays in the schema and is ignored. Startup logs one WARN
-when a policy row has it false, and the policy record screen marks the field as retired. The earlier
+Decision (confirmed by the owner, and built): every write is confirmed. The column stays in the schema and
+is no longer read, and the policy record screen says so. (The startup WARN for a row that has it false was
+not built: the field's help says it has no effect.) The earlier
 design's "auto-confirm low-risk writes" (owner decision W, 2026-10-13) is withdrawn with it. Both are
 recorded in section 11 as changes to earlier owner decisions, because they are.
 
@@ -839,7 +863,7 @@ in that application's own repository, not here.
 
 | | Decision | Recommendation |
 |---|---|---|
-| D1 | Today's direction replaces two decisions of 2026-10-13: that the policy may switch confirmation off (and low-risk writes may auto-confirm), and the per-conversation Read-only / Write switch. | Confirm. Every write is confirmed; there is no switch. |
+| D1 | Today's direction replaces two decisions of 2026-10-13: that the policy may switch confirmation off (and low-risk writes may auto-confirm), and the per-conversation Read-only / Write switch. | Confirm. Every write is confirmed; there is no switch. **Decided 2026-11-12: confirmed.** Also decided that day: writes follow the person's own permissions by default, defaults live in versioned code and an administrator's row can only narrow them; and the assistant answers nobody while no spending limit is in force. |
 | D2 | Where report files and email attachments are kept, and for how long. | A private object-storage backend behind a QQQ storage table, 30 days, links that require sign-in, nothing public. |
 | D3 | Which tables and fields of each application are health data, declared in code; and whether PII may reach an outside agent. | Declare them before MCP is turned on anywhere. PII: no, to begin with. |
 | D4 | Sign-in for a local agent needs a public client with loopback redirects. An identity provider set up for confidential clients with exact redirects only does not allow one, so this is a change of rule there, not just a new entry. | One dedicated public client per environment, used only for MCP, PKCE required, loopback redirects only. Dev first. |

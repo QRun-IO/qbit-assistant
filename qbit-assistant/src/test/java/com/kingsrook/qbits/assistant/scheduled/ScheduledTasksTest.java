@@ -222,12 +222,36 @@ class ScheduledTasksTest extends BaseAssistantTest
 
 
    /*******************************************************************************
+    ** A scheduled turn is a turn: with no spending limit in force for the
+    ** designated person it is refused before any model call, the run records
+    ** why, and the next run after an administrator restores a limit works.
+    *******************************************************************************/
+   @Test
+   void aScheduledTurnIsRefusedWhileNoSpendingLimitIsInForce() throws Exception
+   {
+      AssistantTestFixture.withoutSpendingLimit(config);
+      provider.thenText("Today's report");
+      AssistantScheduledRun refused = scheduledRunner().run(task(), false);
+      assertThat(refused.getStatus()).isNotEqualTo("OK");
+      assertThat(refused.getError()).contains("no spending limit is in force");
+      assertThat(provider.getRequests()).as("no model was called").isEmpty();
+
+      admin();
+      config.getBudgets().setInstanceMonthlyCostMicrosHard(AssistantTestFixture.FIXTURE_SPENDING_LIMIT_MICROS);
+      AssistantScheduledRun answered = scheduledRunner().run(task(), true);
+      assertThat(answered.getStatus()).as(answered.getError()).isEqualTo("OK");
+      assertThat(answered.getSummary()).isEqualTo("Today's report");
+   }
+
+
+
+   /*******************************************************************************
     ** Scheduled summaries are derived from the redacted stored message, not live SSE.
     *******************************************************************************/
    @Test
    void scheduledSummaryCanary() throws Exception
    {
-      String marker = "CANARY-PII-" + UUID.randomUUID();
+      String marker = "CANARY-PII-" + UUID.randomUUID().toString().replaceAll("[0-9]", "q");
       qInstance.getTable("page").getField("title").withSupplementalMetaData(new AiFieldMetaData().withClassification(DataClassification.PII));
       new UpdateAction().execute(new UpdateInput("page").withRecord(new QRecord().withValue("id", 1).withValue("title", marker)));
       provider.thenToolUse("get_record", Map.of("table", "page", "id", "1")).thenText(marker);

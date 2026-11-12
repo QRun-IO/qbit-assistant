@@ -30,25 +30,57 @@ import com.kingsrook.qqq.backend.core.exceptions.QException;
 import com.kingsrook.qqq.backend.core.logging.QLogger;
 import com.kingsrook.qqq.backend.core.model.actions.tables.query.QQueryFilter;
 import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
+import com.kingsrook.qqq.backend.core.model.metadata.processes.QProcessMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.tables.QTableMetaData;
 
 
 /*******************************************************************************
- ** The assistant's data access per table and process: the admin's
- ** `assistant_data_access` row, else the default.
+ ** What the assistant may do with a table or a process: NONE, READ or
+ ** READ_WRITE. READ_WRITE grants nothing. It means the assistant may propose
+ ** what the signed-in person may do themselves: the person's own permissions,
+ ** record locks and validation still decide, in the UI API, and every change
+ ** waits for that person's confirmation.
  **
- ** Defaults:
- ** - tables whose AI exposure is NONE (the `assistant_*` tables, sessions,
- **   OAuth, and any table its metadata marks NONE): NONE;
- ** - other tables: READ (the assistant never writes unless an admin says so);
- ** - processes: NONE.
+ ** The mode is declared in versioned code and can only be narrowed in the
+ ** database. What decides, in this order (the first that applies ends it,
+ ** except that an administrator's row narrows what the code says):
+ ** 1. the assistant's own objects (every assistant_* table: its settings,
+ **    budgets, policy, providers, conversations and logs; and its own
+ **    processes) are NONE. Nothing changes that: no row, no host pin.
+ ** 2. metadata: a table whose AI exposure is NONE is NONE.
+ ** 3. code: the host's pin for the object
+ **    ({@link AssistantQBitConfig#withTableAccess},
+ **    {@link AssistantQBitConfig#withProcessAccess}), else the code default
+ **    ({@link AssistantQBitConfig#withDefaultTableAccess},
+ **    {@link AssistantQBitConfig#withDefaultProcessAccess}; READ_WRITE unless
+ **    a host says otherwise).
+ ** 4. the administrator's `assistant_data_access` row for the object, when it
+ **    is more restrictive than 3. A row never raises a mode: a row that asks
+ **    for more than the code allows changes nothing.
  **
- ** The mode only narrows: every call still runs through the UI API with the
- ** user's own session.
+ ** The rows are cached for policyCacheSeconds and dropped when one is saved.
+ ** When they cannot be read, the last rows read stay in force; when none were
+ ** ever read, every object is NONE until they can be (a restriction that
+ ** cannot be read is not a restriction lifted).
  *******************************************************************************/
 public class DataAccessService
 {
    private static final QLogger LOG = QLogger.getLogger(DataAccessService.class);
+
+   public static final String SOURCE_OWN        = "the assistant's own object (pinned in code; nothing can raise it)";
+   public static final String SOURCE_SENSITIVE  = "sensitive table (AI exposure NONE)";
+   public static final String SOURCE_PIN        = "pinned in code";
+   public static final String SOURCE_DEFAULT    = "default";
+   public static final String SOURCE_SETTING    = "administrator setting";
+   public static final String SOURCE_UNREADABLE = "the administrator settings could not be read";
+   public static final String CANNOT_RAISE      = " (the administrator setting cannot raise it)";
+
+   ///////////////////////////////////////////////////////////////////////////
+   // the fixed note the retired "Add rows for every table" action wrote on  //
+   // its rows. The changeset assistant-data-access-follow-user removes the  //
+   // READ rows that still carry it and were never edited (see UPGRADE.md)   //
+   ///////////////////////////////////////////////////////////////////////////
+   public static final String MATERIALISED_DEFAULT_NOTE = "Added by 'Add rows for every table': the assistant's default for this table. The user's own permissions still apply.";
 
    private final QInstance           qInstance;
    private final AssistantQBitConfig config;
@@ -57,6 +89,7 @@ public class DataAccessService
    private final Clock               clock;
 
    private volatile Map<String, AssistantDataAccess> rows;
+   private volatile Map<String, AssistantDataAccess> lastRead;
    private volatile Instant                          loadedAt;
 
 
@@ -76,7 +109,8 @@ public class DataAccessService
 
 
    /*******************************************************************************
-    ** A decision and where it came from.
+    ** A decision and what decided it ("default", "pinned in code",
+    ** "administrator setting", "sensitive table ...").
     *******************************************************************************/
    public record Decision(DataAccessMode mode, String source)
    {
@@ -85,7 +119,38 @@ public class DataAccessService
 
 
    /*******************************************************************************
-    ** Whether any table's data access allows writes (so write tools are offered).
+    ** Whether the assistant may never use a table, whoever asks and whatever a
+    ** row or a host pin says: the assistant's own tables (assistant_*: its
+    ** policy, providers, models, prices, budgets and overrides, data access
+    ** settings, profiles, skills, knowledge sources, scheduled tasks,
+    ** conversations, messages, turns, tool calls, pending actions, usage and
+    ** audits). The prefix is the pin, so a table the QBit gains later is
+    ** covered the day it is added.
+    *******************************************************************************/
+   public static boolean isOwnTable(String tableName)
+   {
+      return (tableName != null && tableName.startsWith(AssistantStore.OWN_TABLE_PREFIX));
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether a process is the assistant's own (produced by this QBit, or
+    ** working on one of its tables): the assistant never runs or sees it.
+    *******************************************************************************/
+   private boolean isOwnProcess(QProcessMetaData process)
+   {
+      QTableMetaData ownTable  = qInstance.getTable(AssistantDataAccess.TABLE_NAME);
+      String         ownSource = ownTable == null ? null : ownTable.getSourceQBitName();
+      return ((ownSource != null && ownSource.equals(process.getSourceQBitName())) || isOwnTable(process.getTableName()));
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether the data access of any table allows writes at all. It says
+    ** nothing about a person: which write tools a person is offered also
+    ** depends on what that person may change (see tools.UiApiToolFamily).
     *******************************************************************************/
    public boolean anyWritableTable()
    {
@@ -111,40 +176,78 @@ public class DataAccessService
       {
          return (new Decision(DataAccessMode.NONE, "unknown table"));
       }
+      if(isOwnTable(tableName))
+      {
+         return (new Decision(DataAccessMode.NONE, SOURCE_OWN));
+      }
 
-      AssistantDataAccess row = rows().get(key(AssistantDataAccess.TYPE_TABLE, tableName));
-      DataAccessMode      set = row == null ? null : DataAccessMode.parse(row.getMode());
-      AiExposure          exposure = exposurePolicy.getTableExposure(table);
+      Map<String, AssistantDataAccess> settings = rows();
+      AssistantDataAccess              row      = settings == null ? null : settings.get(key(AssistantDataAccess.TYPE_TABLE, tableName));
+      DataAccessMode                   set      = row == null ? null : DataAccessMode.parse(row.getMode());
 
       ////////////////////////////////////////////////////////////////////
       // a table whose AI exposure is NONE stays NONE: its metadata says //
-      // its values must never reach a model, whatever the row says     //
+      // its values must never reach a model, whatever anything says    //
       ////////////////////////////////////////////////////////////////////
-      if(exposure == AiExposure.NONE)
+      if(exposurePolicy.getTableExposure(table) == AiExposure.NONE)
       {
-         return (new Decision(DataAccessMode.NONE, set != null && set != DataAccessMode.NONE ? "sensitive table (AI exposure NONE; the setting cannot raise it)" : "sensitive table (AI exposure NONE)"));
+         return (new Decision(DataAccessMode.NONE, SOURCE_SENSITIVE + (set != null && set != DataAccessMode.NONE ? CANNOT_RAISE : "")));
       }
-      if(set != null)
-      {
-         return (new Decision(set, "setting"));
-      }
-      return (new Decision(DataAccessMode.READ, "default"));
+
+      DataAccessMode pinned = config.getTableAccess() == null ? null : config.getTableAccess().get(tableName);
+      return (decide(pinned, config.getDefaultTableAccess(), settings == null, row != null, set));
    }
 
 
 
    /*******************************************************************************
-    ** The mode for a process (unknown process: NONE; default NONE).
+    ** The mode for a process (unknown process: NONE). READ_WRITE means "may be
+    ** proposed to run"; there is nothing to read of a process, so READ allows
+    ** no more than NONE does.
     *******************************************************************************/
    public Decision forProcess(String processName)
    {
-      if(processName == null || qInstance.getProcess(processName) == null)
+      QProcessMetaData process = processName == null ? null : qInstance.getProcess(processName);
+      if(process == null)
       {
          return (new Decision(DataAccessMode.NONE, "unknown process"));
       }
-      AssistantDataAccess row = rows().get(key(AssistantDataAccess.TYPE_PROCESS, processName));
-      DataAccessMode      set = row == null ? null : DataAccessMode.parse(row.getMode());
-      return (set == null ? new Decision(DataAccessMode.NONE, "default") : new Decision(set, "setting"));
+      if(isOwnProcess(process))
+      {
+         return (new Decision(DataAccessMode.NONE, SOURCE_OWN));
+      }
+      Map<String, AssistantDataAccess> settings = rows();
+      AssistantDataAccess              row      = settings == null ? null : settings.get(key(AssistantDataAccess.TYPE_PROCESS, processName));
+      DataAccessMode                   pinned   = config.getProcessAccess() == null ? null : config.getProcessAccess().get(processName);
+      return (decide(pinned, config.getDefaultProcessAccess(), settings == null, row != null, row == null ? null : DataAccessMode.parse(row.getMode())));
+   }
+
+
+
+   /*******************************************************************************
+    ** What the code allows (the pin, else the default), narrowed by the
+    ** administrator's row. The more restrictive of the two wins; a row never
+    ** raises. A row whose mode cannot be read is NONE: a restriction that
+    ** cannot be understood is the strictest one.
+    *******************************************************************************/
+   private static Decision decide(DataAccessMode pinned, DataAccessMode codeDefault, boolean unreadable, boolean hasRow, DataAccessMode set)
+   {
+      if(unreadable)
+      {
+         return (new Decision(DataAccessMode.NONE, SOURCE_UNREADABLE));
+      }
+      DataAccessMode code   = pinned != null ? pinned : (codeDefault == null ? DataAccessMode.NONE : codeDefault);
+      String         source = pinned != null ? SOURCE_PIN : SOURCE_DEFAULT;
+      if(!hasRow)
+      {
+         return (new Decision(code, source));
+      }
+      DataAccessMode restricted = set == null ? DataAccessMode.NONE : set;
+      if(restricted.ordinal() < code.ordinal())
+      {
+         return (new Decision(restricted, SOURCE_SETTING));
+      }
+      return (new Decision(code, restricted.ordinal() > code.ordinal() ? source + CANNOT_RAISE : source));
    }
 
 
@@ -161,7 +264,8 @@ public class DataAccessService
 
    /*******************************************************************************
     ** The rows, cached for policyCacheSeconds. A read failure keeps the last
-    ** rows; with none, every table falls back to its default.
+    ** rows read; with none ever read it answers null, and every object is NONE
+    ** until the rows can be read.
     *******************************************************************************/
    private Map<String, AssistantDataAccess> rows()
    {
@@ -179,13 +283,14 @@ public class DataAccessService
             loaded.put(key(row.getObjectType(), row.getObjectName()), row);
          }
          rows = loaded;
+         lastRead = loaded;
          loadedAt = clock.instant();
          return (loaded);
       }
       catch(QException | RuntimeException e)
       {
-         LOG.warn("Could not read the assistant data access settings; using the defaults", e);
-         return (current == null ? Map.of() : current);
+         LOG.warn("Could not read the assistant data access settings; keeping the last ones read, or allowing nothing when there are none (fail closed)", e);
+         return (lastRead);
       }
    }
 

@@ -27,7 +27,6 @@ import java.util.Set;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
-import com.kingsrook.qbits.assistant.access.DataAccessMode;
 import com.kingsrook.qbits.assistant.engine.PolicyService;
 import com.kingsrook.qbits.assistant.model.AssistantDataAccess;
 import com.kingsrook.qbits.assistant.model.AssistantModel;
@@ -47,6 +46,7 @@ import com.kingsrook.qbits.assistant.tools.PresentResultsTool;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadTools;
 import com.kingsrook.qqq.backend.core.context.QContext;
+import com.kingsrook.qqq.backend.core.model.actions.tables.query.QQueryFilter;
 import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
 import com.kingsrook.qqq.backend.core.model.savedbulkloadprofiles.SavedBulkLoadProfileMetaDataProvider;
 import org.junit.jupiter.api.BeforeEach;
@@ -66,6 +66,22 @@ import static org.assertj.core.api.Assertions.assertThat;
  ** this refactor started from), written by this class's scenarios() before
  ** any production code changed. It is never regenerated from the code under
  ** test: a difference is a change of the cached request prefix.
+ **
+ ** Since the write tools follow the person (they are offered to a person who
+ ** may change some table themselves, with no settings row, and to nobody
+ ** else), who asks decides whether they are in the list. The definitions did
+ ** not change, and neither did the file's lines; what changed is which person
+ ** each scenario asks as, and one scenario's list:
+ ** - the four "everything" scenarios used to ask as the editor, who may only
+ **   read, with settings rows that opened four tables. They now ask as the
+ **   author (who may change posts, pages and media and save analyses), with
+ **   no settings row at all, and are offered exactly the lines they were.
+ ** - "everythingAsAnotherPerson" asks as the analyst, who may not save an
+ **   analysis: the line of save_analysis was taken out of that scenario's
+ **   expected list by hand, and every other line is as it was. (The analyst
+ **   is still offered the record write tools there: this host's saved bulk
+ **   load profiles are a table anybody may change, and the tools follow that.)
+ ** - "plainHost" asks as the editor, as before, and is unchanged.
  *******************************************************************************/
 class ChatToolSetTest extends BaseAssistantTest
 {
@@ -185,8 +201,9 @@ class ChatToolSetTest extends BaseAssistantTest
 
    /*******************************************************************************
     ** Everything a host can switch on (record history is on in the config): a
-    ** knowledge source, the saved bulk load
-    ** profiles, and tables the assistant may write to.
+    ** knowledge source and the saved bulk load profiles. No data access row:
+    ** the tables the assistant may propose changes to are the ones the person
+    ** may change.
     *******************************************************************************/
    @BeforeEach
    void everythingOn() throws Exception
@@ -202,11 +219,7 @@ class ChatToolSetTest extends BaseAssistantTest
             .withFieldNames("title,content").withTitleFieldName("title").withEmbeddingModelId(model.getId()));
 
          new SavedBulkLoadProfileMetaDataProvider().defineAll(qInstance, AssistantTestFixture.BACKEND, null);
-         for(String tableName : List.of(AnalysisTools.SAVED_TABLE, AnalysisTools.SCHEDULE_TABLE, BulkLoadTools.PROFILE_TABLE, "blog_post"))
-         {
-            config.getRuntime().getStore().insert(new AssistantDataAccess().withObjectType(AssistantDataAccess.TYPE_TABLE).withObjectName(tableName).withMode(DataAccessMode.READ_WRITE.name()));
-         }
-         config.getRuntime().getDataAccessService().invalidate();
+         assertThat(config.getRuntime().getStore().query(AssistantDataAccess.TABLE_NAME, new QQueryFilter(), AssistantDataAccess.class)).as("no data access row").isEmpty();
       }
       finally
       {
@@ -246,7 +259,7 @@ class ChatToolSetTest extends BaseAssistantTest
    private Map<String, Object> scenarios() throws Exception
    {
       Map<String, Object> scenarios = new LinkedHashMap<>();
-      QContext.init(qInstance, AssistantTestFixture.ownerSession(AssistantTestFixture.EDITOR, config));
+      QContext.init(qInstance, AssistantTestFixture.ownerSession(AssistantTestFixture.AUTHOR, config));
       try
       {
          scenarios.put("everything", describe(config.getRuntime().getContextBuilder().tools()));
@@ -263,7 +276,8 @@ class ChatToolSetTest extends BaseAssistantTest
       }
 
       ///////////////////////////////////////////////////////////////////////
-      // a person who may not read the knowledge source's table on screen  //
+      // a person who may not read the knowledge source's table on screen, //
+      // and may not save an analysis: no knowledge search, no save tool   //
       ///////////////////////////////////////////////////////////////////////
       QContext.init(qInstance, AssistantTestFixture.ownerSession(AssistantTestFixture.ANALYST, config));
       try
@@ -276,7 +290,8 @@ class ChatToolSetTest extends BaseAssistantTest
       }
 
       ///////////////////////////////////////////////////////////////////////
-      // a host with none of the optional metadata and no writable table   //
+      // a host with none of the optional metadata, as a person who may    //
+      // change nothing                                                    //
       ///////////////////////////////////////////////////////////////////////
       AssistantQBitConfig plainConfig = new AssistantQBitConfig().withProviderName(ScriptedModelProvider.DEFAULT_NAME).withModelProvider(new ScriptedModelProvider());
       QInstance           plain       = AssistantTestFixture.build(plainConfig);

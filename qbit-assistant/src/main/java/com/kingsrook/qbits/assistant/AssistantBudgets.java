@@ -22,9 +22,16 @@ import java.util.List;
 
 
 /*******************************************************************************
- ** Usage budgets. Every limit is optional (null = unlimited). "Tokens" are
- ** billable tokens: uncached input + cache writes + output (cache reads are
- ** cheap and excluded; they still count toward cost). Cost is in micro-USD.
+ ** Usage budgets. Every limit is optional (null = none declared here).
+ ** "Tokens" are billable tokens: uncached input + cache writes + output (cache
+ ** reads are cheap and excluded; they still count toward cost). Cost is in
+ ** micro-USD.
+ **
+ ** The assistant answers nobody for whom no spending limit is in force
+ ** (BudgetService.limitInForce): a hard limit above zero here or on the
+ ** policy row, or a budget row (assistant_budget) that is switched on and
+ ** applies to the person. A host with neither is refused every question
+ ** until an administrator adds a budget.
  **
  ** A soft limit adds a warning notice to the turn; a hard limit refuses new
  ** turns (HTTP 429) and stops a running turn after its current step.

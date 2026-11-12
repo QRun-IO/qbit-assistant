@@ -31,6 +31,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.kingsrook.qbits.assistant.access.DataAccessMode;
 import com.kingsrook.qbits.assistant.classification.ClassificationSource;
 import com.kingsrook.qbits.assistant.classification.ConfiguredClassificationSource;
 import com.kingsrook.qbits.assistant.rag.VectorStore;
@@ -123,6 +124,18 @@ public class AssistantQBitConfig implements QBitConfig
    private Integer               approvalRetentionDays      = 365;
    private Integer               policyCacheSeconds         = 30;
    private BigDecimal            budgetCostLimitCeilingUsd  = new BigDecimal("1000000");
+
+   //////////////////////////////////////////////////////////////////////////
+   // what the assistant may do with a table or a process when nothing    //
+   // narrows it: declared here, in versioned code. READ_WRITE grants     //
+   // nothing: it lets the assistant propose what the signed-in person    //
+   // may do themselves. A pin replaces the default for one object; an    //
+   // administrator's assistant_data_access row can only narrow the two.  //
+   //////////////////////////////////////////////////////////////////////////
+   private DataAccessMode              defaultTableAccess   = DataAccessMode.READ_WRITE;
+   private DataAccessMode              defaultProcessAccess = DataAccessMode.READ_WRITE;
+   private Map<String, DataAccessMode> tableAccess          = new LinkedHashMap<>();
+   private Map<String, DataAccessMode> processAccess        = new LinkedHashMap<>();
    private String                ownerSecurityKeyType       = DEFAULT_OWNER_KEY_TYPE;
    private String                shortcut                   = DEFAULT_SHORTCUT;
    private Set<String> allowedScheduledCredentialEnvNames = new LinkedHashSet<>();
@@ -297,6 +310,14 @@ public class AssistantQBitConfig implements QBitConfig
       if(policyCacheSeconds == null || policyCacheSeconds < 0)
       {
          errors.add("policyCacheSeconds must not be negative");
+      }
+      if(defaultTableAccess == null || defaultProcessAccess == null)
+      {
+         errors.add("defaultTableAccess and defaultProcessAccess are required (NONE, READ or READ_WRITE)");
+      }
+      if(tableAccess == null || processAccess == null || tableAccess.containsValue(null) || processAccess.containsValue(null))
+      {
+         errors.add("tableAccess and processAccess must name a mode (NONE, READ or READ_WRITE) for every object they pin");
       }
 
       if(maxRowsToModel != null && maxRowsToModel > 500)
@@ -1688,6 +1709,142 @@ public class AssistantQBitConfig implements QBitConfig
       {
          providerTypes.put(providerType.getType(), providerType);
       }
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for defaultTableAccess: what the assistant may do with a table that
+    ** has no pin (READ_WRITE unless a host says otherwise).
+    *******************************************************************************/
+   public DataAccessMode getDefaultTableAccess()
+   {
+      return (this.defaultTableAccess);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for defaultTableAccess
+    *******************************************************************************/
+   public void setDefaultTableAccess(DataAccessMode defaultTableAccess)
+   {
+      this.defaultTableAccess = defaultTableAccess;
+   }
+
+
+
+   /*******************************************************************************
+    ** What the assistant may do with a table when nothing narrows it. The
+    ** default, READ_WRITE, lets it propose any change the signed-in person may
+    ** make themselves; it grants nothing, and every change still waits for
+    ** that person's confirmation. READ keeps the assistant read-only except for
+    ** the tables pinned READ_WRITE with {@link #withTableAccess}.
+    *******************************************************************************/
+   public AssistantQBitConfig withDefaultTableAccess(DataAccessMode defaultTableAccess)
+   {
+      this.defaultTableAccess = defaultTableAccess;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for defaultProcessAccess: what the assistant may do with a process
+    ** that has no pin (READ_WRITE, "may run", unless a host says otherwise).
+    *******************************************************************************/
+   public DataAccessMode getDefaultProcessAccess()
+   {
+      return (this.defaultProcessAccess);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for defaultProcessAccess
+    *******************************************************************************/
+   public void setDefaultProcessAccess(DataAccessMode defaultProcessAccess)
+   {
+      this.defaultProcessAccess = defaultProcessAccess;
+   }
+
+
+
+   /*******************************************************************************
+    ** What the assistant may do with a process when nothing narrows it:
+    ** READ_WRITE means it may propose a run the signed-in person may start
+    ** themselves; NONE that it never sees the process.
+    *******************************************************************************/
+   public AssistantQBitConfig withDefaultProcessAccess(DataAccessMode defaultProcessAccess)
+   {
+      this.defaultProcessAccess = defaultProcessAccess;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for tableAccess: the tables pinned in code, by name.
+    *******************************************************************************/
+   public Map<String, DataAccessMode> getTableAccess()
+   {
+      return (this.tableAccess);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for tableAccess
+    *******************************************************************************/
+   public void setTableAccess(Map<String, DataAccessMode> tableAccess)
+   {
+      this.tableAccess = tableAccess;
+   }
+
+
+
+   /*******************************************************************************
+    ** Pin one table in code: the mode replaces the default for that table, and
+    ** an administrator's row cannot raise it. Pin READ or NONE where the
+    ** assistant must never propose a change (or never see the table), whoever
+    ** asks.
+    *******************************************************************************/
+   public AssistantQBitConfig withTableAccess(String tableName, DataAccessMode mode)
+   {
+      this.tableAccess.put(tableName, mode);
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for processAccess: the processes pinned in code, by name.
+    *******************************************************************************/
+   public Map<String, DataAccessMode> getProcessAccess()
+   {
+      return (this.processAccess);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for processAccess
+    *******************************************************************************/
+   public void setProcessAccess(Map<String, DataAccessMode> processAccess)
+   {
+      this.processAccess = processAccess;
+   }
+
+
+
+   /*******************************************************************************
+    ** Pin one process in code: the mode replaces the default for that process,
+    ** and an administrator's row cannot raise it.
+    *******************************************************************************/
+   public AssistantQBitConfig withProcessAccess(String processName, DataAccessMode mode)
+   {
+      this.processAccess.put(processName, mode);
       return (this);
    }
 
