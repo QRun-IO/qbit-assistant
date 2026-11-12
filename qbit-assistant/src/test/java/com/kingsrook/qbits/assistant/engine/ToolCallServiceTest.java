@@ -17,13 +17,16 @@
 package com.kingsrook.qbits.assistant.engine;
 
 
-import java.util.HashMap;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.RecordComponent;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Supplier;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
+import com.kingsrook.qbits.assistant.SignedInPerson;
 import com.kingsrook.qbits.assistant.access.DataAccessMode;
 import com.kingsrook.qbits.assistant.api.AssistantApi;
 import com.kingsrook.qbits.assistant.api.AssistantApiException;
@@ -34,12 +37,14 @@ import com.kingsrook.qbits.assistant.model.AssistantToolCall;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
 import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
 import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
+import com.kingsrook.qbits.assistant.testing.ToolCalls;
 import com.kingsrook.qbits.assistant.testing.TurnRunner;
 import com.kingsrook.qbits.assistant.testing.UiApiTestServer;
+import com.kingsrook.qbits.assistant.tools.Toolboxes;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
-import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadTools;
 import com.kingsrook.qbits.assistant.tools.registry.AssistantTool;
 import com.kingsrook.qbits.assistant.tools.registry.ConfirmedToolCall;
+import com.kingsrook.qbits.assistant.tools.registry.ToolCall;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCallOutcome;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCallRequest;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCallScope;
@@ -47,12 +52,16 @@ import com.kingsrook.qbits.assistant.tools.registry.ToolCheck;
 import com.kingsrook.qbits.assistant.tools.registry.ToolFamily;
 import com.kingsrook.qbits.assistant.tools.registry.ToolKind;
 import com.kingsrook.qbits.assistant.tools.registry.ToolOffer;
+import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolResult;
 import com.kingsrook.qqq.backend.core.actions.ai.DataClassification;
 import com.kingsrook.qqq.backend.core.context.QContext;
+import com.kingsrook.qqq.backend.core.exceptions.QException;
 import com.kingsrook.qqq.backend.core.model.actions.tables.query.QQueryFilter;
+import com.kingsrook.qqq.backend.core.model.data.QRecord;
 import com.kingsrook.qqq.backend.core.model.session.QSession;
+import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import static com.kingsrook.qbits.assistant.testing.AssistantTestFixture.ADMIN;
@@ -66,12 +75,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /*******************************************************************************
  ** The tool-call service is safe for a caller that has no chat turn around
- ** it: every check a call needs is made by the service itself, before the
- ** tool is reached, and the call is logged by the service with its input
- ** redacted. Each test calls the service directly, the way a later caller
- ** will, with nothing of the turn engine in between; the UI API test server
- ** sees every request the assistant makes, so "nothing ran" is what it did
- ** not see.
+ ** it: everything a call needs is found out by the service itself (the policy,
+ ** the gateway, whose the conversation is, the budget), before the tool is
+ ** reached, and the call is logged by the service with its input redacted. A
+ ** caller hands it a person and a call, or a person and a pending action's
+ ** id, and nothing else. Each test calls the service directly, the way a later
+ ** caller will, with nothing of the turn engine in between; the UI API test
+ ** server sees every request the assistant makes, so "nothing ran" is what it
+ ** did not see.
  *******************************************************************************/
 class ToolCallServiceTest extends BaseAssistantTest
 {
@@ -80,12 +91,14 @@ class ToolCallServiceTest extends BaseAssistantTest
    /////////////////////////////////////////////////////////////////////////
    private static final String FAKE_SSN = "123-45-6789";
 
-   private static final String THROWING_TOOL = "throwing_tool";
+   private static final String THROWING_TOOL  = "throwing_tool";
+   private static final String PROPOSING_TOOL = "proposing_tool";
 
 
 
    /*******************************************************************************
-    ** A registered family whose tool always throws.
+    ** A registered family with a tool that always throws, and one that
+    ** proposes a write whose confirmation throws.
     *******************************************************************************/
    @Override
    protected void customizeConfig(AssistantQBitConfig config)
@@ -107,24 +120,23 @@ class ToolCallServiceTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** Fix 1: the service refuses a tool the person is not offered now, whoever
-    ** calls: a tool the policy switched off (the kernel's navigate has no policy
-    ** check of its own, and ran before), and a write tool while no table is
-    ** writable. The refusal is the one of a name without a tool, and nothing is
+    ** The service refuses a tool the person is not offered now, whoever calls:
+    ** a write tool while no table is writable, and a tool the administrator's
+    ** policy switched off (the kernel's navigate has no policy check of its
+    ** own). The refusal is the one of a name without a tool, and nothing is
     ** requested. A tool the same policy allows runs.
     *******************************************************************************/
    @Test
-   void aToolThatIsNotOfferedIsRefusedByTheServiceItself()
+   void aToolThatIsNotOfferedIsRefusedByTheServiceItself() throws Exception
    {
-      PolicyService.ToolPolicy onlyListTables = new PolicyService.ToolPolicy(true, Set.of(UiApiToolbox.LIST_TABLES), 50, true);
+      assertUnknownTool(execute(ADMIN, UiApiToolbox.CREATE_RECORD, input("table", "blog_post", "values", Map.of("title", "Never proposed"))), UiApiToolbox.CREATE_RECORD);
 
-      assertUnknownTool(service().execute(request(EDITOR, "navigate", input("target", "blog_post"), onlyListTables)), "navigate");
-      assertUnknownTool(service().execute(request(EDITOR, UiApiToolbox.COUNT_RECORDS, input("table", "blog_post", "filter", filter("AND")), onlyListTables)), UiApiToolbox.COUNT_RECORDS);
-      assertUnknownTool(service().execute(request(ADMIN, UiApiToolbox.CREATE_RECORD, input("table", "blog_post", "values", Map.of("title", "Never proposed")), PolicyService.ToolPolicy.defaults())),
-         UiApiToolbox.CREATE_RECORD);
+      policy(new AssistantPolicy().withName("default").withAllowedTools(UiApiToolbox.LIST_TABLES));
+      assertUnknownTool(execute(EDITOR, "navigate", input("target", "blog_post")), "navigate");
+      assertUnknownTool(execute(EDITOR, UiApiToolbox.COUNT_RECORDS, input("table", "blog_post", "filter", filter("AND"))), UiApiToolbox.COUNT_RECORDS);
       assertThat(UiApiTestServer.SCHEDULED_REQUESTS).as("nothing was requested").isEmpty();
 
-      ToolCallOutcome allowed = service().execute(request(EDITOR, UiApiToolbox.LIST_TABLES, Map.of(), onlyListTables));
+      ToolCallOutcome allowed = execute(EDITOR, UiApiToolbox.LIST_TABLES, Map.of());
       assertThat(allowed.result().getOutcome()).isEqualTo(AiToolOutcome.OK);
       assertThat(UiApiTestServer.SCHEDULED_REQUESTS).isNotEmpty().allSatisfy(seen -> assertThat(seen).containsEntry("session", EDITOR));
    }
@@ -132,87 +144,140 @@ class ToolCallServiceTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** Fix 2: no policy is not "every tool". The service refuses a request
-    ** without one, and the three tools that read the switch themselves refuse
-    ** too when they are handed a context without a policy.
+    ** Review fix 1: a caller cannot supply a policy. What a caller hands the
+    ** service has no place for one, and no entry point of the service takes a
+    ** policy, a tool context or a gateway; the policy a call runs under is the
+    ** administrator's row, read by the service.
     *******************************************************************************/
    @Test
-   void aCallWithoutAPolicyIsRefused()
+   void aCallerCannotSupplyAPolicy() throws Exception
    {
-      ToolCallOutcome outcome = service().execute(request(EDITOR, UiApiToolbox.LIST_TABLES, Map.of(), null));
-      assertRefused(outcome, ToolCallService.CHECK_REQUEST);
-      assertThat(outcome.result().getModelContent()).contains("no policy");
+      assertThat(Arrays.stream(ToolCall.class.getRecordComponents()).map(RecordComponent::getName)).containsExactly("person", "toolCallId", "toolName", "input");
+      for(Method method : ToolCallService.class.getDeclaredMethods())
+      {
+         if(Modifier.isPublic(method.getModifiers()))
+         {
+            assertThat(method.getParameterTypes()).as(method.getName() + " takes nothing the service decides itself")
+               .doesNotContain(PolicyService.ToolPolicy.class, PolicyService.EffectivePolicy.class, UiApiToolbox.Context.class, UiApiGateway.class, UiApiCredentials.class, QSession.class,
+                  ToolCallRequest.class, ConfirmedToolCall.class, UiApiToolbox.PendingActions.class);
+         }
+      }
 
-      UiApiToolbox.Context noPolicy = context(EDITOR, null);
+      ///////////////////////////////////////////////////////////////////////
+      // the administrator's row decides: one row per call, two tools      //
+      ///////////////////////////////////////////////////////////////////////
+      policy(new AssistantPolicy().withName("default").withAllowedTools(UiApiToolbox.LIST_TABLES + "," + UiApiToolbox.QUERY_RECORDS).withMaxRowsPerCall(1));
+      ToolCallOutcome queried = execute(EDITOR, UiApiToolbox.QUERY_RECORDS, input("table", "blog_post", "filter", filter("AND")));
+      assertThat(queried.result().getOutcome()).as(queried.result().getModelContent()).isEqualTo(AiToolOutcome.OK);
+      assertThat(queried.result().getRowCount()).as("the administrator's row cap").isEqualTo(1);
+      assertUnknownTool(execute(EDITOR, UiApiToolbox.COUNT_RECORDS, input("table", "blog_post", "filter", filter("AND"))), UiApiToolbox.COUNT_RECORDS);
+   }
+
+
+
+   /*******************************************************************************
+    ** Review fix 1: a write always produces a proposal. Nothing can switch the
+    ** confirmation off: the administrator's old setting (the column is still
+    ** there) is not read any more, so the write tool only records a pending
+    ** action and the record is not created.
+    *******************************************************************************/
+   @Test
+   void aWriteAlwaysProducesAProposal() throws Exception
+   {
+      writable("blog_post");
+      policy(new AssistantPolicy().withName("default").withWritesRequireConfirmation(false));
+
+      ToolCallOutcome outcome = service().executeAndLog(ToolCalls.call(config, ADMIN, UiApiToolbox.CREATE_RECORD, input("table", "blog_post", "values", Map.of("title", "Only proposed", "status", "DRAFT"))), null, false);
+      assertThat(outcome.result().getOutcome()).as(outcome.result().getModelContent()).isEqualTo(AiToolOutcome.OK);
+      assertThat(outcome.extras().getPendingActionId()).as("a proposal").isNotNull();
+      assertThat(outcome.extras().getHttpStatus()).as("no write was made").isNull();
+      assertThat(outcome.result().getModelContent()).contains("Proposed, not done yet");
+      assertThat(requestsFor("blog_post")).as("nothing was written").isEmpty();
+
+      assertThat(pendingAction(ADMIN, outcome.extras().getPendingActionId()).getStatus()).isEqualTo(AssistantPendingAction.STATUS_PENDING);
+      assertThat(everyToolCall()).singleElement().satisfies(row -> assertThat(row.getPendingActionId()).isEqualTo(outcome.extras().getPendingActionId()));
+   }
+
+
+
+   /*******************************************************************************
+    ** The tools that read the policy's switch themselves still refuse when they
+    ** are handed a context without a policy (no policy is not "every tool").
+    *******************************************************************************/
+   @Test
+   void aToolHandedNoPolicyRefuses()
+   {
+      UiApiToolbox.Context noPolicy = new UiApiToolbox.Context(EDITOR, "UTC", config.getRuntime().getUiApiGateway(), null, null);
       AssistantRuntime     runtime  = config.getRuntime();
       QContext.init(qInstance, AssistantTestFixture.ownerSession(EDITOR, config));
 
-      AiToolResult data = runtime.getToolbox().execute(noPolicy, "call-1", UiApiToolbox.LIST_TABLES, Map.of()).getResult();
+      AiToolResult data = Toolboxes.execute(runtime, noPolicy, "call-1", UiApiToolbox.LIST_TABLES, Map.of()).getResult();
       assertThat(data.getOutcome()).isEqualTo(AiToolOutcome.DENIED);
       assertThat(data.getPermissionCheck()).isEqualTo("policy:tool");
 
-      AiToolResult knowledge = runtime.getKnowledgeTool().execute(noPolicy, "call-2", Map.of("query", "posts"), DataClassification.PUBLIC, null, null);
+      AiToolResult knowledge = Toolboxes.search(runtime, noPolicy, "call-2", Map.of("query", "posts"), DataClassification.PUBLIC, null, null);
       assertThat(knowledge.getOutcome()).isEqualTo(AiToolOutcome.DENIED);
 
-      AiToolResult bulkLoad = runtime.getBulkLoadTools().execute(noPolicy, "call-3", BulkLoadTools.LIST, Map.of("tableName", "blog_post"), false).getResult();
-      assertThat(bulkLoad.getOutcome()).isEqualTo(AiToolOutcome.DENIED);
-      assertThat(bulkLoad.getPermissionCheck()).isEqualTo("policy:tool");
-
       assertThat(UiApiTestServer.SCHEDULED_REQUESTS).as("nothing was requested").isEmpty();
    }
 
 
 
    /*******************************************************************************
-    ** Fix 3: one call cannot mix two people. A session with a context made for
-    ** another session is refused, for a call and for a confirmation, and so is
-    ** a confirmation named for another person than its session's.
+    ** Review fix 2: one call cannot mix two people. A person is made from a
+    ** session alone (no forwarded credentials: the UI API gets that session's
+    ** own id) or by the route from one HTTP request; there is no constructor
+    ** that takes a session and credentials, and the service takes neither
+    ** loose (see aCallerCannotSupplyAPolicy). Every request of a call is made
+    ** as the call's person.
     *******************************************************************************/
    @Test
-   void aCallWhoseSessionAndContextAreTwoPeopleIsRefused()
+   void aSessionWithAnotherPersonsCredentialsCannotBeMade() throws Exception
    {
-      QSession analyst = AssistantTestFixture.ownerSession(ANALYST, config);
+      assertThat(SignedInPerson.class.getConstructors()).as("no public constructor").isEmpty();
+      assertThat(Arrays.stream(SignedInPerson.class.getDeclaredMethods()).filter(method -> Modifier.isPublic(method.getModifiers()) && Modifier.isStatic(method.getModifiers())))
+         .as("the only ways to get a person").allSatisfy(factory ->
+         {
+            assertThat(factory.getParameterCount()).as(factory.getName() + " takes one thing: a session, or a request").isEqualTo(1);
+            assertThat(factory.getParameterTypes()).doesNotContain(UiApiCredentials.class);
+         });
 
-      ToolCallOutcome mixed = service().execute(new ToolCallRequest(analyst, context(EDITOR, PolicyService.ToolPolicy.defaults()), "call-1", UiApiToolbox.COUNT_RECORDS,
-         input("table", "blog_post", "filter", filter("AND")), new Scope()));
-      assertRefused(mixed, ToolCallService.CHECK_REQUEST);
-      assertThat(mixed.result().getModelContent()).contains("not the same person");
+      QSession       analyst = AssistantTestFixture.ownerSession(ANALYST, config);
+      SignedInPerson person  = SignedInPerson.ofSession(analyst);
+      assertThat(person.session()).isSameAs(analyst);
+      assertThat(person.credentials()).as("the session's own id is the credential").isNull();
+      assertThat(person.userId()).isEqualTo(ANALYST);
+      assertThat(person.toString()).contains(ANALYST);
+      assertThatThrownBy(() -> SignedInPerson.ofSession(null)).isInstanceOf(IllegalArgumentException.class);
+      assertThatThrownBy(() -> SignedInPerson.ofRequest(null)).isInstanceOf(IllegalArgumentException.class);
 
-      UiApiToolbox.Outcome mixedConfirmation = service().executeConfirmed(new ConfirmedToolCall(analyst, context(EDITOR, PolicyService.ToolPolicy.defaults()), "call-2",
-         UiApiToolbox.CREATE_RECORD, "blog_post", null, Map.of("title", "Never created"), ANALYST));
-      assertThat(mixedConfirmation.getResult().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
-      assertThat(mixedConfirmation.getResult().getPermissionCheck()).isEqualTo(ToolCallService.CHECK_REQUEST);
-
-      UiApiToolbox.Outcome namedForAnother = service().executeConfirmed(new ConfirmedToolCall(analyst, context(ANALYST, PolicyService.ToolPolicy.defaults()), "call-3",
-         UiApiToolbox.CREATE_RECORD, "blog_post", null, Map.of("title", "Never created"), EDITOR));
-      assertThat(namedForAnother.getResult().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
-      assertThat(namedForAnother.getResult().getPermissionCheck()).isEqualTo(ToolCallService.CHECK_REQUEST);
-
-      assertThat(UiApiTestServer.SCHEDULED_REQUESTS).as("nothing was requested").isEmpty();
+      ToolCallOutcome outcome = service().execute(new ToolCall(person, "call-1", UiApiToolbox.LIST_TABLES, Map.of()), ToolCalls.scope());
+      assertThat(outcome.result().getOutcome()).isEqualTo(AiToolOutcome.OK);
+      assertThat(UiApiTestServer.SCHEDULED_REQUESTS).isNotEmpty().allSatisfy(seen -> assertThat(seen).containsEntry("session", ANALYST));
    }
 
 
 
    /*******************************************************************************
-    ** Fix 4: executeAndLog runs the call and writes its row itself, with the
-    ** input redacted, for a call that ran, for one that was refused and for one
-    ** whose tool threw. The caller prepares nothing.
+    ** executeAndLog runs the call and writes its row itself, with the input
+    ** redacted, for a call that ran, for one that was refused and for one whose
+    ** tool threw. The caller prepares nothing.
     *******************************************************************************/
    @Test
    void executeAndLogWritesTheRowWithRedactedInputAlsoForARefusedCall() throws Exception
    {
       Map<String, Object> input = input("table", "blog_post", "filter", filter("AND", "title", "EQUALS", List.of(FAKE_SSN)));
 
-      ToolCallOutcome ran = service().executeAndLog(request(EDITOR, UiApiToolbox.COUNT_RECORDS, input, PolicyService.ToolPolicy.defaults()));
+      ToolCallOutcome ran = service().executeAndLog(ToolCalls.call(config, EDITOR, UiApiToolbox.COUNT_RECORDS, input), null, false);
       assertThat(ran.result().getOutcome()).isEqualTo(AiToolOutcome.OK);
 
-      PolicyService.ToolPolicy onlyListTables = new PolicyService.ToolPolicy(true, Set.of(UiApiToolbox.LIST_TABLES), 50, true);
-      ToolCallOutcome refused = service().executeAndLog(request(EDITOR, UiApiToolbox.COUNT_RECORDS, input, onlyListTables));
-      assertUnknownTool(refused, UiApiToolbox.COUNT_RECORDS);
-
-      ToolCallOutcome threw = service().executeAndLog(request(EDITOR, THROWING_TOOL, input("note", FAKE_SSN), PolicyService.ToolPolicy.defaults()));
+      ToolCallOutcome threw = service().executeAndLog(ToolCalls.call(config, EDITOR, THROWING_TOOL, input("note", FAKE_SSN)), null, false);
       assertThat(threw.result().getOutcome()).isEqualTo(AiToolOutcome.ERROR);
       assertThat(threw.result().getModelContent()).doesNotContain("boom");
+
+      policy(new AssistantPolicy().withName("default").withAllowedTools(UiApiToolbox.LIST_TABLES));
+      ToolCallOutcome refused = service().executeAndLog(ToolCalls.call(config, EDITOR, UiApiToolbox.COUNT_RECORDS, input), null, false);
+      assertUnknownTool(refused, UiApiToolbox.COUNT_RECORDS);
 
       List<AssistantToolCall> rows = everyToolCall();
       assertThat(rows).hasSize(3).allSatisfy(row ->
@@ -230,17 +295,17 @@ class ToolCallServiceTest extends BaseAssistantTest
       assertThat(ranRow.getUiApiOperation()).isEqualTo("POST /table/{tableName}/count");
       assertThat(ranRow.getHttpStatus()).isEqualTo(200);
 
-      AssistantToolCall refusedRow = rows.get(1);
+      AssistantToolCall threwRow = rows.get(1);
+      assertThat(threwRow.getToolName()).isEqualTo(THROWING_TOOL);
+      assertThat(threwRow.getOutcome()).isEqualTo("ERROR");
+      assertThat(threwRow.getResultSummary()).isEqualTo("Failed");
+
+      AssistantToolCall refusedRow = rows.get(2);
       assertThat(refusedRow.getToolName()).isEqualTo(UiApiToolbox.COUNT_RECORDS);
       assertThat(refusedRow.getOutcome()).isEqualTo("INVALID_INPUT");
       assertThat(refusedRow.getResultSummary()).isEqualTo("Unknown tool");
       assertThat(refusedRow.getInputJson()).contains("blog_post");
       assertThat(refusedRow.getHttpStatus()).isNull();
-
-      AssistantToolCall threwRow = rows.get(2);
-      assertThat(threwRow.getToolName()).isEqualTo(THROWING_TOOL);
-      assertThat(threwRow.getOutcome()).isEqualTo("ERROR");
-      assertThat(threwRow.getResultSummary()).isEqualTo("Failed");
 
       assertThat(requestsFor("blog_post")).as("only the call that was offered reached the UI API").hasSize(1);
    }
@@ -248,16 +313,17 @@ class ToolCallServiceTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** Fix 4: a call that names no person at all is refused and, having nobody
-    ** to belong to, leaves no row.
+    ** A call that names no person at all is refused and, having nobody to
+    ** belong to, leaves no row; so is a call with no scope.
     *******************************************************************************/
    @Test
    void aCallThatNamesNoPersonIsRefusedAndHasNoRow() throws Exception
    {
-      ToolCallOutcome nobody = service().executeAndLog(new ToolCallRequest(null, context(EDITOR, PolicyService.ToolPolicy.defaults()), "call-1", UiApiToolbox.LIST_TABLES, Map.of(), new Scope()));
+      ToolCallOutcome nobody = service().executeAndLog(new ToolCall(null, "call-1", UiApiToolbox.LIST_TABLES, Map.of()), null, false);
       assertRefused(nobody, ToolCallService.CHECK_REQUEST);
 
-      assertThat(service().executeAndLog(null).result().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
+      assertThat(service().executeAndLog(null, null, false).result().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
+      assertRefused(service().execute(ToolCalls.call(config, EDITOR, UiApiToolbox.LIST_TABLES, Map.of()), null), ToolCallService.CHECK_REQUEST);
       assertThat(everyToolCall()).isEmpty();
       assertThat(UiApiTestServer.SCHEDULED_REQUESTS).isEmpty();
    }
@@ -265,10 +331,144 @@ class ToolCallServiceTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** Fix 6: a write the person confirms while the kill switch is on is refused
-    ** before the pending action is claimed, so it stays pending and can be
-    ** confirmed once the switch is off. The service refuses it too when it is
-    ** asked directly.
+    ** Review fix 3: the hard budget stops a call that no turn admitted, for the
+    ** person who is over it and for nobody else, and it is read on every call:
+    ** a scope that was let through before the limit is refused after it.
+    *******************************************************************************/
+   @Test
+   void theHardBudgetIsCheckedByTheServiceOnEveryCall() throws Exception
+   {
+      provider.thenText("Hello.");
+      runner.run(EDITOR, "Hello");
+      UiApiTestServer.SCHEDULED_REQUESTS.clear();
+
+      ToolCall      call     = ToolCalls.call(config, EDITOR, UiApiToolbox.LIST_TABLES, Map.of());
+      ToolCallScope admitted = ToolCalls.scope();
+      assertThat(service().execute(call, admitted).result().getOutcome()).isEqualTo(AiToolOutcome.OK);
+      UiApiTestServer.SCHEDULED_REQUESTS.clear();
+
+      config.getBudgets().withUserDailyTokensHard(1L);
+      ToolCallOutcome afterTheLimit = service().execute(call, admitted);
+      assertRefused(afterTheLimit, ToolCallService.CHECK_BUDGET);
+      assertThat(afterTheLimit.result().getModelContent()).contains("daily assistant usage limit");
+
+      assertRefused(execute(EDITOR, UiApiToolbox.LIST_TABLES, Map.of()), ToolCallService.CHECK_BUDGET);
+      assertThat(UiApiTestServer.SCHEDULED_REQUESTS).as("nothing was requested").isEmpty();
+
+      assertThat(execute(LIMITED, UiApiToolbox.LIST_TABLES, Map.of()).result().getPermissionCheck())
+         .as("a person who has used nothing").isNotEqualTo(ToolCallService.CHECK_BUDGET);
+   }
+
+
+
+   /*******************************************************************************
+    ** Review fix 4: a write with no stored pending action cannot be executed.
+    ** The one way to run a write is confirm(person, id): an id that names no
+    ** action of that person (none at all, or another person's) is refused, and
+    ** the other person's action stays pending and unwritten.
+    *******************************************************************************/
+   @Test
+   void aWriteWithNoStoredPendingActionOfThePersonCannotBeExecuted() throws Exception
+   {
+      Integer actionId = proposeAPost();
+      UiApiTestServer.SCHEDULED_REQUESTS.clear();
+
+      assertConfirmationRefused(ADMIN, 987_654, ToolCallService.ConfirmationRefused.Reason.NOT_FOUND);
+      assertConfirmationRefused(ADMIN, null, ToolCallService.ConfirmationRefused.Reason.NOT_FOUND);
+      assertConfirmationRefused(EDITOR, actionId, ToolCallService.ConfirmationRefused.Reason.NOT_FOUND);
+
+      assertThat(pendingAction(ADMIN, actionId).getStatus()).isEqualTo(AssistantPendingAction.STATUS_PENDING);
+      assertThat(requestsFor("blog_post")).as("nothing was written").isEmpty();
+      assertThat(everyToolCall()).as("only the proposal's row").hasSize(1);
+   }
+
+
+
+   /*******************************************************************************
+    ** Review fix 4: a confirm runs the stored proposal (the caller names only
+    ** the person and the id), marks the action and writes its own row; it runs
+    ** once.
+    *******************************************************************************/
+   @Test
+   void aConfirmRunsTheStoredProposalOnceAndWritesItsOwnRow() throws Exception
+   {
+      Integer actionId = proposeAPost();
+      UiApiTestServer.SCHEDULED_REQUESTS.clear();
+
+      ToolCallService.Confirmation confirmation = service().confirm(SignedInPerson.ofSession(AssistantTestFixture.sessionFor(ADMIN)), actionId);
+      assertThat(confirmation.outcome().getResult().getOutcome()).as(confirmation.outcome().getResult().getModelContent()).isEqualTo(AiToolOutcome.OK);
+      assertThat(confirmation.action().getStatus()).isEqualTo(AssistantPendingAction.STATUS_EXECUTED);
+      assertThat(requestsFor("blog_post")).as("the write, as the confirming person").isNotEmpty().allSatisfy(seen -> assertThat(seen).containsEntry("session", ADMIN));
+
+      List<AssistantToolCall> rows = everyToolCall();
+      assertThat(rows).as("the proposal's row and the confirmation's").hasSize(2);
+      AssistantToolCall row = rows.get(1);
+      assertThat(row.getPendingActionId()).isEqualTo(actionId);
+      assertThat(row.getUserId()).isEqualTo(ADMIN);
+      assertThat(row.getToolName()).isEqualTo(UiApiToolbox.CREATE_RECORD);
+      assertThat(row.getTableName()).isEqualTo("blog_post");
+      assertThat(row.getOutcome()).isEqualTo("OK");
+      assertThat(row.getResultSummary()).startsWith("Confirmed: ");
+      assertThat(row.getUiApiOperation()).isEqualTo("POST /table/{tableName}");
+      assertThat(row.getHttpStatus()).isBetween(200, 299);
+      assertThat(row.getInputJson()).contains("Proposed in a turn");
+
+      assertConfirmationRefused(ADMIN, actionId, ToolCallService.ConfirmationRefused.Reason.NOT_PENDING);
+      assertThat(everyToolCall()).as("no second write, no second row").hasSize(2);
+   }
+
+
+
+   /*******************************************************************************
+    ** Review fix 7: a confirmed action never sticks in RUNNING. A tool that
+    ** throws, and stored values that cannot be read, both end in FAILED with a
+    ** log row; what went wrong is not shown.
+    *******************************************************************************/
+   @Test
+   void aConfirmWhoseToolThrowsEndsFailedWithARow() throws Exception
+   {
+      ToolCallOutcome proposed = service().executeAndLog(ToolCalls.call(config, EDITOR, PROPOSING_TOOL, Map.of()), null, false);
+      Integer         actionId = proposed.extras().getPendingActionId();
+      assertThat(actionId).isNotNull();
+
+      ToolCallService.Confirmation confirmation = service().confirm(SignedInPerson.ofSession(AssistantTestFixture.sessionFor(EDITOR)), actionId);
+      assertThat(confirmation.outcome().getResult().getOutcome()).isEqualTo(AiToolOutcome.ERROR);
+      assertThat(confirmation.outcome().getResult().getModelContent()).doesNotContain("boom");
+      assertThat(confirmation.action().getStatus()).isEqualTo(AssistantPendingAction.STATUS_FAILED);
+      assertThat(pendingAction(EDITOR, actionId).getStatus()).isEqualTo(AssistantPendingAction.STATUS_FAILED);
+
+      List<AssistantToolCall> rows = everyToolCall();
+      assertThat(rows).hasSize(2);
+      assertThat(rows.get(1).getPendingActionId()).isEqualTo(actionId);
+      assertThat(rows.get(1).getOutcome()).isEqualTo("ERROR");
+      assertThat(rows.get(1).getResultSummary()).isEqualTo("Confirmed: Failed");
+      assertThat(rows.get(1).getResultJson()).doesNotContain("boom");
+
+      ///////////////////////////////////////////////////////////////////////
+      // stored values that are not JSON any more                          //
+      ///////////////////////////////////////////////////////////////////////
+      Integer unreadable = service().executeAndLog(ToolCalls.call(config, EDITOR, PROPOSING_TOOL, Map.of()), null, false).extras().getPendingActionId();
+      QContext.init(qInstance, AssistantTestFixture.ownerSession(EDITOR, config));
+      try
+      {
+         config.getRuntime().getStore().updateFields(AssistantPendingAction.TABLE_NAME, new QRecord().withValue("id", unreadable).withValue("paramsJson", "{not json"));
+      }
+      finally
+      {
+         QContext.clear();
+      }
+      ToolCallService.Confirmation second = service().confirm(SignedInPerson.ofSession(AssistantTestFixture.sessionFor(EDITOR)), unreadable);
+      assertThat(second.outcome().getResult().getOutcome()).isEqualTo(AiToolOutcome.ERROR);
+      assertThat(pendingAction(EDITOR, unreadable).getStatus()).isEqualTo(AssistantPendingAction.STATUS_FAILED);
+      assertThat(everyToolCall()).filteredOn(row -> unreadable.equals(row.getPendingActionId()) && "ERROR".equals(row.getOutcome())).hasSize(1);
+   }
+
+
+
+   /*******************************************************************************
+    ** A write the person confirms while the kill switch is on is refused before
+    ** the pending action is claimed, so it stays pending and can be confirmed
+    ** once the switch is off; through the route and by the service itself.
     *******************************************************************************/
    @Test
    void aConfirmationWhileTheKillSwitchIsOnIsRefusedAndTheActionStaysPending() throws Exception
@@ -290,19 +490,18 @@ class ToolCallServiceTest extends BaseAssistantTest
       assertThat(api.getAction(actionId)).containsEntry("status", AssistantPendingAction.STATUS_PENDING);
       assertThat(requestsFor("blog_post")).as("nothing was written").isEmpty();
       assertThat(everyToolCall()).as("only the proposal's row").hasSize(1);
+      QContext.clear();
 
-      UiApiToolbox.Outcome direct = service().executeConfirmed(new ConfirmedToolCall(admin, context(ADMIN, PolicyService.ToolPolicy.defaults()), "call-1", UiApiToolbox.CREATE_RECORD,
-         "blog_post", null, Map.of("title", "Never created"), ADMIN));
-      assertThat(direct.getResult().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
-      assertThat(direct.getResult().getPermissionCheck()).isEqualTo(ToolCallService.CHECK_KILL_SWITCH);
+      assertConfirmationRefused(ADMIN, actionId, ToolCallService.ConfirmationRefused.Reason.KILL_SWITCH);
+      assertThat(pendingAction(ADMIN, actionId).getStatus()).isEqualTo(AssistantPendingAction.STATUS_PENDING);
       assertThat(requestsFor("blog_post")).as("nothing was written").isEmpty();
    }
 
 
 
    /*******************************************************************************
-    ** Fix 6: so is a confirmation of a tool the policy has switched off since
-    ** the write was proposed.
+    ** So is a confirmation of a tool the policy has switched off since the
+    ** write was proposed.
     *******************************************************************************/
    @Test
    void aConfirmationOfAToolThePolicySwitchedOffIsRefusedAndTheActionStaysPending() throws Exception
@@ -319,31 +518,30 @@ class ToolCallServiceTest extends BaseAssistantTest
       QContext.init(qInstance, admin);
       assertThat(api.getAction(actionId)).containsEntry("status", AssistantPendingAction.STATUS_PENDING);
       assertThat(requestsFor("blog_post")).as("nothing was written").isEmpty();
+      QContext.clear();
 
-      UiApiToolbox.Outcome direct = service().executeConfirmed(new ConfirmedToolCall(admin, context(ADMIN, PolicyService.ToolPolicy.defaults()), "call-1", UiApiToolbox.CREATE_RECORD,
-         "blog_post", null, Map.of("title", "Never created"), ADMIN));
-      assertThat(direct.getResult().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
-      assertThat(direct.getResult().getPermissionCheck()).isEqualTo(ToolCallService.CHECK_TOOL_SWITCH);
+      assertConfirmationRefused(ADMIN, actionId, ToolCallService.ConfirmationRefused.Reason.NOT_ALLOWED);
+      assertThat(pendingAction(ADMIN, actionId).getStatus()).isEqualTo(AssistantPendingAction.STATUS_PENDING);
    }
 
 
 
    /*******************************************************************************
-    ** Fix 9: with no chat turn around the call, the service itself requires
-    ** assistant access, and checks it before the kill switch: a person without
-    ** access is told so even while the switch is on.
+    ** With no chat turn around the call, the service itself requires assistant
+    ** access, and checks it before the kill switch: a person without access is
+    ** told so even while the switch is on. A confirmation needs it too.
     *******************************************************************************/
    @Test
    void assistantAccessIsRequiredByTheService() throws Exception
    {
-      assertRefused(service().execute(request(NO_ACCESS, UiApiToolbox.LIST_TABLES, Map.of(), PolicyService.ToolPolicy.defaults())), ToolCallService.CHECK_ACCESS);
+      assertRefused(execute(NO_ACCESS, UiApiToolbox.LIST_TABLES, Map.of()), ToolCallService.CHECK_ACCESS);
 
       policy(new AssistantPolicy().withName("default").withKillSwitch(true));
-      assertRefused(service().execute(request(NO_ACCESS, UiApiToolbox.LIST_TABLES, Map.of(), PolicyService.ToolPolicy.defaults())), ToolCallService.CHECK_ACCESS);
+      assertRefused(execute(NO_ACCESS, UiApiToolbox.LIST_TABLES, Map.of()), ToolCallService.CHECK_ACCESS);
 
-      UiApiToolbox.Outcome confirmation = service().executeConfirmed(new ConfirmedToolCall(AssistantTestFixture.sessionFor(NO_ACCESS), context(NO_ACCESS, PolicyService.ToolPolicy.defaults()),
-         "call-1", UiApiToolbox.CREATE_RECORD, "blog_post", null, Map.of("title", "Never created"), NO_ACCESS));
-      assertThat(confirmation.getResult().getPermissionCheck()).isEqualTo(ToolCallService.CHECK_ACCESS);
+      assertConfirmationRefused(NO_ACCESS, 1, ToolCallService.ConfirmationRefused.Reason.NO_ACCESS);
+      assertThatThrownBy(() -> service().confirm(null, 1)).isInstanceOfSatisfying(ToolCallService.ConfirmationRefused.class,
+         e -> assertThat(e.getReason()).isEqualTo(ToolCallService.ConfirmationRefused.Reason.NO_ACCESS));
 
       assertThat(UiApiTestServer.SCHEDULED_REQUESTS).as("nothing was requested").isEmpty();
    }
@@ -351,16 +549,16 @@ class ToolCallServiceTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** Fix 9: the kill switch stops a call that no turn admitted.
+    ** The kill switch stops a call that no turn admitted.
     *******************************************************************************/
    @Test
    void theKillSwitchIsCheckedByTheService() throws Exception
    {
-      assertThat(service().execute(request(EDITOR, UiApiToolbox.LIST_TABLES, Map.of(), PolicyService.ToolPolicy.defaults())).result().getOutcome()).isEqualTo(AiToolOutcome.OK);
+      assertThat(execute(EDITOR, UiApiToolbox.LIST_TABLES, Map.of()).result().getOutcome()).isEqualTo(AiToolOutcome.OK);
       UiApiTestServer.SCHEDULED_REQUESTS.clear();
 
       policy(new AssistantPolicy().withName("default").withKillSwitch(true));
-      ToolCallOutcome outcome = service().execute(request(EDITOR, UiApiToolbox.LIST_TABLES, Map.of(), PolicyService.ToolPolicy.defaults()));
+      ToolCallOutcome outcome = execute(EDITOR, UiApiToolbox.LIST_TABLES, Map.of());
       assertRefused(outcome, ToolCallService.CHECK_KILL_SWITCH);
       assertThat(UiApiTestServer.SCHEDULED_REQUESTS).as("nothing was requested").isEmpty();
    }
@@ -368,30 +566,52 @@ class ToolCallServiceTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** Fix 9: the hard budget stops a call that no turn admitted, for the person
-    ** who is over it and for nobody else; a scope that was let through is not
-    ** asked again (the check is made when a scope's first call arrives).
+    ** Review fix 8: the scope is checked, not believed. A call that names
+    ** another person's conversation, or a turn that is not the person's, is
+    ** refused before anything is requested, and its row does not carry the
+    ** other person's conversation. The person's own conversation is accepted
+    ** and is on the row.
     *******************************************************************************/
    @Test
-   void theHardBudgetIsCheckedByTheService() throws Exception
+   void aScopeNamingSomeoneElsesConversationIsRefused() throws Exception
    {
-      provider.thenText("Hello.");
-      runner.run(EDITOR, "Hello");
-      UiApiTestServer.SCHEDULED_REQUESTS.clear();
+      Integer editors  = conversationOf(EDITOR);
+      Integer analysts = conversationOf(ANALYST);
 
-      ToolCallRequest admitted = request(EDITOR, UiApiToolbox.LIST_TABLES, Map.of(), PolicyService.ToolPolicy.defaults());
-      assertThat(service().execute(admitted).result().getOutcome()).isEqualTo(AiToolOutcome.OK);
-      UiApiTestServer.SCHEDULED_REQUESTS.clear();
+      ToolCallOutcome someoneElses = service().executeAndLog(ToolCalls.call(config, ANALYST, UiApiToolbox.LIST_TABLES, Map.of()), editors, false);
+      assertRefused(someoneElses, ToolCallService.CHECK_REQUEST);
+      assertThat(someoneElses.result().getModelContent()).contains("not this person's");
 
-      config.getBudgets().withUserDailyTokensHard(1L);
-      ToolCallOutcome outcome = service().execute(request(EDITOR, UiApiToolbox.LIST_TABLES, Map.of(), PolicyService.ToolPolicy.defaults()));
-      assertRefused(outcome, ToolCallService.CHECK_BUDGET);
-      assertThat(outcome.result().getModelContent()).contains("daily assistant usage limit");
+      assertRefused(service().execute(ToolCalls.call(config, ANALYST, UiApiToolbox.LIST_TABLES, Map.of()), ToolCalls.scope(editors, null)), ToolCallService.CHECK_REQUEST);
+      assertRefused(service().execute(ToolCalls.call(config, ANALYST, UiApiToolbox.LIST_TABLES, Map.of()), ToolCalls.scope(analysts, 987_654)), ToolCallService.CHECK_REQUEST);
+      assertRefused(service().execute(ToolCalls.call(config, ANALYST, UiApiToolbox.LIST_TABLES, Map.of()), ToolCalls.scope(null, 987_654)), ToolCallService.CHECK_REQUEST);
       assertThat(UiApiTestServer.SCHEDULED_REQUESTS).as("nothing was requested").isEmpty();
 
-      assertThat(service().execute(request(LIMITED, UiApiToolbox.LIST_TABLES, Map.of(), PolicyService.ToolPolicy.defaults())).result().getPermissionCheck())
-         .as("a person who has used nothing").isNotEqualTo(ToolCallService.CHECK_BUDGET);
-      assertThat(service().execute(admitted).result().getOutcome()).as("the scope admitted before the limit").isEqualTo(AiToolOutcome.OK);
+      ToolCallOutcome own = service().executeAndLog(ToolCalls.call(config, ANALYST, UiApiToolbox.LIST_TABLES, Map.of()), analysts, false);
+      assertThat(own.result().getOutcome()).isEqualTo(AiToolOutcome.OK);
+
+      List<AssistantToolCall> rows = everyToolCall();
+      assertThat(rows).hasSize(2).allSatisfy(row -> assertThat(row.getUserId()).isEqualTo(ANALYST));
+      assertThat(rows.get(0).getConversationId()).as("a refused call's row never names another person's conversation").isNull();
+      assertThat(rows.get(0).getOutcome()).isEqualTo("DENIED");
+      assertThat(rows.get(1).getConversationId()).isEqualTo(analysts);
+      assertThat(rows.get(1).getClientChannel()).isEqualTo("assistant");
+   }
+
+
+
+   /*******************************************************************************
+    ** Review fix 9: a tool family registered after the QBit was produced would
+    ** never be in the registry; the config says so instead of ignoring it.
+    *******************************************************************************/
+   @Test
+   void aToolFamilyRegisteredAfterTheQBitIsProducedIsRefused()
+   {
+      assertThat(config.getRuntime()).isNotNull();
+      assertThatThrownBy(() -> config.withToolFamily(new ThrowingFamily())).isInstanceOf(IllegalStateException.class).hasMessageContaining("before the QBit is produced");
+      assertThat(config.getToolFamilies()).hasSize(1);
+
+      assertThat(new AssistantQBitConfig().withToolFamily(new ThrowingFamily()).getToolFamilies()).hasSize(1);
    }
 
 
@@ -407,21 +627,11 @@ class ToolCallServiceTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** A call of a person's, in a scope of its own, with no turn.
+    ** A call of a person's, in a scope of its own, with no turn and no row.
     *******************************************************************************/
-   private ToolCallRequest request(String person, String toolName, Map<String, Object> input, PolicyService.ToolPolicy policy)
+   private ToolCallOutcome execute(String person, String toolName, Map<String, Object> input)
    {
-      return (new ToolCallRequest(AssistantTestFixture.ownerSession(person, config), context(person, policy), "call-1", toolName, input, new Scope()));
-   }
-
-
-
-   /*******************************************************************************
-    ** A person's tool context, outside a turn.
-    *******************************************************************************/
-   private UiApiToolbox.Context context(String person, PolicyService.ToolPolicy policy)
-   {
-      return (new UiApiToolbox.Context(person, "UTC", config.getRuntime().getUiApiGateway(), policy, null));
+      return (service().execute(ToolCalls.call(config, person, toolName, input), ToolCalls.scope()));
    }
 
 
@@ -452,25 +662,83 @@ class ToolCallServiceTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** A write the administrator's turn proposed: the pending action's id.
+    ** A confirmation the service refuses, for that reason.
     *******************************************************************************/
-   private Integer proposeAPost() throws Exception
+   private void assertConfirmationRefused(String person, Integer actionId, ToolCallService.ConfirmationRefused.Reason reason)
+   {
+      assertThatThrownBy(() -> service().confirm(SignedInPerson.ofSession(AssistantTestFixture.sessionFor(person)), actionId))
+         .isInstanceOfSatisfying(ToolCallService.ConfirmationRefused.class, e -> assertThat(e.getReason()).isEqualTo(reason));
+   }
+
+
+
+   /*******************************************************************************
+    ** Let the assistant write to a table.
+    *******************************************************************************/
+   private void writable(String tableName) throws Exception
    {
       QContext.init(qInstance, AssistantTestFixture.sessionFor(ADMIN));
       try
       {
-         config.getRuntime().getStore().insert(new AssistantDataAccess().withObjectType(AssistantDataAccess.TYPE_TABLE).withObjectName("blog_post").withMode(DataAccessMode.READ_WRITE.name()));
+         config.getRuntime().getStore().insert(new AssistantDataAccess().withObjectType(AssistantDataAccess.TYPE_TABLE).withObjectName(tableName).withMode(DataAccessMode.READ_WRITE.name()));
          config.getRuntime().getDataAccessService().invalidate();
       }
       finally
       {
          QContext.clear();
       }
+   }
+
+
+
+   /*******************************************************************************
+    ** A write the administrator's turn proposed: the pending action's id.
+    *******************************************************************************/
+   private Integer proposeAPost() throws Exception
+   {
+      writable("blog_post");
       provider.thenToolUse(UiApiToolbox.CREATE_RECORD, input("table", "blog_post", "values", Map.of("title", "Proposed in a turn", "status", "DRAFT"))).thenText("Please confirm.");
       TurnRunner.Outcome outcome = runner.run(ADMIN, "Create a draft post");
       assertThat(outcome.toolCalls()).hasSize(1);
       assertThat(outcome.toolCalls().get(0).getPendingActionId()).isNotNull();
       return (outcome.toolCalls().get(0).getPendingActionId());
+   }
+
+
+
+   /*******************************************************************************
+    ** A new conversation of a person's: its id.
+    *******************************************************************************/
+   private Integer conversationOf(String person) throws Exception
+   {
+      QSession session = AssistantTestFixture.sessionFor(person);
+      QContext.init(qInstance, session);
+      try
+      {
+         return (((Number) new AssistantApi(config.getRuntime(), session).createConversation(Map.of("title", "Of " + person)).get("id")).intValue());
+      }
+      finally
+      {
+         QContext.clear();
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** A person's pending action, as it is stored now.
+    *******************************************************************************/
+   private AssistantPendingAction pendingAction(String person, Integer actionId) throws Exception
+   {
+      QContext.init(qInstance, AssistantTestFixture.ownerSession(person, config));
+      try
+      {
+         return (config.getRuntime().getStore().getPendingAction(person, actionId));
+      }
+      finally
+      {
+         QContext.clear();
+      }
    }
 
 
@@ -524,72 +792,8 @@ class ToolCallServiceTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** A scope with no turn: what a caller outside the chat gives the service.
-    *******************************************************************************/
-   private static final class Scope implements ToolCallScope
-   {
-      private final Map<Class<?>, Object> state = new HashMap<>();
-
-
-
-      /*******************************************************************************
-       **
-       *******************************************************************************/
-      @Override
-      public DataClassification classification()
-      {
-         return (DataClassification.PUBLIC);
-      }
-
-
-
-      /*******************************************************************************
-       **
-       *******************************************************************************/
-      @Override
-      public Integer conversationId()
-      {
-         return (null);
-      }
-
-
-
-      /*******************************************************************************
-       **
-       *******************************************************************************/
-      @Override
-      public Integer turnId()
-      {
-         return (null);
-      }
-
-
-
-      /*******************************************************************************
-       **
-       *******************************************************************************/
-      @Override
-      public boolean hipaaRoute()
-      {
-         return (false);
-      }
-
-
-
-      /*******************************************************************************
-       **
-       *******************************************************************************/
-      @Override
-      public <T> T state(Class<T> type, Supplier<T> create)
-      {
-         return (type.cast(state.computeIfAbsent(type, key -> create.get())));
-      }
-   }
-
-
-
-   /*******************************************************************************
-    ** A registered family with one tool, which throws.
+    ** A registered family with two tools: one that throws, and one that
+    ** proposes a write whose confirmation throws.
     *******************************************************************************/
    private static final class ThrowingFamily implements ToolFamily
    {
@@ -599,61 +803,106 @@ class ToolCallServiceTest extends BaseAssistantTest
       @Override
       public List<AssistantTool> tools(AssistantRuntime runtime)
       {
-         return (List.of(new AssistantTool()
+         return (List.of(new TestTool(THROWING_TOOL), new TestTool(PROPOSING_TOOL)));
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** One of the family's tools.
+    *******************************************************************************/
+   private static final class TestTool implements AssistantTool
+   {
+      private final String name;
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      private TestTool(String name)
+      {
+         this.name = name;
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public String name()
+      {
+         return (name);
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public ToolKind kind()
+      {
+         return (PROPOSING_TOOL.equals(name) ? ToolKind.PROPOSE : ToolKind.READ);
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public List<ToolCheck> checks()
+      {
+         return (PROPOSING_TOOL.equals(name) ? List.of(ToolCheck.TOOL_SWITCH, ToolCheck.CONFIRMATION) : List.of(ToolCheck.TOOL_SWITCH));
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public ModelToolDefinition definition(ToolOffer offer)
+      {
+         return (offer.allows(name) ? new ModelToolDefinition().withName(name).withDescription("For tests.").withStrict(false).withInputSchema(Map.of("type", "object")) : null);
+      }
+
+
+
+      /*******************************************************************************
+       ** One throws; the other proposes a write in the store the service gave it.
+       *******************************************************************************/
+      @Override
+      public ToolCallOutcome execute(ToolCallRequest request)
+      {
+         if(THROWING_TOOL.equals(name))
          {
-            /*******************************************************************************
-             **
-             *******************************************************************************/
-            @Override
-            public String name()
-            {
-               return (THROWING_TOOL);
-            }
+            throw (new IllegalStateException("boom"));
+         }
+         try
+         {
+            Integer actionId = request.context().pendingActions().propose(new UiApiToolbox.ProposedWrite(request.toolCallId(), name, "POST /nowhere", "blog_post", null, Map.of("title", "x"), "A write whose confirmation throws"));
+            AiToolResult result = new AiToolResult().withToolCallId(request.toolCallId()).withToolName(name).withOutcome(AiToolOutcome.OK).withSummary("Proposed").withModelContent("Proposed.");
+            return (ToolCallOutcome.of(UiApiToolbox.Outcome.of(result, "POST /nowhere", null, actionId)));
+         }
+         catch(QException e)
+         {
+            throw (new IllegalStateException(e));
+         }
+      }
 
 
 
-            /*******************************************************************************
-             **
-             *******************************************************************************/
-            @Override
-            public ToolKind kind()
-            {
-               return (ToolKind.READ);
-            }
-
-
-
-            /*******************************************************************************
-             **
-             *******************************************************************************/
-            @Override
-            public List<ToolCheck> checks()
-            {
-               return (List.of(ToolCheck.TOOL_SWITCH));
-            }
-
-
-
-            /*******************************************************************************
-             **
-             *******************************************************************************/
-            @Override
-            public ModelToolDefinition definition(ToolOffer offer)
-            {
-               return (offer.allows(THROWING_TOOL) ? new ModelToolDefinition().withName(THROWING_TOOL).withDescription("Throws.").withStrict(false).withInputSchema(Map.of("type", "object")) : null);
-            }
-
-
-
-            /*******************************************************************************
-             **
-             *******************************************************************************/
-            @Override
-            public ToolCallOutcome execute(ToolCallRequest request)
-            {
-               throw (new IllegalStateException("boom"));
-            }
-         }));
+      /*******************************************************************************
+       ** The confirmation of the proposing tool's write throws.
+       *******************************************************************************/
+      @Override
+      public UiApiToolbox.Outcome executeConfirmed(ConfirmedToolCall call)
+      {
+         throw (new IllegalStateException("boom"));
       }
    }
 }

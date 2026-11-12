@@ -731,7 +731,7 @@ public final class AssistantRecordScreens
       help(table, "mainModel", "The model id answers come from; empty uses the model configured for the application.");
       help(table, "killSwitch", "On: the assistant takes no new requests from anyone.");
       help(table, "killSwitchReason", "Shown to users while the kill switch is on.");
-      help(table, "writesRequireConfirmation", "On (or empty): every create, update or delete the assistant proposes waits for the user to confirm it in the panel. Off: writes run at once, still with the user's own permissions.");
+      help(table, "writesRequireConfirmation", "No longer used. Every create, update or delete the assistant proposes waits for the user to confirm it in the panel; this cannot be switched off.");
       help(table, "allowedTools", "Comma-separated tool names the assistant may use (e.g. list_tables, query_records, count_records). Empty allows every tool.");
       help(table, "maxRowsPerCall", "Most rows one tool call returns to the model. Empty: 50; at most 200.");
       help(table, "redactPii", "On (or empty): API keys, tokens, private keys, card numbers and social security numbers are redacted from tool results before the model sees them.");

@@ -25,6 +25,9 @@ import com.kingsrook.qqq.backend.core.model.session.QSession;
 /*******************************************************************************
  ** A proposed write the person has confirmed: the pending action's tool call,
  ** to be run once with the confirming request's own session (the context).
+ ** Only engine.ToolCallService makes one (ArchUnit), from the stored pending
+ ** action it loaded for that person and claimed; a caller chooses none of the
+ ** table, the record or the values.
  **
  ** @param session    the confirming person's own session
  ** @param context    that same session for the UI API, with the gateway and

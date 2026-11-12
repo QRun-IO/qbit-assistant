@@ -37,6 +37,29 @@ public class KnowledgeToolFamily implements ToolFamily
 {
    private static final List<ToolCheck> CHECKS = List.of(ToolCheck.TOOL_SWITCH, ToolCheck.DATA_ACCESS, ToolCheck.CLASSIFICATION, ToolCheck.PERSON_PERMISSIONS, ToolCheck.FIELD_EXPOSURE);
 
+   private final KnowledgeTool knowledgeTool;
+
+
+
+   /*******************************************************************************
+    ** The knowledge tool is handed over by the runtime that made it; nothing
+    ** outside this package can reach it to run it around the service.
+    *******************************************************************************/
+   public KnowledgeToolFamily(KnowledgeTool knowledgeTool)
+   {
+      this.knowledgeTool = knowledgeTool;
+   }
+
+
+
+   /*******************************************************************************
+    ** The knowledge tool, for this package (and its tests).
+    *******************************************************************************/
+   KnowledgeTool knowledgeTool()
+   {
+      return (knowledgeTool);
+   }
+
 
 
    /*******************************************************************************
@@ -45,7 +68,7 @@ public class KnowledgeToolFamily implements ToolFamily
    @Override
    public List<AssistantTool> tools(AssistantRuntime runtime)
    {
-      return (List.of(new Tool(runtime)));
+      return (List.of(new Tool(runtime, knowledgeTool)));
    }
 
 
@@ -56,15 +79,17 @@ public class KnowledgeToolFamily implements ToolFamily
    private static final class Tool implements AssistantTool
    {
       private final AssistantRuntime runtime;
+      private final KnowledgeTool    tool;
 
 
 
       /*******************************************************************************
        **
        *******************************************************************************/
-      private Tool(AssistantRuntime runtime)
+      private Tool(AssistantRuntime runtime, KnowledgeTool tool)
       {
          this.runtime = runtime;
+         this.tool = tool;
       }
 
 
@@ -108,7 +133,6 @@ public class KnowledgeToolFamily implements ToolFamily
       @Override
       public ModelToolDefinition definition(ToolOffer offer)
       {
-         KnowledgeTool tool = runtime.getKnowledgeTool();
          return (tool.offered(offer.policy(), offer.session(), offer.turnId()) ? tool.definition() : null);
       }
 
@@ -120,7 +144,7 @@ public class KnowledgeToolFamily implements ToolFamily
       @Override
       public ToolCallOutcome execute(ToolCallRequest request)
       {
-         return (request.inPersonsContext(runtime.getQInstance(), () -> ToolCallOutcome.of(runtime.getKnowledgeTool().execute(request.context(), request.toolCallId(), request.input(),
+         return (request.inPersonsContext(runtime.getQInstance(), () -> ToolCallOutcome.of(tool.execute(request.context(), request.toolCallId(), request.input(),
             request.scope().classification(), request.scope().conversationId(), request.scope().turnId()))));
       }
 

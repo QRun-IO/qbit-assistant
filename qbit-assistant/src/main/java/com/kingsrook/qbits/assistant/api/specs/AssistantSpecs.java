@@ -22,12 +22,14 @@ import java.util.List;
 import java.util.Map;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
+import com.kingsrook.qbits.assistant.SignedInPerson;
 import com.kingsrook.qbits.assistant.api.AssistantApi;
 import com.kingsrook.qbits.assistant.api.AssistantApiException;
 import com.kingsrook.qbits.assistant.api.TurnStreams;
 import com.kingsrook.qbits.assistant.engine.RunningTurn;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.exceptions.QBadRequestException;
+import com.kingsrook.qqq.backend.core.model.session.QSession;
 import com.kingsrook.qqq.backend.core.utils.ExceptionUtils;
 import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 import com.kingsrook.qqq.backend.core.utils.StringUtils;
@@ -36,7 +38,6 @@ import com.kingsrook.qqq.middleware.javalin.specs.BasicOperation;
 import com.kingsrook.qqq.middleware.javalin.specs.BasicResponse;
 import com.kingsrook.qqq.middleware.javalin.specs.extensions.AbstractJsonEndpointSpec;
 import com.kingsrook.qqq.middleware.javalin.specs.extensions.MiddlewareSpecExtension;
-import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
 import com.kingsrook.qqq.middleware.javalin.specs.v1.responses.BasicErrorResponseV1;
 import com.kingsrook.qqq.openapi.model.HttpMethod;
 import com.kingsrook.qqq.openapi.model.In;
@@ -428,7 +429,14 @@ public final class AssistantSpecs
                ////////////////////////////////////
             }
          }
-         AssistantApi api = new AssistantApi(runtime, QContext.getQSession()).withCredentials(context == null ? null : UiApiCredentials.fromContext(context));
+         ///////////////////////////////////////////////////////////////////////
+         // the one place a request's session and its credentials are bound:  //
+         // the session this route's session setup resolved, with the         //
+         // credentials of that same request                                  //
+         ///////////////////////////////////////////////////////////////////////
+         QSession     session = QContext.getQSession();
+         AssistantApi api     = session == null ? new AssistantApi(runtime, (QSession) null)
+            : new AssistantApi(runtime, context == null ? SignedInPerson.ofSession(session) : SignedInPerson.ofRequest(context));
          return (handle(api, input));
       }
 

@@ -263,7 +263,7 @@ public class StarterPrompts
     *******************************************************************************/
    private List<TableRef> readableTables(UiApiToolbox.Context context)
    {
-      UiApiToolbox.Outcome outcome = toolbox.execute(context, "starter-list", UiApiToolbox.LIST_TABLES, Map.of());
+      UiApiToolbox.Outcome outcome = toolbox.read(context, "starter-list", UiApiToolbox.LIST_TABLES, Map.of());
       Map<String, Object>  data    = json(outcome);
       List<TableRef>       rs      = new ArrayList<>();
       if(data != null && data.get("tables") instanceof List<?> tables)
@@ -290,7 +290,7 @@ public class StarterPrompts
       Map<String, Object> filter = new LinkedHashMap<>();
       filter.put("booleanOperator", "AND");
       filter.put("criteria", List.of());
-      UiApiToolbox.Outcome outcome = toolbox.execute(context, "starter-count", UiApiToolbox.COUNT_RECORDS, Map.of("table", table.name(), "filter", filter));
+      UiApiToolbox.Outcome outcome = toolbox.read(context, "starter-count", UiApiToolbox.COUNT_RECORDS, Map.of("table", table.name(), "filter", filter));
       if(outcome.getResult().getOutcome() != AiToolOutcome.OK || outcome.getResult().getRender() == null)
       {
          return (false);
@@ -306,7 +306,7 @@ public class StarterPrompts
     *******************************************************************************/
    private String dateField(UiApiToolbox.Context context, TableRef table)
    {
-      UiApiToolbox.Outcome outcome = toolbox.execute(context, "starter-describe", UiApiToolbox.DESCRIBE_TABLE, Map.of("table", table.name()));
+      UiApiToolbox.Outcome outcome = toolbox.read(context, "starter-describe", UiApiToolbox.DESCRIBE_TABLE, Map.of("table", table.name()));
       Map<String, Object>  data    = json(outcome);
       if(data == null || !(data.get("fields") instanceof List<?> fields))
       {

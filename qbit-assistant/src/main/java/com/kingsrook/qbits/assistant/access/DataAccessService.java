@@ -85,6 +85,23 @@ public class DataAccessService
 
 
    /*******************************************************************************
+    ** Whether any table's data access allows writes (so write tools are offered).
+    *******************************************************************************/
+   public boolean anyWritableTable()
+   {
+      for(String tableName : qInstance.getTables().keySet())
+      {
+         if(forTable(tableName).mode().allowsWrite())
+         {
+            return (true);
+         }
+      }
+      return (false);
+   }
+
+
+
+   /*******************************************************************************
     ** The mode for a table (unknown table: NONE).
     *******************************************************************************/
    public Decision forTable(String tableName)

@@ -1,5 +1,23 @@
 # Upgrading qbit-assistant
 
+## Every write waits for confirmation; the tool-call service owns the policy and the identity (Unreleased)
+
+No schema change and nothing to apply to the database. What a host may notice:
+
+- **Writes require confirmation** on the `assistant_policy` row no longer does
+  anything: every create, update or delete the assistant proposes waits for the
+  user's confirmation card. The column `writes_require_confirmation` stays in
+  place and is not read. A host that had switched it off gets the card again.
+- `AssistantQBitConfig.withToolFamily` throws when it is called after the QBit
+  was produced (it was ignored). Register tool families before producing it.
+- Java API, for a host that called these directly: `AssistantApi.withCredentials`
+  is gone (`new AssistantApi(runtime, session)` is unchanged; a route uses
+  `new AssistantApi(runtime, SignedInPerson.ofRequest(context))`);
+  `AssistantRuntime.getToolbox()`, `getKnowledgeTool()` and `getBulkLoadTools()`
+  are gone; `PolicyService.ToolPolicy` has three components
+  (`allowedTools`, `maxRowsPerCall`, `redactPii`); `ToolCallScope.clientChannel()`
+  is gone. A host's own `ToolFamily` and its tools compile unchanged.
+
 ## Conversation management (Unreleased, UI API extension assistant 1.6.0)
 
 No schema change. `assistant_conversation` is now usable by every user holding

@@ -1699,14 +1699,20 @@ public class AssistantQBitConfig implements QBitConfig
     ** is the only way a tool gets in from outside the QBit; a family class that
     ** is merely on the classpath is never registered.
     **
-    ** Call it before the QBit is produced. The runtime refuses to start when a
-    ** registered tool has the name of another tool. A registered tool is
+    ** Call it before the QBit is produced: once the config has its runtime the
+    ** registry is complete, and a later call throws instead of being silently
+    ** ignored. The runtime refuses to start when a registered
+    ** tool has the name of another tool. A registered tool is
     ** offered and run like the assistant's own: as the signed-in person, after
     ** the checks of engine.ToolCallService, and it must apply its own checks to
     ** what it reads or writes (see tools.registry.ToolCheck).
     *******************************************************************************/
    public AssistantQBitConfig withToolFamily(ToolFamily toolFamily)
    {
+      if(runtime != null)
+      {
+         throw (new IllegalStateException("withToolFamily was called after the assistant's runtime was built: the family would never be registered. Call it before the QBit is produced."));
+      }
       if(toolFamily != null)
       {
          toolFamilies.add(toolFamily);

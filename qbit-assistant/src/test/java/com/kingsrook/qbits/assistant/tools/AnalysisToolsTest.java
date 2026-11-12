@@ -204,13 +204,13 @@ class AnalysisToolsTest extends BaseAssistantTest
          assertThat(outcome.getHttpStatus()).as("no request is made").isNull();
       }
 
-      PolicyService.ToolPolicy oneRow = new PolicyService.ToolPolicy(true, Set.of(), 1, true);
+      PolicyService.ToolPolicy oneRow = new PolicyService.ToolPolicy(Set.of(), 1, true);
       UiApiToolbox.Outcome     capped = tool(AnalysisTestFixture.REPORTER, oneRow, input("table", AnalysisTestFixture.TABLE, "groupBy", List.of(Map.of("field", "format")), "filter", filter("AND"), "limit", 100));
       assertThat(capped.getResult().getOutcome()).as(capped.getResult().getModelContent()).isEqualTo(AiToolOutcome.TRUNCATED);
       assertThat(capped.getResult().getRowCount()).isEqualTo(1);
       assertThat(capped.getResult().getModelContent()).contains("\"hasMore\":true");
 
-      PolicyService.ToolPolicy onlyCount = new PolicyService.ToolPolicy(true, Set.of(UiApiToolbox.COUNT_RECORDS), 50, true);
+      PolicyService.ToolPolicy onlyCount = new PolicyService.ToolPolicy(Set.of(UiApiToolbox.COUNT_RECORDS), 50, true);
       UiApiToolbox.Outcome     refused   = tool(AnalysisTestFixture.REPORTER, onlyCount, input("table", AnalysisTestFixture.TABLE, "groupBy", List.of(Map.of("field", "format")), "filter", filter("AND")));
       assertThat(refused.getResult().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
       assertThat(refused.getHttpStatus()).isNull();
@@ -286,7 +286,7 @@ class AnalysisToolsTest extends BaseAssistantTest
       QContext.init(qInstance, AssistantTestFixture.ownerSession(user, config));
       try
       {
-         return (config.getRuntime().getToolbox().execute(new UiApiToolbox.Context(user, null, config.getRuntime().getUiApiGateway(), policy == null ? PolicyService.ToolPolicy.defaults() : policy, null), "call-1", AnalysisTools.ANALYZE_RECORDS, in));
+         return (Toolboxes.execute(config.getRuntime(), new UiApiToolbox.Context(user, null, config.getRuntime().getUiApiGateway(), policy == null ? PolicyService.ToolPolicy.defaults() : policy, null), "call-1", AnalysisTools.ANALYZE_RECORDS, in));
       }
       finally
       {

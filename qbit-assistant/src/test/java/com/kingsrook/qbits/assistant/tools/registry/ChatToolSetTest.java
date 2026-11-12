@@ -251,7 +251,7 @@ class ChatToolSetTest extends BaseAssistantTest
       {
          scenarios.put("everything", describe(config.getRuntime().getContextBuilder().tools()));
          scenarios.put("everythingNoPolicy", describe(config.getRuntime().getContextBuilder().tools(null)));
-         scenarios.put("restrictedByPolicy", describe(config.getRuntime().getContextBuilder().tools(new PolicyService.ToolPolicy(true, RESTRICTED, 20, true))));
+         scenarios.put("restrictedByPolicy", describe(config.getRuntime().getContextBuilder().tools(new PolicyService.ToolPolicy(RESTRICTED, 20, true))));
 
          config.setStrictToolNames(STRICT);
          scenarios.put("strictToolNames", describe(config.getRuntime().getContextBuilder().tools()));

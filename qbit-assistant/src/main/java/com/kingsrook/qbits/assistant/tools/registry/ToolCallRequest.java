@@ -26,14 +26,16 @@ import com.kingsrook.qqq.backend.core.model.session.QSession;
 
 
 /*******************************************************************************
- ** One tool call, for one person. The service that runs it refuses a request
- ** whose context was not made for its session (two identities in one call)
- ** or carries no policy.
+ ** One tool call as a tool is run with it, for one person. Only
+ ** engine.ToolCallService makes one (ArchUnit), from the {@link ToolCall} a
+ ** caller handed it: the context, with the gateway, the policy in force and
+ ** where a proposed write is kept, is the service's own, never a caller's.
  **
  ** @param session    the signed-in person's own session
  ** @param context    that same session for the UI API (its sessionUUID is the
- **                   session's), with the gateway, the policy's tool settings
- **                   and where a proposed write is kept
+ **                   session's, its credentials the person's own), with the
+ **                   runtime's gateway, the administrator's policy as the
+ **                   service read it and where a proposed write is kept
  ** @param toolCallId the model's id of the call
  ** @param toolName   the tool called
  ** @param input      the model's input

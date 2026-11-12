@@ -39,11 +39,13 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
+import com.kingsrook.qbits.assistant.SignedInPerson;
 import com.kingsrook.qbits.assistant.attachments.AttachmentService;
 import com.kingsrook.qbits.assistant.model.AssistantConversation;
 import com.kingsrook.qbits.assistant.model.AssistantMessage;
@@ -67,8 +69,8 @@ import com.kingsrook.qbits.assistant.spi.ModelUsage;
 import com.kingsrook.qbits.assistant.spi.StreamHandle;
 import com.kingsrook.qbits.assistant.tools.PresentResultsTool;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
+import com.kingsrook.qbits.assistant.tools.registry.ToolCall;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCallOutcome;
-import com.kingsrook.qbits.assistant.tools.registry.ToolCallRequest;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCallScope;
 import com.kingsrook.qqq.backend.core.actions.ai.AiRecordRef;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolCall;
@@ -83,7 +85,6 @@ import com.kingsrook.qqq.backend.core.model.data.QRecord;
 import com.kingsrook.qqq.backend.core.model.session.QSession;
 import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 import com.kingsrook.qqq.backend.core.utils.StringUtils;
-import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
 import static com.kingsrook.qqq.backend.core.logging.LogUtils.logPair;
 
 
@@ -118,6 +119,13 @@ public class TurnEngine implements Runnable
 
    private static final int TEXT_FLUSH_CHARS      = 48;
    private static final long TEXT_FLUSH_MILLIS    = 120;
+
+   ///////////////////////////////////////////////////////////////////////////
+   // how long a batch waits, in all, for tool calls it stopped waiting for  //
+   // (a time limit, a stop) to say what they did, so their log rows are of  //
+   // the real outcome                                                       //
+   ///////////////////////////////////////////////////////////////////////////
+   private static final long CUT_SHORT_GRACE_MILLIS = 1000;
 
    private static final Set<AiToolOutcome> ERROR_OUTCOMES = Set.of(AiToolOutcome.DENIED, AiToolOutcome.NOT_FOUND, AiToolOutcome.INVALID_INPUT, AiToolOutcome.ERROR);
 
@@ -176,7 +184,7 @@ public class TurnEngine implements Runnable
    ///////////////////////////////////////////////////////////////////////////
    private final AtomicReference<Thread> housekeeper = new AtomicReference<>();
    private volatile long                 housekeeperStartedNanos;
-   private UiApiCredentials credentials;
+   private SignedInPerson person;
    private volatile TranscriptRedactor transcript;
    private boolean engineRunning;
 
@@ -202,6 +210,7 @@ public class TurnEngine implements Runnable
       this.policy = policy;
       this.running = running;
       this.softBudgetNotice = softBudgetNotice;
+      this.person = SignedInPerson.ofSession(session);
       this.startedAt = turn.getStartedAt() == null ? runtime.getClock().instant() : turn.getStartedAt();
       this.deadline = startedAt.plusSeconds(config.getMaxTurnSeconds());
       running.setStartedAt(startedAt);
@@ -211,13 +220,18 @@ public class TurnEngine implements Runnable
 
 
    /*******************************************************************************
-    ** The credentials of the request that started the turn, forwarded to the
-    ** UI API by the tools (session cookies, Authorization, API key as they came
-    ** in). Without them the session UUID is used. Never logged.
+    ** The signed-in person the turn runs for, as the route's session setup
+    ** bound them: this turn's session with the credentials of the request that
+    ** started it, which the tools forward to the UI API. Without it the turn
+    ** runs with the session alone. A person of another session is refused.
     *******************************************************************************/
-   public TurnEngine withCredentials(UiApiCredentials credentials)
+   public TurnEngine withPerson(SignedInPerson person)
    {
-      this.credentials = credentials;
+      if(person == null || person.session() != session)
+      {
+         throw (new IllegalArgumentException("The turn's person must be the person of the turn's session."));
+      }
+      this.person = person;
       return (this);
    }
 
@@ -1051,20 +1065,28 @@ public class TurnEngine implements Runnable
     ** each one (a tool that is not offered is refused there) and runs it as the
     ** user. The limits of a turn are this engine's: how many calls, how many at
     ** once, how long each may take.
+    **
+    ** Every call that was started has its tool-call log row when this method
+    ** is left, however it is left: a call that ran past its time limit, one
+    ** whose result could not be shown, and a batch the engine was interrupted
+    ** in (the rows are written, then the interruption is passed on). The row
+    ** is of what the call in fact did when its worker has finished.
     *******************************************************************************/
    private ToolBatch executeTools(List<ModelPart> toolUses) throws QException, InterruptedException
    {
-      int              allowed      = Math.max(0, config.getMaxToolCallsPerTurn() - toolCallCount);
-      boolean          limitReached = false;
-      AiToolResult[]   results      = new AiToolResult[toolUses.size()];
-      UiApiToolbox.Outcome[] outcomes = new UiApiToolbox.Outcome[toolUses.size()];
-      ToolCallRequest[] requests   = new ToolCallRequest[toolUses.size()];
-      List<Future<?>>  futures      = new ArrayList<>();
-      List<Integer>    futureIndexes = new ArrayList<>();
-      AtomicLongArray  startedNanos = new AtomicLongArray(toolUses.size());
-      boolean[]        failed       = new boolean[toolUses.size()];
-      boolean[]        timedOut     = new boolean[toolUses.size()];
-      Semaphore        permits      = new Semaphore(Math.max(1, config.getMaxParallelToolCalls()));
+      int                    allowed       = Math.max(0, config.getMaxToolCallsPerTurn() - toolCallCount);
+      boolean                limitReached  = false;
+      AiToolResult[]         results       = new AiToolResult[toolUses.size()];
+      UiApiToolbox.Outcome[] outcomes      = new UiApiToolbox.Outcome[toolUses.size()];
+      ToolCall[]             calls         = new ToolCall[toolUses.size()];
+      List<Future<?>>        futures       = new ArrayList<>();
+      List<Integer>          futureIndexes = new ArrayList<>();
+      AtomicLongArray        startedNanos  = new AtomicLongArray(toolUses.size());
+      AtomicIntegerArray     begun         = new AtomicIntegerArray(toolUses.size());
+      CountDownLatch[]       finished      = new CountDownLatch[toolUses.size()];
+      boolean[]              failed        = new boolean[toolUses.size()];
+      boolean[]              timedOut      = new boolean[toolUses.size()];
+      Semaphore              permits       = new Semaphore(Math.max(1, config.getMaxParallelToolCalls()));
 
       for(int i = 0; i < toolUses.size(); i++)
       {
@@ -1079,74 +1101,96 @@ public class TurnEngine implements Runnable
          phase("tool", use.getToolName());
          emit(TurnEvent.TOOL_START, map("messageId", assistantMessage.getId(), "toolCallId", use.getToolUseId(), "name", use.getToolName(), "summary", ToolLabels.running(use.getToolName())));
 
-         requests[i] = new ToolCallRequest(session, toolContext(), use.getToolUseId(), use.getToolName(), use.getInput(), toolScope);
+         calls[i] = new ToolCall(person, use.getToolUseId(), use.getToolName(), use.getInput());
+         finished[i] = new CountDownLatch(1);
          final int    index = i;
          AiToolCall   call  = new AiToolCall().withId(use.getToolUseId()).withName(use.getToolName()).withInput(use.getInput());
          futureIndexes.add(index);
          futures.add(runtime.getExecutor().submit(() ->
          {
-            if(!transcript.retainWorker())
-            {
-               return;
-            }
-            transcript.attach();
+            begun.set(index, 1);
             try
             {
-               QContext.init(runtime.getQInstance(), session);
-               permits.acquire();
-               startedNanos.set(index, System.nanoTime());
-               LOG.info("Assistant tool call started", logPair("turnId", turn.getId()), logPair("tool", call.getName()));
+               if(!transcript.retainWorker())
+               {
+                  return;
+               }
+               transcript.attach();
                try
                {
-                  if(!running.isCancelled())
+                  QContext.init(runtime.getQInstance(), session);
+                  permits.acquire();
+                  startedNanos.set(index, System.nanoTime());
+                  LOG.info("Assistant tool call started", logPair("turnId", turn.getId()), logPair("tool", call.getName()));
+                  try
                   {
-                     ///////////////////////////////////////////////////////////////
-                     // the service checks the call, then the registry's tool     //
-                     // runs it, as the user: with the user's own session, policy //
-                     // and pending-action store                                  //
-                     ///////////////////////////////////////////////////////////////
-                     ToolCallOutcome done = runtime.getToolCalls().execute(requests[index]);
-                     outcomes[index] = done.extras();
-                     results[index] = done.result();
+                     if(!running.isCancelled())
+                     {
+                        ///////////////////////////////////////////////////////////////
+                        // the service checks the call, then the registry's tool     //
+                        // runs it, as the user: with the user's own session, the    //
+                        // policy the service read and its pending-action store      //
+                        ///////////////////////////////////////////////////////////////
+                        ToolCallOutcome done = runtime.getToolCalls().execute(calls[index], toolScope);
+                        outcomes[index] = done.extras();
+                        results[index] = done.result();
+                     }
                   }
+                  finally
+                  {
+                     permits.release();
+                     LOG.info("Assistant tool call finished", logPair("turnId", turn.getId()), logPair("tool", call.getName()),
+                        logPair("outcome", results[index] == null || results[index].getOutcome() == null ? null : results[index].getOutcome().name()),
+                        logPair("durationMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos.get(index))));
+                  }
+               }
+               catch(InterruptedException e)
+               {
+                  Thread.currentThread().interrupt();
+               }
+               catch(RuntimeException | Error e)
+               {
+                  ///////////////////////////////////////////////////////////////////
+                  // internal details go to the log only; the model and the user  //
+                  // get a fixed, safe text                                       //
+                  ///////////////////////////////////////////////////////////////////
+                  LOG.warn("Tool kernel threw", hipaaSafe(e), logPair("turnId", turn.getId()), logPair("tool", call.getName()), logPair("errorClass", e.getClass().getSimpleName()));
+                  failed[index] = true;
+                  results[index] = failedResult(call.getId(), call.getName());
                }
                finally
                {
-                  permits.release();
-                  LOG.info("Assistant tool call finished", logPair("turnId", turn.getId()), logPair("tool", call.getName()),
-                     logPair("outcome", results[index] == null || results[index].getOutcome() == null ? null : results[index].getOutcome().name()),
-                     logPair("durationMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos.get(index))));
+                  transcript.releaseWorker();
+                  TranscriptRedactor.detach();
+                  QContext.clear();
                }
-            }
-            catch(InterruptedException e)
-            {
-               Thread.currentThread().interrupt();
-            }
-            catch(RuntimeException | Error e)
-            {
-               ///////////////////////////////////////////////////////////////////
-               // internal details go to the log only; the model and the user  //
-               // get a fixed, safe text                                       //
-               ///////////////////////////////////////////////////////////////////
-               LOG.warn("Tool kernel threw", hipaaSafe(e), logPair("turnId", turn.getId()), logPair("tool", call.getName()), logPair("errorClass", e.getClass().getSimpleName()));
-               failed[index] = true;
-               results[index] = failedResult(call.getId(), call.getName());
             }
             finally
             {
-               transcript.releaseWorker();
-               TranscriptRedactor.detach();
-               QContext.clear();
+               ///////////////////////////////////////////////////////////////
+               // whatever the worker did is now readable by the engine     //
+               ///////////////////////////////////////////////////////////////
+               finished[index].countDown();
             }
          }));
       }
       persistPendingEvents();
 
+      InterruptedException interrupted = null;
       long toolTimeoutNanos = TimeUnit.SECONDS.toNanos(config.getToolCallTimeoutSeconds() == null ? 60 : config.getToolCallTimeoutSeconds());
       for(int f = 0; f < futures.size(); f++)
       {
          Future<?> future = futures.get(f);
          int       index  = futureIndexes.get(f);
+         if(interrupted != null)
+         {
+            ////////////////////////////////////////////////////////////////
+            // the engine was told to stop: the calls it has not waited   //
+            // for yet are stopped too                                    //
+            ////////////////////////////////////////////////////////////////
+            future.cancel(true);
+            continue;
+         }
          ///////////////////////////////////////////////////////////////////////
          // each call has its own limit (from when it got a permit), and no  //
          // call outlives the turn's deadline                                 //
@@ -1176,6 +1220,41 @@ public class TurnEngine implements Runnable
          {
             LOG.debug("tool future cancelled", logPair("turnId", turn.getId()));
          }
+         catch(InterruptedException e)
+         {
+            ////////////////////////////////////////////////////////////////
+            // not passed on yet: the calls that ran still get their rows //
+            ////////////////////////////////////////////////////////////////
+            interrupted = e;
+            future.cancel(true);
+            LOG.info("Assistant turn interrupted while its tool calls ran", logPair("turnId", turn.getId()));
+         }
+      }
+
+      ///////////////////////////////////////////////////////////////////////
+      // a call that was cut short (its time limit, a stop) has been       //
+      // interrupted; give it a bounded moment to hand back what it did,   //
+      // so its row can say so                                             //
+      ///////////////////////////////////////////////////////////////////////
+      long graceUntil = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CUT_SHORT_GRACE_MILLIS);
+      for(int index : futureIndexes)
+      {
+         if(begun.get(index) == 0)
+         {
+            continue;
+         }
+         try
+         {
+            if(!finished[index].await(Math.max(0, graceUntil - System.nanoTime()), TimeUnit.NANOSECONDS))
+            {
+               LOG.warn("Assistant tool call did not stop when it was cut short; its log row cannot say what it did", logPair("turnId", turn.getId()), logPair("tool", toolUses.get(index).getToolName()));
+            }
+         }
+         catch(InterruptedException e)
+         {
+            interrupted = interrupted == null ? e : interrupted;
+            break;
+         }
       }
 
       List<ModelPart> modelResults = new ArrayList<>();
@@ -1188,37 +1267,100 @@ public class TurnEngine implements Runnable
             continue;
          }
 
-         AiToolResult         result = timedOut[i] ? null : results[i];
-         UiApiToolbox.Outcome extras = timedOut[i] ? null : outcomes[i];
+         ///////////////////////////////////////////////////////////////////////
+         // what the worker in fact gave back, if it has finished             //
+         ///////////////////////////////////////////////////////////////////////
+         boolean              workerFinished = finished[i].getCount() == 0;
+         AiToolResult         real           = workerFinished ? results[i] : null;
+         UiApiToolbox.Outcome realExtras     = workerFinished ? outcomes[i] : null;
+         boolean              cutShort       = timedOut[i] || (interrupted != null && real == null);
+
+         AiToolResult         result = timedOut[i] ? null : real;
+         UiApiToolbox.Outcome extras = timedOut[i] ? null : realExtras;
          if(result == null && failed[i])
          {
             result = failedResult(use.getToolUseId(), use.getToolName());
          }
          else if(result == null)
          {
-            boolean stopped = running.isCancelled() && !timedOut[i];
+            boolean stopped = (running.isCancelled() || interrupted != null) && !timedOut[i];
             result = new AiToolResult().withToolCallId(use.getToolUseId()).withToolName(use.getToolName()).withOutcome(AiToolOutcome.ERROR)
                .withSummary(stopped ? "Not run (stopped)" : "Timed out")
                .withModelContent(stopped ? "Not run: the user stopped the answer." : "The tool did not finish in time. Answer with what you have, or try a narrower request.");
             timedOut[i] = !stopped;
          }
-         classification.observe(use, result);
-         recordToolResult(use, requests[i], result, extras);
-         if(timedOut[i])
-         {
-            notice("error", "A step took too long and was stopped (" + ToolLabels.running(use.getToolName()) + ").");
-         }
-         else if(failed[i] || (extras != null && extras.isFailed()))
-         {
-            notice("error", "A step failed (" + ToolLabels.running(use.getToolName()) + ").");
-         }
 
-         String content = result.getModelContent() == null ? "" : result.getModelContent();
-         modelResults.add(ModelPart.toolResult(use.getToolUseId(), content, result.getOutcome() != null && ERROR_OUTCOMES.contains(result.getOutcome())));
+         ///////////////////////////////////////////////////////////////////////
+         // the row: the call's real outcome when it finished after all (a    //
+         // call that ran and then ran out of time), and in any case what it  //
+         // left behind (the operation, a proposed write, an audited change); //
+         // the model and the panel were told it took too long                //
+         ///////////////////////////////////////////////////////////////////////
+         AiToolResult         rowResult = cutShort && real != null && AiToolOutcome.OK.equals(real.getOutcome()) ? real : result;
+         UiApiToolbox.Outcome rowExtras = cutShort ? realExtras : extras;
+
+         ModelPart part = null;
+         try
+         {
+            if(interrupted == null)
+            {
+               part = showToolResult(use, result, timedOut[i], failed[i] || (extras != null && extras.isFailed()));
+            }
+         }
+         catch(RuntimeException e)
+         {
+            ////////////////////////////////////////////////////////////////////
+            // a result that could not be classified or shown is not sent to  //
+            // the model; the call still has its row, and so have the next    //
+            ////////////////////////////////////////////////////////////////////
+            LOG.warn("Assistant tool result could not be processed", hipaaSafe(e), logPair("turnId", turn.getId()), logPair("tool", use.getToolName()), logPair("errorClass", e.getClass().getSimpleName()));
+            part = ModelPart.toolResult(use.getToolUseId(), failedResult(use.getToolUseId(), use.getToolName()).getModelContent(), true);
+         }
+         finally
+         {
+            //////////////////////////////////////////////////////////////////////
+            // the service writes the row: it redacts the input itself, takes  //
+            // the person from the call and checks the turn is theirs. It does //
+            // not throw, and reports a row it could not write                 //
+            //////////////////////////////////////////////////////////////////////
+            runtime.getToolCalls().log(calls[i], toolScope, new ToolCallOutcome(rowResult, rowExtras));
+         }
+         if(part != null)
+         {
+            modelResults.add(part);
+         }
+      }
+      if(interrupted != null)
+      {
+         throw (interrupted);
       }
       persistClassification();
       persistPendingEvents();
       return (new ToolBatch(modelResults, limitReached, running.isCancelled()));
+   }
+
+
+
+   /*******************************************************************************
+    ** Take a tool result into the turn: its classification, its events and
+    ** message parts, a notice when the step failed or took too long; the answer
+    ** is what goes back to the model.
+    *******************************************************************************/
+   private ModelPart showToolResult(ModelPart use, AiToolResult result, boolean tookTooLong, boolean stepFailed)
+   {
+      classification.observe(use, result);
+      recordToolResult(use, result);
+      if(tookTooLong)
+      {
+         notice("error", "A step took too long and was stopped (" + ToolLabels.running(use.getToolName()) + ").");
+      }
+      else if(stepFailed)
+      {
+         notice("error", "A step failed (" + ToolLabels.running(use.getToolName()) + ").");
+      }
+
+      String content = result.getModelContent() == null ? "" : result.getModelContent();
+      return (ModelPart.toolResult(use.getToolUseId(), content, result.getOutcome() != null && ERROR_OUTCOMES.contains(result.getOutcome())));
    }
 
 
@@ -1236,11 +1378,12 @@ public class TurnEngine implements Runnable
 
 
    /*******************************************************************************
-    ** Audit row, events and message parts of one tool result. The render is
-    ** checked first (RenderShapes): one that cannot be shown is left out and an
-    ** error notice says so.
+    ** Events and message parts of one tool result (its audit row is written by
+    ** executeTools, whatever happens here). The render is checked first
+    ** (RenderShapes): one that cannot be shown is left out and an error notice
+    ** says so.
     *******************************************************************************/
-   private void recordToolResult(ModelPart use, ToolCallRequest request, AiToolResult result, UiApiToolbox.Outcome extras)
+   private void recordToolResult(ModelPart use, AiToolResult result)
    {
       String outcome = ToolCallService.outcomeName(result);
       String summary = ToolCallService.summary(use.getToolName(), result);
@@ -1299,19 +1442,6 @@ public class TurnEngine implements Runnable
          emit(TurnEvent.UI_NAVIGATE, map("messageId", assistantMessage.getId(), "href", href));
          parts.addNavigate(href);
       }
-
-      try
-      {
-         //////////////////////////////////////////////////////////////////////
-         // the service writes the row: it redacts the input itself and     //
-         // takes the person, the turn and the channel from the request     //
-         //////////////////////////////////////////////////////////////////////
-         runtime.getToolCalls().log(request, new ToolCallOutcome(result, extras));
-      }
-      catch(QException e)
-      {
-         LOG.warn("Could not record assistant tool call", hipaaSafe(e), logPair("turnId", turn.getId()), logPair("tool", use.getToolName()));
-      }
    }
 
 
@@ -1361,18 +1491,6 @@ public class TurnEngine implements Runnable
 
 
       /*******************************************************************************
-       ** The channel this turn's requests carry: the turn's, or the scheduled
-       ** task's.
-       *******************************************************************************/
-      @Override
-      public String clientChannel()
-      {
-         return (scheduledTask == null ? "assistant/" + turn.getId() : "assistant/scheduled/" + scheduledTask.getId());
-      }
-
-
-
-      /*******************************************************************************
        ** The X-QQQ-AI-Route the bulk-load tools send.
        *******************************************************************************/
       @Override
@@ -1391,51 +1509,6 @@ public class TurnEngine implements Runnable
       {
          return (type.cast(state.computeIfAbsent(type, key -> create.get())));
       }
-   }
-
-
-
-   /*******************************************************************************
-    ** The UI API tool context: the user's session, the gateway, the policy's
-    ** tools and the pending-action hook.
-    *******************************************************************************/
-   private UiApiToolbox.Context toolContext()
-   {
-      return (new UiApiToolbox.Context(session.getUuid(), userTimezone(), runtime.getUiApiGateway(), toolPolicy, this::proposeWrite, credentials, turn.getId() == null ? null : String.valueOf(turn.getId())));
-   }
-
-
-
-   /*******************************************************************************
-    ** The browser's timezone the session carries, if any.
-    *******************************************************************************/
-   private String userTimezone()
-   {
-      return (session.getValue(QSession.VALUE_KEY_USER_TIMEZONE));
-   }
-
-
-
-   /*******************************************************************************
-    ** Record a write the user must confirm; nothing runs until they do.
-    *******************************************************************************/
-   private Integer proposeWrite(UiApiToolbox.ProposedWrite write) throws QException
-   {
-      Instant now = runtime.getClock().instant();
-      AssistantPendingAction action = store.insert(new AssistantPendingAction()
-         .withConversationId(conversation.getId())
-         .withTurnId(turn.getId())
-         .withUserId(userId)
-         .withToolCallId(write.toolCallId())
-         .withToolName(write.toolName())
-         .withUiApiOperation(write.operation())
-         .withTableName(write.tableName())
-         .withRecordId(write.recordId())
-         .withParamsJson(JsonUtils.toJson(write.values()))
-         .withSummary(write.summary())
-         .withStatus(AssistantPendingAction.STATUS_PENDING)
-         .withExpiresAt(now.plusSeconds(config.getPendingActionTtlSeconds() == null ? 900 : config.getPendingActionTtlSeconds())));
-      return (action.getId());
    }
 
 

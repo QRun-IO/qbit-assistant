@@ -47,6 +47,32 @@ public class BulkLoadToolFamily implements ToolFamily
    private static final List<ToolCheck> READ_CHECKS    = List.of(ToolCheck.TOOL_SWITCH, ToolCheck.DATA_ACCESS, ToolCheck.PERSON_PERMISSIONS);
    private static final List<ToolCheck> PROPOSE_CHECKS = List.of(ToolCheck.TOOL_SWITCH, ToolCheck.DATA_ACCESS, ToolCheck.CONFIRMATION, ToolCheck.PERSON_PERMISSIONS);
 
+   private final BulkLoadTools bulkLoadTools;
+   private final UiApiToolbox  toolbox;
+
+
+
+   /*******************************************************************************
+    ** The bulk-load tools, and the data toolbox (which knows whether any table
+    ** is writable), are handed over by the runtime that made them; nothing
+    ** outside this package can reach them to run a tool around the service.
+    *******************************************************************************/
+   public BulkLoadToolFamily(BulkLoadTools bulkLoadTools, UiApiToolbox toolbox)
+   {
+      this.bulkLoadTools = bulkLoadTools;
+      this.toolbox = toolbox;
+   }
+
+
+
+   /*******************************************************************************
+    ** The bulk-load tools, for this package (and its tests).
+    *******************************************************************************/
+   BulkLoadTools bulkLoadTools()
+   {
+      return (bulkLoadTools);
+   }
+
 
 
    /*******************************************************************************
@@ -58,7 +84,7 @@ public class BulkLoadToolFamily implements ToolFamily
       List<AssistantTool> tools = new ArrayList<>();
       for(String name : NAMES)
       {
-         tools.add(new Tool(runtime, name));
+         tools.add(new Tool(runtime, bulkLoadTools, toolbox, name));
       }
       return (tools);
    }
@@ -71,6 +97,8 @@ public class BulkLoadToolFamily implements ToolFamily
    private static final class Tool implements AssistantTool
    {
       private final AssistantRuntime runtime;
+      private final BulkLoadTools    bulkLoadTools;
+      private final UiApiToolbox     toolbox;
       private final String           name;
 
 
@@ -78,9 +106,11 @@ public class BulkLoadToolFamily implements ToolFamily
       /*******************************************************************************
        **
        *******************************************************************************/
-      private Tool(AssistantRuntime runtime, String name)
+      private Tool(AssistantRuntime runtime, BulkLoadTools bulkLoadTools, UiApiToolbox toolbox, String name)
       {
          this.runtime = runtime;
+         this.bulkLoadTools = bulkLoadTools;
+         this.toolbox = toolbox;
          this.name = name;
       }
 
@@ -130,10 +160,9 @@ public class BulkLoadToolFamily implements ToolFamily
          Map<String, ModelToolDefinition> offered = offer.once(BulkLoadToolFamily.class, () ->
          {
             Map<String, ModelToolDefinition> byName = new HashMap<>();
-            BulkLoadTools                    tools  = runtime.getBulkLoadTools();
-            if(tools.offered())
+            if(bulkLoadTools.offered())
             {
-               for(ModelToolDefinition definition : tools.definitions(offer.policy(), runtime.getToolbox().anyWritableTable()))
+               for(ModelToolDefinition definition : bulkLoadTools.definitions(offer.policy(), toolbox.anyWritableTable()))
                {
                   byName.put(definition.getName(), definition);
                }
@@ -153,7 +182,7 @@ public class BulkLoadToolFamily implements ToolFamily
       public ToolCallOutcome execute(ToolCallRequest request)
       {
          return (request.inPersonsContext(runtime.getQInstance(), () ->
-            ToolCallOutcome.of(runtime.getBulkLoadTools().execute(request.context(), request.toolCallId(), request.toolName(), request.input(), request.scope().hipaaRoute()))));
+            ToolCallOutcome.of(bulkLoadTools.execute(request.context(), request.toolCallId(), request.toolName(), request.input(), request.scope().hipaaRoute()))));
       }
 
 
@@ -168,7 +197,7 @@ public class BulkLoadToolFamily implements ToolFamily
          {
             return (AssistantTool.super.executeConfirmed(call));
          }
-         return (runtime.getBulkLoadTools().executeConfirmed(call.context(), call.toolCallId(), call.toolName(), call.tableName(), call.values()));
+         return (bulkLoadTools.executeConfirmed(call.context(), call.toolCallId(), call.toolName(), call.tableName(), call.values()));
       }
 
 

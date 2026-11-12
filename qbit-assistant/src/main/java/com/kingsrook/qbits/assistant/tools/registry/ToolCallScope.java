@@ -24,6 +24,12 @@ import com.kingsrook.qqq.backend.core.actions.ai.DataClassification;
 /*******************************************************************************
  ** What a tool call may know about where it runs (in chat: the turn). All of
  ** it is decided by the server; nothing here comes from the model.
+ **
+ ** engine.ToolCallService does not take a scope's word for whose it is: it
+ ** checks that the conversation and the turn belong to the call's person
+ ** before a tool runs, and works out the client channel of the log row
+ ** itself. Whether the route is HIPAA eligible stays the scope's to say (see
+ ** {@link #hipaaRoute()}).
  *******************************************************************************/
 public interface ToolCallScope
 {
@@ -49,20 +55,12 @@ public interface ToolCallScope
 
 
    /*******************************************************************************
-    ** Whether the model that asked for the call is HIPAA eligible.
+    ** Whether the model that asked for the call is HIPAA eligible. This is the
+    ** one value the service cannot check: only the caller knows which model (or
+    ** which client outside the chat) will receive the result. A caller that
+    ** cannot vouch for its route answers false.
     *******************************************************************************/
    boolean hipaaRoute();
-
-
-
-   /*******************************************************************************
-    ** The client channel label the scope's calls are logged under: assistant,
-    ** with the turn when there is one.
-    *******************************************************************************/
-   default String clientChannel()
-   {
-      return (turnId() == null ? "assistant" : "assistant/" + turnId());
-   }
 
 
 

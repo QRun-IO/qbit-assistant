@@ -71,6 +71,29 @@ public class UiApiToolFamily implements ToolFamily
       Map.entry(AnalysisTools.ANALYZE_RECORDS, EXPOSE_THEN_READ),
       Map.entry(AnalysisTools.SAVE_ANALYSIS, List.of(TOOL_SWITCH, SPECD_OPERATION, DATA_ACCESS, FIELD_EXPOSURE, PERSON_PERMISSIONS, CONFIRMATION)));
 
+   private final UiApiToolbox toolbox;
+
+
+
+   /*******************************************************************************
+    ** The toolbox is handed over by the runtime that made it; nothing outside
+    ** this package can reach it to run a tool around the service.
+    *******************************************************************************/
+   public UiApiToolFamily(UiApiToolbox toolbox)
+   {
+      this.toolbox = toolbox;
+   }
+
+
+
+   /*******************************************************************************
+    ** The toolbox, for this package (and its tests).
+    *******************************************************************************/
+   UiApiToolbox toolbox()
+   {
+      return (toolbox);
+   }
+
 
 
    /*******************************************************************************
@@ -86,7 +109,7 @@ public class UiApiToolFamily implements ToolFamily
       List<AssistantTool> tools = new ArrayList<>();
       for(String name : names)
       {
-         tools.add(new Tool(runtime, name));
+         tools.add(new Tool(runtime, toolbox, name));
       }
       return (tools);
    }
@@ -99,6 +122,7 @@ public class UiApiToolFamily implements ToolFamily
    private static final class Tool implements AssistantTool
    {
       private final AssistantRuntime runtime;
+      private final UiApiToolbox     toolbox;
       private final String           name;
 
 
@@ -106,9 +130,10 @@ public class UiApiToolFamily implements ToolFamily
       /*******************************************************************************
        **
        *******************************************************************************/
-      private Tool(AssistantRuntime runtime, String name)
+      private Tool(AssistantRuntime runtime, UiApiToolbox toolbox, String name)
       {
          this.runtime = runtime;
+         this.toolbox = toolbox;
          this.name = name;
       }
 
@@ -157,8 +182,7 @@ public class UiApiToolFamily implements ToolFamily
       {
          Map<String, ModelToolDefinition> offered = offer.once(UiApiToolFamily.class, () ->
          {
-            Map<String, ModelToolDefinition> byName  = new HashMap<>();
-            UiApiToolbox                     toolbox = runtime.getToolbox();
+            Map<String, ModelToolDefinition> byName = new HashMap<>();
             for(ModelToolDefinition definition : toolbox.definitions(offer.policy(), toolbox.anyWritableTable()))
             {
                byName.put(definition.getName(), definition.withStrict(ToolRegistry.isStrict(runtime.getConfig(), definition.getName(), true)));
@@ -177,7 +201,7 @@ public class UiApiToolFamily implements ToolFamily
       public ToolCallOutcome execute(ToolCallRequest request)
       {
          return (request.inPersonsContext(runtime.getQInstance(), () ->
-            ToolCallOutcome.of(runtime.getToolbox().execute(request.context(), request.toolCallId(), request.toolName(), request.input()))));
+            ToolCallOutcome.of(toolbox.execute(request.context(), request.toolCallId(), request.toolName(), request.input()))));
       }
 
 
@@ -192,9 +216,9 @@ public class UiApiToolFamily implements ToolFamily
       {
          if(AnalysisTools.WRITE_TOOLS.contains(name))
          {
-            return (runtime.getToolbox().executeConfirmedAnalysis(call.context(), call.toolCallId(), call.toolName(), call.values(), call.userId()));
+            return (toolbox.executeConfirmedAnalysis(call.context(), call.toolCallId(), call.toolName(), call.values(), call.userId()));
          }
-         return (runtime.getToolbox().executeConfirmedWrite(call.context(), call.toolCallId(), call.toolName(), call.tableName(), call.recordId(), call.values()));
+         return (toolbox.executeConfirmedWrite(call.context(), call.toolCallId(), call.toolName(), call.tableName(), call.recordId(), call.values()));
       }
    }
 }

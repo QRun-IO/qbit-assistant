@@ -617,7 +617,7 @@ public class AssistantPolicy extends QRecordEntity
 
 
    /*******************************************************************************
-    ** Getter for writesRequireConfirmation (whether every write waits for the user to confirm a card (default true))
+    ** Getter for writesRequireConfirmation (no longer read: every write always waits for the user to confirm a card; the column stays)
     *******************************************************************************/
    public Boolean getWritesRequireConfirmation()
    {

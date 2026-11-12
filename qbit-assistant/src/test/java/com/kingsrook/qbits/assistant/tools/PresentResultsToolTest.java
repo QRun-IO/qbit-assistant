@@ -254,7 +254,7 @@ class PresentResultsToolTest extends BaseAssistantTest
    @Test
    void testInvalidSummaryAndAlwaysOffered() throws Exception
    {
-      assertThat(runner.runtime().getContextBuilder().tools(new PolicyService.ToolPolicy(true, java.util.Set.of("navigate"), 20, true)))
+      assertThat(runner.runtime().getContextBuilder().tools(new PolicyService.ToolPolicy(java.util.Set.of("navigate"), 20, true)))
          .anyMatch(tool -> PresentResultsTool.NAME.equals(tool.getName()) && !Boolean.TRUE.equals(tool.getStrict()));
       assertThat(execute(input("summary", "x".repeat(301))).getOutcome()).isEqualTo(AiToolOutcome.INVALID_INPUT);
       provider.thenToolUse(PresentResultsTool.NAME, Map.of()).thenText("Unable to present.");

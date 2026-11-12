@@ -328,23 +328,17 @@ public class AssistantRuntime
 
 
    /*******************************************************************************
-    ** Getter for toolbox (the UI API data tools)
-    *******************************************************************************/
-   public UiApiToolbox getToolbox()
-   {
-      return (toolbox);
-   }
-
-
-
-   /*******************************************************************************
     ** The QBit's own tool families: the complete list. A new family of the
     ** QBit is added here; one of a host or another QBit is registered with
     ** AssistantQBitConfig.withToolFamily.
+    **
+    ** Each family is handed the toolbox its tools run. The runtime has no
+    ** getter for a toolbox: outside the tools packages a tool is reached only
+    ** through the registry, and run only by engine.ToolCallService.
     *******************************************************************************/
-   public static List<ToolFamily> ownToolFamilies()
+   public List<ToolFamily> ownToolFamilies()
    {
-      return (List.of(new UiApiToolFamily(), new BulkLoadToolFamily(), new KnowledgeToolFamily(), new PresentResultsToolFamily(), new KernelToolFamily()));
+      return (List.of(new UiApiToolFamily(toolbox), new BulkLoadToolFamily(bulkLoadTools, toolbox), new KnowledgeToolFamily(knowledgeTool), new PresentResultsToolFamily(), new KernelToolFamily()));
    }
 
 
@@ -625,14 +619,6 @@ public class AssistantRuntime
 
 
    /*******************************************************************************
-    ** Permission-filtered retrieval tool.
-    *******************************************************************************/
-   public KnowledgeTool getKnowledgeTool()
-   {
-      return (knowledgeTool);
-   }
-
-   /*******************************************************************************
     ** Server-owned scheduled execution context.
     *******************************************************************************/
    public ScheduledTurn getScheduledTurn()
@@ -648,17 +634,6 @@ public class AssistantRuntime
    {
       return (attachmentService);
    }
-
-
-
-   /*******************************************************************************
-    ** The bulk-load tools (saved profiles, attached files, dry runs, loads).
-    *******************************************************************************/
-   public BulkLoadTools getBulkLoadTools()
-   {
-      return (bulkLoadTools);
-   }
-
 
 
 

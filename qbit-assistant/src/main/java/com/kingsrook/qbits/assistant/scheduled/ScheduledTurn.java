@@ -110,7 +110,7 @@ public class ScheduledTurn
       {
          allowed = Set.of("__no_tools__");
       }
-      return (new PolicyService.ToolPolicy(true, allowed, policy.maxRowsPerCall(), policy.redactPii()));
+      return (new PolicyService.ToolPolicy(allowed, policy.maxRowsPerCall(), policy.redactPii()));
    }
 
 

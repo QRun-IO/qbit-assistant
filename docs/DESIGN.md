@@ -120,7 +120,7 @@ Owner: *"the agent should have to go through the same API that the UIUX does. th
 2. **Data access is configured and verifiable in the UI.**
    - Each table and process has an AI data access setting: NONE, READ or READ_WRITE. Sensitive tables default to NONE.
    - Admins can see what the assistant could do for a given user, and why.
-3. **Writes need confirmation.** A write tool only *proposes* the change, as a pending action card. Nothing changes until the user confirms in the panel, unless the policy turns confirmation off.
+3. **Writes need confirmation.** A write tool only *proposes* the change, as a pending action card. Nothing changes until the user confirms in the panel. No policy, setting or caller can turn confirmation off (owner, 2026-11-12).
 4. **Persona and skills, never more access** (owner, 2026-10-13): *"in the config for the AI settings, we should be able to set a name and personality and extra skills etc for the agent - and again - the agent should be limited to only using our UIUX API and being able to only do the things that the currently logged in user could do with the same UIUX API via the UIUX"*.
    - **Profiles** (`assistant_profile`, admin-edited): display name, icon, personality (tone instructions, at most 2,000 characters), greeting and up to 6 starter prompts.
      - One profile is the default. Others are scoped to an app, to users holding a permission (a role), or to both. The most specific profile wins.
@@ -176,7 +176,7 @@ This matches core's design (`docs/UI-API-EXTENSIONS.md` §5, `UiApiInvoker`, QRu
 `analyze_records` answers grouped questions (a count, sum, average, minimum, maximum or distinct count per group, for one or two group-by fields). The user needs what the Analyses screens need: read on the table and the table's analyze permission. The assistant adds its own limits first: data access READ on the table, and group-by, measure and filter fields whose values it may see (a hidden field is refused as an unknown one, before any request). It returns at most the policy's rows per call.
 
 `save_analysis` is the first write that creates more than one record. It follows W below (create and schedule a report through the saved-analysis and schedule tables' own insert operations) with these fixed points:
-- One proposal, one card: the pending action stores the whole plan (the analysis definition and the schedule); the card lists what will be created and the numbers as they are now. It is never auto-confirmed, also where the policy turns confirmation off for record writes.
+- One proposal, one card: the pending action stores the whole plan (the analysis definition and the schedule); the card lists what will be created and the numbers as they are now. It is never auto-confirmed (no write is).
 - The confirming user's session creates both records, the saved analysis first. If the schedule's insert is refused, the outcome says exactly that: the analysis exists, the schedule does not.
 - The schedule is DAILY at a local time in an IANA time zone, emailed to the confirming user. A time zone is never guessed: the tool refuses a schedule without one and tells the model to ask.
 - A schedule is refused, with the reason, while it could not run: the assistant reads the instance and asks the host (`withScheduledDeliveryCheck`). Whether a scheduled run can get the owner's current access when they are signed out is the host's to answer (a service principal, QQQ `docs/SERVICE-IDENTITY.md`).
@@ -194,7 +194,7 @@ Running processes and reports through the assistant (`/processes/...`, `/reports
    - processes are NONE.
    The write tools are offered only when some table is READ_WRITE.
 3. **Policy** (`assistant_policy`):
-   - `writesRequireConfirmation` (default true);
+   - every write waits for the user's confirmation card; no policy switches that off (the `writesRequireConfirmation` column is no longer read);
    - `allowedTools` (empty allows all);
    - `maxRowsPerCall` (default 50, ceiling 200);
    - `redactPii` (default true: secrets, card numbers and SSNs are redacted, with the core `AiRedactor`).
