@@ -74,14 +74,17 @@ public class PolicyService
    /*******************************************************************************
     ** The policy row's tool settings, with their defaults.
     **
-    ** @param writesRequireConfirmation every write waits for the user's
-    **        confirmation card (default true)
+    ** Whether a write waits for the person's confirmation is not one of them:
+    ** every change always shows a confirmation card, and no policy can switch
+    ** that off (the assistant_policy.writesRequireConfirmation column is still
+    ** there and is no longer read).
+    **
     ** @param allowedTools tool names allowed; empty allows every tool
     ** @param maxRowsPerCall most rows one tool call returns to the model
     ** @param redactPii redact secrets and personal identifiers from tool
     **        results (default true)
     *******************************************************************************/
-   public record ToolPolicy(boolean writesRequireConfirmation, Set<String> allowedTools, int maxRowsPerCall, boolean redactPii)
+   public record ToolPolicy(Set<String> allowedTools, int maxRowsPerCall, boolean redactPii)
    {
       public static final int DEFAULT_MAX_ROWS_PER_CALL = 50;
       public static final int MAX_ROWS_PER_CALL_CEILING = 200;
@@ -93,7 +96,7 @@ public class PolicyService
        *******************************************************************************/
       public static ToolPolicy defaults()
       {
-         return (new ToolPolicy(true, Set.of(), DEFAULT_MAX_ROWS_PER_CALL, true));
+         return (new ToolPolicy(Set.of(), DEFAULT_MAX_ROWS_PER_CALL, true));
       }
 
 
@@ -129,7 +132,7 @@ public class PolicyService
             }
          }
          int maxRows = row.getMaxRowsPerCall() == null || row.getMaxRowsPerCall() < 1 ? DEFAULT_MAX_ROWS_PER_CALL : Math.min(MAX_ROWS_PER_CALL_CEILING, row.getMaxRowsPerCall());
-         return (new ToolPolicy(!Boolean.FALSE.equals(row.getWritesRequireConfirmation()), allowed, maxRows, !Boolean.FALSE.equals(row.getRedactPii())));
+         return (new ToolPolicy(allowed, maxRows, !Boolean.FALSE.equals(row.getRedactPii())));
       }
    }
 

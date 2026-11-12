@@ -127,7 +127,7 @@ public class KnowledgeTool
    /*******************************************************************************
     ** Expected denials disclose only a filtered count, never hit identifiers.
     *******************************************************************************/
-   public AiToolResult execute(UiApiToolbox.Context context, String callId, Map<String, Object> input, DataClassification classification, Integer conversationId, Integer turnId)
+   AiToolResult execute(UiApiToolbox.Context context, String callId, Map<String, Object> input, DataClassification classification, Integer conversationId, Integer turnId)
    {
       AiToolResult result = new AiToolResult().withToolName(NAME).withToolCallId(callId);
       Long started = System.nanoTime();

@@ -459,9 +459,9 @@ entries:
   content: |
     Values, from least to most: **Low**, **Medium**, **High**, **Xhigh** and **Max**. Empty uses your application’s configured default effort. Models that do not support reasoning effort ignore it.
 - key: table:assistant_policy;field:writesRequireConfirmation
-  summary: When on, or empty, every change the assistant proposes waits for the user to confirm it in the panel.
+  summary: No longer used. Every change the assistant proposes waits for the user to confirm it in the panel.
   content: |
-    Off lets proposed creates, updates and deletes run at once. They still use only the asking user's own permissions and record locks, and tables set to read only in data access rules stay read only. Leave this on unless you have a clear reason.
+    This setting has no effect any more: a proposed create, update or delete always shows a confirmation card, and nothing can switch that off. A confirmed change still uses only the confirming user's own permissions and record locks, and tables set to read only in data access rules stay read only.
 - key: table:assistant_policy;field:instanceMonthlyTokensHard
   summary: The monthly token total for the whole site at which new questions are refused; empty means no token limit.
   content: |

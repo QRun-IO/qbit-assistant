@@ -194,7 +194,7 @@ public class BulkLoadTools
     ** Run a tool. hipaaRoute is the turn's provider's HIPAA eligibility (sent
     ** as X-QQQ-AI-Route; the model cannot set it).
     *******************************************************************************/
-   public UiApiToolbox.Outcome execute(UiApiToolbox.Context context, String toolCallId, String toolName, Map<String, Object> input, boolean hipaaRoute)
+   UiApiToolbox.Outcome execute(UiApiToolbox.Context context, String toolCallId, String toolName, Map<String, Object> input, boolean hipaaRoute)
    {
       AiToolResult        result  = new AiToolResult().withToolCallId(toolCallId).withToolName(toolName);
       Map<String, Object> in      = input == null ? Map.of() : input;
@@ -252,7 +252,7 @@ public class BulkLoadTools
     ** Run a confirmed write (from a pending action) with the confirming user's
     ** session.
     *******************************************************************************/
-   public UiApiToolbox.Outcome executeConfirmed(UiApiToolbox.Context context, String toolCallId, String toolName, String tableName, Map<String, Object> values)
+   UiApiToolbox.Outcome executeConfirmed(UiApiToolbox.Context context, String toolCallId, String toolName, String tableName, Map<String, Object> values)
    {
       AiToolResult result  = new AiToolResult().withToolCallId(toolCallId).withToolName(toolName).withTableName(tableName);
       Call         call    = new Call(context, false);

@@ -163,15 +163,14 @@ class AnalysisSaveTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** Never without the confirmation, even where the administrator turned
-    ** confirmation off for record writes; and saving alone needs no schedule.
+    ** Never without the confirmation (no policy can switch it off, for this
+    ** tool or any other); and saving alone needs no schedule.
     *******************************************************************************/
    @Test
    void alwaysAProposalAndSavingAloneWorks() throws Exception
    {
-      PolicyService.ToolPolicy noConfirmation = new PolicyService.ToolPolicy(false, Set.of(), 50, true);
-      Map<String, Object>      in             = lastDayByFormat(null, null);
-      UiApiToolbox.Outcome     proposed       = tool(AnalysisTestFixture.REPORTER, noConfirmation, in);
+      Map<String, Object>  in       = lastDayByFormat(null, null);
+      UiApiToolbox.Outcome proposed = tool(AnalysisTestFixture.REPORTER, PolicyService.ToolPolicy.defaults(), in);
       assertThat(proposed.getResult().getOutcome()).as(proposed.getResult().getModelContent()).isEqualTo(AiToolOutcome.OK);
       assertThat(proposed.getPendingActionId()).isNotNull();
       assertThat(count(SAVED)).isZero();
@@ -386,7 +385,7 @@ class AnalysisSaveTest extends BaseAssistantTest
       QContext.init(qInstance, AssistantTestFixture.ownerSession(user, config));
       try
       {
-         return (config.getRuntime().getToolbox().execute(new UiApiToolbox.Context(user, null, config.getRuntime().getUiApiGateway(), policy == null ? PolicyService.ToolPolicy.defaults() : policy,
+         return (Toolboxes.execute(config.getRuntime(), new UiApiToolbox.Context(user, null, config.getRuntime().getUiApiGateway(), policy == null ? PolicyService.ToolPolicy.defaults() : policy,
             write -> config.getRuntime().getStore().insert(new AssistantPendingAction().withUserId(user).withToolCallId(write.toolCallId()).withToolName(write.toolName()).withTableName(write.tableName())
                .withRecordId(write.recordId()).withUiApiOperation(write.operation()).withParamsJson(com.kingsrook.qqq.backend.core.utils.JsonUtils.toJson(write.values()))
                .withSummary(write.summary()).withStatus(AssistantPendingAction.STATUS_PENDING)

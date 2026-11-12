@@ -17,12 +17,26 @@
 package com.kingsrook.qbits.assistant.tools.registry;
 
 
+import java.util.Set;
+import java.util.regex.Pattern;
+import com.kingsrook.qbits.assistant.AssistantRuntime;
+import com.kingsrook.qbits.assistant.SignedInPerson;
+import com.kingsrook.qbits.assistant.api.AssistantApi;
+import com.kingsrook.qbits.assistant.api.specs.AssistantSpecs;
+import com.kingsrook.qbits.assistant.engine.StarterPrompts;
 import com.kingsrook.qbits.assistant.engine.ToolCallService;
 import com.kingsrook.qbits.assistant.engine.TurnEngine;
 import com.kingsrook.qbits.assistant.model.AssistantToolCall;
+import com.kingsrook.qbits.assistant.rag.RagService;
+import com.kingsrook.qbits.assistant.tools.FilterLinkBuilder;
+import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
+import com.tngtech.archunit.base.DescribedPredicate;
+import com.tngtech.archunit.core.domain.JavaCall;
+import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
+import io.javalin.http.Context;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
@@ -41,6 +55,25 @@ class ToolCallArchitectureTest
 {
    private static final String BASE  = "com.kingsrook.qbits.assistant..";
    private static final String TOOLS = "com.kingsrook.qbits.assistant.tools..";
+
+   private static final String TOOLS_PACKAGE    = "com.kingsrook.qbits.assistant.tools";
+   private static final String REGISTRY_PACKAGE = "com.kingsrook.qbits.assistant.tools.registry";
+
+   ///////////////////////////////////////////////////////////////////////////
+   // what a class outside the tools packages may use of them, apart from    //
+   // the registry: the value types a result is read from, and the link      //
+   // builder (no tool is run through any of them)                           //
+   ///////////////////////////////////////////////////////////////////////////
+   private static final Set<String> VALUE_TYPES = Set.of(
+      UiApiToolbox.Context.class.getName(), UiApiToolbox.Outcome.class.getName(), UiApiToolbox.ProposedWrite.class.getName(), UiApiToolbox.PendingActions.class.getName(),
+      FilterLinkBuilder.class.getName());
+
+   ///////////////////////////////////////////////////////////////////////////
+   // the only classes that make a tool context: the service, for a tool     //
+   // call; the API and the starter prompts, and the knowledge index, for    //
+   // the assistant's own reads                                              //
+   ///////////////////////////////////////////////////////////////////////////
+   private static final Set<String> CONTEXT_MAKERS = Set.of(ToolCallService.class.getName(), AssistantApi.class.getName(), StarterPrompts.class.getName(), RagService.class.getName());
 
    private static JavaClasses classes;
 
@@ -98,10 +131,188 @@ class ToolCallArchitectureTest
    void onlyTheTurnEngineRunsACallAndLogsItInTwoSteps()
    {
       noClasses().that().resideInAPackage(BASE).and().doNotHaveFullyQualifiedName(ToolCallService.class.getName()).and().doNotHaveFullyQualifiedName(TurnEngine.class.getName())
-         .should().callMethod(ToolCallService.class, "execute", ToolCallRequest.class)
-         .orShould().callMethod(ToolCallService.class, "log", ToolCallRequest.class, ToolCallOutcome.class)
+         .should().callMethod(ToolCallService.class, "execute", ToolCall.class, ToolCallScope.class)
+         .orShould().callMethod(ToolCallService.class, "log", ToolCall.class, ToolCallScope.class, ToolCallOutcome.class)
          .because("a tool call that is run is logged: callers other than the turn engine use ToolCallService.executeAndLog")
          .check(classes);
+   }
+
+
+
+   /*******************************************************************************
+    ** What a tool is run with (the context, with its policy, gateway and
+    ** credentials) and what a confirmed write is run with (the table, the
+    ** record, the values) are made by the service, from what it found out
+    ** itself. No caller can make one and hand it over.
+    *******************************************************************************/
+   @Test
+   void onlyTheServiceMakesWhatAToolRunsWith()
+   {
+      noClasses().that().resideInAPackage(BASE).and().doNotHaveFullyQualifiedName(ToolCallService.class.getName())
+         .should().callConstructorWhere(target(owner(ToolCallRequest.class.getName()).or(owner(ConfirmedToolCall.class.getName()))))
+         .because("a tool's request and a confirmed write are built by ToolCallService, never by its caller")
+         .check(classes);
+   }
+
+
+
+   /*******************************************************************************
+    ** A confirmed write is run for the confirm route, by nothing else.
+    *******************************************************************************/
+   @Test
+   void onlyTheAssistantApiConfirms()
+   {
+      noClasses().that().resideInAPackage(BASE).and().doNotHaveFullyQualifiedName(AssistantApi.class.getName())
+         .should().callMethod(ToolCallService.class, "confirm", SignedInPerson.class, Integer.class)
+         .because("a pending action is confirmed by the person, through POST /actions/{id}/confirm")
+         .check(classes);
+   }
+
+
+
+   /*******************************************************************************
+    ** A request's session and its credentials are bound in one place: the
+    ** assistant's route handler, where the session setup has just run.
+    *******************************************************************************/
+   @Test
+   void onlyTheRouteBindsARequestsCredentialsToItsSession()
+   {
+      noClasses().that().resideInAPackage(BASE).and().haveNameNotMatching(Pattern.quote(AssistantSpecs.class.getName()) + "(\\$.*)?")
+         .should().callMethod(SignedInPerson.class, "ofRequest", Context.class)
+         .because("only the route's session setup knows that a session and a request's credentials are the same person's")
+         .check(classes);
+   }
+
+
+
+   /*******************************************************************************
+    ** The toolboxes cannot be called around the service. Outside the tools
+    ** packages a tool is reached through the registry's interfaces and through
+    ** nothing else: no class calls a method or constructor of a toolbox, a tool
+    ** or a family, except
+    ** - the runtime, which builds them and hands them to their families;
+    ** - the value types a result or a proposed write is read from (a tool
+    **   context is made only by the service and by the assistant's own reads);
+    ** - UiApiToolbox.read, the assistant's own reads (four read tools, never a
+    **   change), for the starter prompts and the knowledge index;
+    ** - UiApiToolbox.notAWriteTool, a refusal the service builds.
+    *******************************************************************************/
+   @Test
+   void nothingOutsideTheToolsCallsIntoThemExceptThroughTheRegistry()
+   {
+      noClasses().that().resideInAPackage(BASE).and().resideOutsideOfPackage(TOOLS)
+         .should().callCodeUnitWhere(new DescribedPredicate<JavaCall<?>>("a member of the tools packages that is not the registry's and not allowed to that caller")
+         {
+            /*******************************************************************************
+             **
+             *******************************************************************************/
+            @Override
+            public boolean test(JavaCall<?> call)
+            {
+               String targetPackage = call.getTargetOwner().getPackageName();
+               boolean inTools      = targetPackage.equals(TOOLS_PACKAGE) || targetPackage.startsWith(TOOLS_PACKAGE + ".");
+               boolean inRegistry   = targetPackage.equals(REGISTRY_PACKAGE) || targetPackage.startsWith(REGISTRY_PACKAGE + ".");
+               return (inTools && !inRegistry && !allowed(call));
+            }
+         })
+         .because("a tool is run by ToolCallService through the registry; a toolbox called directly would skip its checks and its log row")
+         .check(classes);
+   }
+
+
+
+   /*******************************************************************************
+    ** A knowledge hit is read again (get_record with the asking person's
+    ** session, with no log row of its own) for the knowledge tool and the
+    ** index, and for nothing else: it is not a way to read a record around the
+    ** service.
+    *******************************************************************************/
+   @Test
+   void onlyTheKnowledgeToolReadsAHitAgain()
+   {
+      noClasses().that().resideInAPackage(BASE).and().resideOutsideOfPackage(TOOLS).and().doNotHaveFullyQualifiedName(RagService.class.getName())
+         .should().callMethod(RagService.class, "read", UiApiToolbox.Context.class, String.class, String.class)
+         .because("RagService.read serves the knowledge tool, whose call the service checked and logs")
+         .check(classes);
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether a call from outside the tools packages into them is one of the
+    ** few that run no tool call of a model.
+    *******************************************************************************/
+   private static boolean allowed(JavaCall<?> call)
+   {
+      String owner  = call.getTargetOwner().getName();
+      String name   = call.getTarget().getName();
+      String origin = call.getOriginOwner().getName();
+      if(owner.equals(UiApiToolbox.Context.class.getName()) && "<init>".equals(name))
+      {
+         return (CONTEXT_MAKERS.stream().anyMatch(maker -> origin.equals(maker) || origin.startsWith(maker + "$")));
+      }
+      if(VALUE_TYPES.contains(owner))
+      {
+         return (true);
+      }
+      if(origin.equals(AssistantRuntime.class.getName()) || origin.startsWith(AssistantRuntime.class.getName() + "$"))
+      {
+         ///////////////////////////////////////////////////////////////////
+         // the runtime builds the toolboxes and their families          //
+         ///////////////////////////////////////////////////////////////////
+         return ("<init>".equals(name) || "withScheduledDeliveryCheck".equals(name));
+      }
+      if(owner.equals(UiApiToolbox.class.getName()))
+      {
+         return (switch(name)
+         {
+            case "read" -> origin.startsWith(StarterPrompts.class.getName()) || origin.startsWith(RagService.class.getName());
+            case "<init>" -> origin.startsWith(RagService.class.getName());
+            case "notAWriteTool" -> origin.equals(ToolCallService.class.getName());
+            default -> false;
+         });
+      }
+      return (false);
+   }
+
+
+
+   /*******************************************************************************
+    ** A call's target, by the class that declares it.
+    *******************************************************************************/
+   private static DescribedPredicate<JavaCall<?>> target(DescribedPredicate<JavaClass> owner)
+   {
+      return (new DescribedPredicate<>("target owner " + owner.getDescription())
+      {
+         /*******************************************************************************
+          **
+          *******************************************************************************/
+         @Override
+         public boolean test(JavaCall<?> call)
+         {
+            return (owner.test(call.getTargetOwner()));
+         }
+      });
+   }
+
+
+
+   /*******************************************************************************
+    ** A class by its name.
+    *******************************************************************************/
+   private static DescribedPredicate<JavaClass> owner(String className)
+   {
+      return (new DescribedPredicate<>(className)
+      {
+         /*******************************************************************************
+          **
+          *******************************************************************************/
+         @Override
+         public boolean test(JavaClass javaClass)
+         {
+            return (javaClass.getName().equals(className));
+         }
+      });
    }
 
 }

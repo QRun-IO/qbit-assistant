@@ -136,6 +136,12 @@ public class UiApiToolbox
       Map.entry(AnalysisTools.ANALYZE_RECORDS, new String[] {"POST", AnalysisTools.PIVOT_PATH}),
       Map.entry(AnalysisTools.SAVE_ANALYSIS, new String[] {"POST", AnalysisTools.PIVOT_PATH}));
 
+   /////////////////////////////////////////////////////////////////////////
+   // what the assistant may read for itself through read(): no tool that //
+   // proposes or changes anything                                        //
+   /////////////////////////////////////////////////////////////////////////
+   public static final Set<String> ASSISTANT_READS = Set.of(LIST_TABLES, DESCRIBE_TABLE, COUNT_RECORDS, GET_RECORD);
+
    public static final int DEFAULT_LIMIT = 20;
 
    private final QInstance         qInstance;
@@ -458,22 +464,37 @@ public class UiApiToolbox
     *******************************************************************************/
    public boolean anyWritableTable()
    {
-      for(String tableName : qInstance.getTables().keySet())
-      {
-         if(dataAccess.forTable(tableName).mode().allowsWrite())
-         {
-            return (true);
-         }
-      }
-      return (false);
+      return (dataAccess.anyWritableTable());
    }
 
 
 
    /*******************************************************************************
-    ** Run one tool call. Never throws: failures become error outcomes.
+    ** A read the assistant makes for itself, with the person's session: the
+    ** tables a person may read for their starter prompts, a knowledge hit read
+    ** again before it is shown. It is not a tool call of a model (those go
+    ** through engine.ToolCallService and are logged), and it is the only way
+    ** into the toolbox from outside this package: it runs the four tools named
+    ** in {@link #ASSISTANT_READS} and nothing else, so it can never propose or
+    ** make a change. Never throws: failures become error outcomes.
     *******************************************************************************/
-   public Outcome execute(Context context, String toolCallId, String toolName, Map<String, Object> input)
+   public Outcome read(Context context, String callId, String toolName, Map<String, Object> input)
+   {
+      if(!ASSISTANT_READS.contains(toolName))
+      {
+         String message = "Not one of the assistant's own reads: " + toolName;
+         return (new Outcome(new AiToolResult().withToolCallId(callId).withToolName(toolName).withOutcome(AiToolOutcome.INVALID_INPUT).withSummary(shortText(message)).withModelContent(message)));
+      }
+      return (execute(context, callId, toolName, input));
+   }
+
+
+
+   /*******************************************************************************
+    ** Run one tool call. Never throws: failures become error outcomes. Only
+    ** this package calls it (the tool family, for engine.ToolCallService).
+    *******************************************************************************/
+   Outcome execute(Context context, String toolCallId, String toolName, Map<String, Object> input)
    {
       AiToolResult result  = new AiToolResult().withToolCallId(toolCallId).withToolName(toolName);
       Outcome      outcome = new Outcome(result);
@@ -544,9 +565,10 @@ public class UiApiToolbox
 
    /*******************************************************************************
     ** Run a confirmed write (from a pending action) with the confirming user's
-    ** session. Same mapping as a direct write.
+    ** session. Only this package calls it (the tool family, for the service's
+    ** confirm).
     *******************************************************************************/
-   public Outcome executeConfirmedWrite(Context context, String toolCallId, String toolName, String tableName, String recordId, Map<String, Object> values)
+   Outcome executeConfirmedWrite(Context context, String toolCallId, String toolName, String tableName, String recordId, Map<String, Object> values)
    {
       AiToolResult result  = new AiToolResult().withToolCallId(toolCallId).withToolName(toolName).withTableName(tableName);
       Outcome      outcome = new Outcome(result);
@@ -605,7 +627,7 @@ public class UiApiToolbox
     ** user's session: the saved analysis and, when one was proposed, its
     ** schedule, emailed to that user.
     *******************************************************************************/
-   public Outcome executeConfirmedAnalysis(Context context, String toolCallId, String toolName, Map<String, Object> values, String userId)
+   Outcome executeConfirmedAnalysis(Context context, String toolCallId, String toolName, Map<String, Object> values, String userId)
    {
       AiToolResult result  = new AiToolResult().withToolCallId(toolCallId).withToolName(toolName).withTableName(AnalysisTools.SAVED_TABLE);
       Outcome      outcome = new Outcome(result);
@@ -1297,8 +1319,8 @@ public class UiApiToolbox
 
    /*******************************************************************************
     ** create / update / delete: checked against data access and the user's
-    ** table permissions as the UI reports them, then proposed (pending action)
-    ** or run.
+    ** table permissions as the UI reports them, then proposed (pending action).
+    ** A write runs only from executeConfirmedWrite, once the person confirmed.
     *******************************************************************************/
    private void write(Context context, Outcome outcome, String toolName, Map<String, Object> in) throws QException
    {
@@ -1335,47 +1357,45 @@ public class UiApiToolbox
          }
       }
 
-      if(context.policy() == null || context.policy().writesRequireConfirmation())
+      ///////////////////////////////////////////////////////////////////////
+      // a change is always proposed: the person confirms it on a card, and //
+      // nothing (no policy, no caller) can make it run without that        //
+      ///////////////////////////////////////////////////////////////////////
+      String summary = describeWrite(toolName, table, recordId, values);
+      Integer actionId = context.pendingActions() == null ? null
+         : context.pendingActions().propose(new ProposedWrite(outcome.result.getToolCallId(), toolName, outcome.operation, tableName, recordId, values, summary));
+      if(actionId == null)
       {
-         String summary = describeWrite(toolName, table, recordId, values);
-         Integer actionId = context.pendingActions() == null ? null
-            : context.pendingActions().propose(new ProposedWrite(outcome.result.getToolCallId(), toolName, outcome.operation, tableName, recordId, values, summary));
-         if(actionId == null)
-         {
-            throw (new QException("The write could not be proposed."));
-         }
-         outcome.pendingActionId = actionId;
-
-         List<Map<String, Object>> changes = new ArrayList<>();
-         values.forEach((name, value) ->
-         {
-            QFieldMetaData field = table.getFields().get(name);
-            Map<String, Object> change = new LinkedHashMap<>();
-            change.put("field", name);
-            change.put("label", field == null || field.getLabel() == null ? name : field.getLabel());
-            change.put("value", value == null ? null : String.valueOf(value));
-            changes.add(change);
-         });
-         Map<String, Object> render = new LinkedHashMap<>();
-         render.put("type", "pending_action");
-         render.put("actionId", actionId);
-         render.put("toolName", toolName);
-         render.put("tableName", tableName);
-         render.put("tableLabel", label(table));
-         render.put("recordId", recordId);
-         render.put("summary", summary);
-         render.put("changes", changes);
-         if(recordId != null)
-         {
-            render.put("href", AiLinkBuilder.recordHref(tableName, recordId));
-         }
-         outcome.result.withOutcome(AiToolOutcome.OK).withTableName(tableName).withRender(render).withSummary("Waiting for confirmation: " + summary)
-            .withPermissionCheck("pending:" + actionId)
-            .withModelContent("Proposed, not done yet: " + summary + ". The user must confirm it in the panel; nothing has changed. Tell the user what will change and ask them to confirm. Do not call the tool again for this change.");
-         return;
+         throw (new QException("The write could not be proposed."));
       }
+      outcome.pendingActionId = actionId;
 
-      runWrite(context, outcome, toolName, tableName, recordId, values);
+      List<Map<String, Object>> changes = new ArrayList<>();
+      values.forEach((name, value) ->
+      {
+         QFieldMetaData field = table.getFields().get(name);
+         Map<String, Object> change = new LinkedHashMap<>();
+         change.put("field", name);
+         change.put("label", field == null || field.getLabel() == null ? name : field.getLabel());
+         change.put("value", value == null ? null : String.valueOf(value));
+         changes.add(change);
+      });
+      Map<String, Object> render = new LinkedHashMap<>();
+      render.put("type", "pending_action");
+      render.put("actionId", actionId);
+      render.put("toolName", toolName);
+      render.put("tableName", tableName);
+      render.put("tableLabel", label(table));
+      render.put("recordId", recordId);
+      render.put("summary", summary);
+      render.put("changes", changes);
+      if(recordId != null)
+      {
+         render.put("href", AiLinkBuilder.recordHref(tableName, recordId));
+      }
+      outcome.result.withOutcome(AiToolOutcome.OK).withTableName(tableName).withRender(render).withSummary("Waiting for confirmation: " + summary)
+         .withPermissionCheck("pending:" + actionId)
+         .withModelContent("Proposed, not done yet: " + summary + ". The user must confirm it in the panel; nothing has changed. Tell the user what will change and ask them to confirm. Do not call the tool again for this change.");
    }
 
 

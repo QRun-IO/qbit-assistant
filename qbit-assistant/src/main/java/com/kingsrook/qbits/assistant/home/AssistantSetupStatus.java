@@ -142,7 +142,7 @@ public final class AssistantSetupStatus
       }
       else
       {
-         items.add(new Item("Policy", AssistantPolicy.TABLE_NAME, State.OK, "Writes " + (Boolean.FALSE.equals(policies.get(0).getWritesRequireConfirmation()) ? "do not wait" : "wait") + " for confirmation.", null));
+         items.add(new Item("Policy", AssistantPolicy.TABLE_NAME, State.OK, "Writes wait for confirmation.", null));
       }
 
       ////////////////////////

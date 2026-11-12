@@ -24,18 +24,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
-import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
 import com.kingsrook.qbits.assistant.api.AssistantApi;
 import com.kingsrook.qbits.assistant.model.AssistantDataAccess;
+import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
 import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
 import com.kingsrook.qbits.assistant.testing.UiApiTestServer;
+import com.kingsrook.qbits.assistant.tools.Toolboxes;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
 import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
-import com.kingsrook.qqq.backend.core.actions.tables.DeleteAction;
 import com.kingsrook.qqq.backend.core.actions.ai.AiExposure;
 import com.kingsrook.qqq.backend.core.actions.ai.AiFieldMetaData;
+import com.kingsrook.qqq.backend.core.actions.tables.DeleteAction;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.exceptions.QException;
 import com.kingsrook.qqq.backend.core.model.actions.tables.delete.DeleteInput;
@@ -83,7 +84,7 @@ class StarterPromptsTest extends BaseAssistantTest
    private StarterPrompts prompts(Instant now)
    {
       UiApiTestServer.serve(qInstance, config);
-      return (new StarterPrompts(config.getRuntime().getToolbox(), Clock.fixed(now, ZoneOffset.UTC)));
+      return (new StarterPrompts(Toolboxes.data(config.getRuntime()), Clock.fixed(now, ZoneOffset.UTC)));
    }
 
 
@@ -126,7 +127,7 @@ class StarterPromptsTest extends BaseAssistantTest
       UiApiGateway gateway = config.getRuntime().getUiApiGateway();
       for(int day = 0; day < 20; day++)
       {
-         StarterPrompts daily = new StarterPrompts(config.getRuntime().getToolbox(), Clock.fixed(NOW.plusSeconds(86400L * day), ZoneOffset.UTC));
+         StarterPrompts daily = new StarterPrompts(Toolboxes.data(config.getRuntime()), Clock.fixed(NOW.plusSeconds(86400L * day), ZoneOffset.UTC));
          List<String>   rs    = daily.forUser(context(AssistantTestFixture.EDITOR, gateway), AssistantTestFixture.EDITOR, List.of(), true);
          assertThat(rs).isNotEmpty();
          assertThat(String.join("|", rs)).doesNotContain("pages");
@@ -218,7 +219,7 @@ class StarterPromptsTest extends BaseAssistantTest
             return (delegate.invoke(call));
          }
       };
-      StarterPrompts starter = new StarterPrompts(config.getRuntime().getToolbox(), Clock.fixed(NOW, ZoneOffset.UTC));
+      StarterPrompts starter = new StarterPrompts(Toolboxes.data(config.getRuntime()), Clock.fixed(NOW, ZoneOffset.UTC));
 
       starter.forUser(context(AssistantTestFixture.EDITOR, counting), AssistantTestFixture.EDITOR, List.of(), false);
       int firstCalls = calls.get();
@@ -304,7 +305,7 @@ class StarterPromptsTest extends BaseAssistantTest
       UiApiToolbox.Context allowed = context(AssistantTestFixture.ANALYST, gateway);
       assertThat(starter.forUser(allowed, "same-user", List.of(), false)).isNotEmpty();
       UiApiToolbox.Context denied = new UiApiToolbox.Context(allowed.sessionUUID(), null, gateway,
-         new PolicyService.ToolPolicy(true, Set.of(UiApiToolbox.DESCRIBE_TABLE), 50, true), null);
+         new PolicyService.ToolPolicy(Set.of(UiApiToolbox.DESCRIBE_TABLE), 50, true), null);
       assertThat(starter.forUser(denied, "same-user", List.of(), false)).isEmpty();
    }
 
@@ -332,7 +333,7 @@ class StarterPromptsTest extends BaseAssistantTest
    {
       StarterPrompts starter = prompts(NOW);
       UiApiToolbox.Context context = context(AssistantTestFixture.ANALYST, config.getRuntime().getUiApiGateway());
-      String described = config.getRuntime().getToolbox().execute(context, "describe-date-fixture", UiApiToolbox.DESCRIBE_TABLE,
+      String described = Toolboxes.execute(config.getRuntime(), context, "describe-date-fixture", UiApiToolbox.DESCRIBE_TABLE,
          Map.of("table", "analytics_daily_stat")).getResult().getModelContent();
       assertThat(described).contains("\"name\":\"statDate\"", "\"type\":\"DATE\"");
       assertThat(String.join("|", starter.forUser(context, AssistantTestFixture.ANALYST, List.of(), false))).contains("recent");

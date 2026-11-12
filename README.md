@@ -289,7 +289,7 @@ The nav lists the home and the main tables: **Providers**, **Conversations**, **
 | `customRedactionPatterns` | none | Extra regular expressions the kernel redacts from tool results. |
 | `killSwitchPollMillis` | 2000 | How often a running turn re-checks the kill switch while it waits on the model. |
 | `providerTypes` | none | `withProviderType(...)`: the types the Providers screen offers (`AnthropicProviderType`). |
-| `toolFamilies` | none | `withToolFamily(...)`: a tool family (`tools.registry.ToolFamily`) of the host or of another QBit. Its tools join the assistant's own in the tool registry when the QBit is produced. This is the only way a tool gets in from outside the QBit: a family class that is only on the classpath is never registered. The runtime refuses to start when two tools share a name, and logs the registered tool names once. |
+| `toolFamilies` | none | `withToolFamily(...)`: a tool family (`tools.registry.ToolFamily`) of the host or of another QBit. Its tools join the assistant's own in the tool registry when the QBit is produced, so call it before that: a call after the QBit is produced throws `IllegalStateException` (it used to be ignored). This is the only way a tool gets in from outside the QBit: a family class that is only on the classpath is never registered. The runtime refuses to start when two tools share a name, and logs the registered tool names once. |
 | `allowedApiKeyEnvNames` | none | Extra environment variable names a provider row may name as its key. Each type's default is always allowed. |
 | `allowedBaseUrls` | none | Base URL overrides a provider row may use. The type's own URL is always allowed. |
 | `secretResolver` | `System::getenv` | How a key variable name becomes the key (a host secret store, or tests). |
@@ -746,8 +746,8 @@ the task table. This feature does not provision an account or token.
 **Run now**, **Approve write mode** and **Revoke write mode** are Review/Result
 record actions. Write approval names the designated user and displays the exact
 prompt SHA-256. Changing prompt, user, credential reference, profile or write-mode
-request clears approval. Scheduled writes always wait for that user's panel
-confirmation, even if normal policy disables confirmation.
+request clears approval. Scheduled writes wait for that user's panel
+confirmation, as every write does.
 
 Each run keeps an owner-locked audit row and a normal conversation. RECORD adds
 no notification; NOTIFICATION and BOTH also notify the designated user through

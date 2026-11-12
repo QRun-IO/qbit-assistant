@@ -252,11 +252,10 @@ class AssistantDefaultsChangelogTest extends BaseAssistantTest
       assertThat(decision.notices()).singleElement().asString().contains("80%", "Monthly spend (whole instance)");
 
       ////////////////////////////////////////////////
-      // the seeded policy: writes wait, 50 rows max //
+      // the seeded policy: 50 rows max              //
       ////////////////////////////////////////////////
       PolicyService.EffectivePolicy policy = config.getRuntime().getPolicyService().current(true);
       assertThat(policy.killSwitch()).isFalse();
-      assertThat(policy.tools().writesRequireConfirmation()).isTrue();
       assertThat(policy.tools().maxRowsPerCall()).isEqualTo(50);
    }
 

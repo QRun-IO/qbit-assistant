@@ -117,7 +117,7 @@ public class PresentResultsTool
    /*******************************************************************************
     ** Preserve valid items when others are dropped; never echo rejected values.
     *******************************************************************************/
-   public synchronized AiToolResult execute(UiApiToolbox.Context context, String callId, Map<String, Object> input)
+   synchronized AiToolResult execute(UiApiToolbox.Context context, String callId, Map<String, Object> input)
    {
       AiToolResult result = new AiToolResult().withToolCallId(callId).withToolName(NAME);
       try
