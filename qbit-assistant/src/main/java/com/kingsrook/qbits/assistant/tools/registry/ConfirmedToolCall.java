@@ -19,20 +19,23 @@ package com.kingsrook.qbits.assistant.tools.registry;
 
 import java.util.Map;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
+import com.kingsrook.qqq.backend.core.model.session.QSession;
 
 
 /*******************************************************************************
  ** A proposed write the person has confirmed: the pending action's tool call,
  ** to be run once with the confirming request's own session (the context).
  **
- ** @param context    the confirming person's session, gateway and policy
+ ** @param session    the confirming person's own session
+ ** @param context    that same session for the UI API, with the gateway and
+ **                   the policy's tool settings
  ** @param toolCallId the proposing tool call's id
  ** @param toolName   the tool that proposed the write
  ** @param tableName  the pending action's table
  ** @param recordId   the pending action's record, if it has one
  ** @param values     the stored values of the proposal
- ** @param userId     the confirming person
+ ** @param userId     the confirming person (the session's)
  *******************************************************************************/
-public record ConfirmedToolCall(UiApiToolbox.Context context, String toolCallId, String toolName, String tableName, String recordId, Map<String, Object> values, String userId)
+public record ConfirmedToolCall(QSession session, UiApiToolbox.Context context, String toolCallId, String toolName, String tableName, String recordId, Map<String, Object> values, String userId)
 {
 }

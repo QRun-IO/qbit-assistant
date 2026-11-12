@@ -203,7 +203,7 @@ public class BulkLoadTools
       long                started = System.nanoTime();
       try
       {
-         if(context.policy() != null && !context.policy().allows(toolName))
+         if(context.policy() == null || !context.policy().allows(toolName))
          {
             deny(result, "policy:tool", "The administrator has not allowed the " + toolName + " tool.");
             return (UiApiToolbox.Outcome.of(result, null, null, null));

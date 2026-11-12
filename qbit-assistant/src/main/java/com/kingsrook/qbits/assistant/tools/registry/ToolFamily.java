@@ -24,10 +24,16 @@ import com.kingsrook.qbits.assistant.AssistantRuntime;
 /*******************************************************************************
  ** A group of tools that share their code (the UI API data tools, the
  ** bulk-load tools, ...). A family is how tools get into the
- ** {@link ToolRegistry}: a public top-level class under
- ** {@link ToolRegistry#FAMILY_PACKAGE} that implements this interface and has
- ** a public no-argument constructor is found when the runtime starts. Adding
- ** a tool family is therefore adding files; no existing class names it.
+ ** {@link ToolRegistry}, and only a registered family does: the QBit's own
+ ** are named by the runtime (AssistantRuntime.ownToolFamilies), and a host or
+ ** another QBit registers one with AssistantQBitConfig.withToolFamily before
+ ** the QBit is produced. A family class that is only on the classpath
+ ** registers nothing.
+ **
+ ** A registered family's tools run inside the assistant with the signed-in
+ ** person's session, so registering one is trusting its code: every call
+ ** still goes through the checks of engine.ToolCallService first, and the
+ ** tool applies its own checks after them (see {@link ToolCheck}).
  **
  ** tools() runs while the runtime is still being constructed: keep the
  ** runtime and ask it for collaborators when a tool is offered or called,

@@ -38,6 +38,7 @@ import com.kingsrook.qbits.assistant.spi.AssistantModelProvider;
 import com.kingsrook.qbits.assistant.spi.AssistantProviderType;
 import com.kingsrook.qbits.assistant.spi.ModelPricing;
 import com.kingsrook.qbits.assistant.spi.TrustedCaBundle;
+import com.kingsrook.qbits.assistant.tools.registry.ToolFamily;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
 import com.kingsrook.qqq.backend.core.actions.ai.AiExposure;
 import com.kingsrook.qqq.backend.core.actions.ai.DataClassification;
@@ -166,6 +167,7 @@ public class AssistantQBitConfig implements QBitConfig
    private transient MetaDataCustomizerInterface<QTableMetaData> tableMetaDataCustomizer;
    private transient Map<String, AssistantModelProvider>        modelProviders = new LinkedHashMap<>();
    private transient Map<String, AssistantProviderType>         providerTypes  = new LinkedHashMap<>();
+   private transient List<ToolFamily>                           toolFamilies   = new ArrayList<>();
    private transient Function<String, String>                   secretResolver = System::getenv;
    private transient Function<String, String>                   emailRecipientResolver;
    private transient AssistantRuntime                           runtime;
@@ -1687,6 +1689,40 @@ public class AssistantQBitConfig implements QBitConfig
          providerTypes.put(providerType.getType(), providerType);
       }
       return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Register a tool family of the host or of another QBit: its tools join
+    ** the assistant's own in the tool registry when the QBit is produced. This
+    ** is the only way a tool gets in from outside the QBit; a family class that
+    ** is merely on the classpath is never registered.
+    **
+    ** Call it before the QBit is produced. The runtime refuses to start when a
+    ** registered tool has the name of another tool. A registered tool is
+    ** offered and run like the assistant's own: as the signed-in person, after
+    ** the checks of engine.ToolCallService, and it must apply its own checks to
+    ** what it reads or writes (see tools.registry.ToolCheck).
+    *******************************************************************************/
+   public AssistantQBitConfig withToolFamily(ToolFamily toolFamily)
+   {
+      if(toolFamily != null)
+      {
+         toolFamilies.add(toolFamily);
+      }
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** The tool families a host or another QBit registered, in that order.
+    *******************************************************************************/
+   @JsonIgnore
+   public List<ToolFamily> getToolFamilies()
+   {
+      return (toolFamilies);
    }
 
 

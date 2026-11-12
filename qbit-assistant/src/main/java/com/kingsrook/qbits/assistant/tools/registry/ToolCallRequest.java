@@ -26,11 +26,14 @@ import com.kingsrook.qqq.backend.core.model.session.QSession;
 
 
 /*******************************************************************************
- ** One tool call, for one person.
+ ** One tool call, for one person. The service that runs it refuses a request
+ ** whose context was not made for its session (two identities in one call)
+ ** or carries no policy.
  **
  ** @param session    the signed-in person's own session
- ** @param context    that session for the UI API, with the gateway, the
- **                   policy's tool settings and where a proposed write is kept
+ ** @param context    that same session for the UI API (its sessionUUID is the
+ **                   session's), with the gateway, the policy's tool settings
+ **                   and where a proposed write is kept
  ** @param toolCallId the model's id of the call
  ** @param toolName   the tool called
  ** @param input      the model's input

@@ -486,8 +486,11 @@ public class UiApiToolbox
             throw (AiToolException.invalidInput("Unknown tool \"" + toolName + "\". Use only the tools provided."));
          }
          outcome.operation = operation[0] + " " + operation[1];
-         if(context.policy() != null && !context.policy().allows(toolName))
+         if(context.policy() == null || !context.policy().allows(toolName))
          {
+            ///////////////////////////////////////////////////////////////
+            // no policy is not "every tool": a call without one refuses //
+            ///////////////////////////////////////////////////////////////
             deny(result, "policy:tool", "The administrator has not allowed the " + toolName + " tool.");
             return (outcome);
          }

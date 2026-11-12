@@ -18,6 +18,7 @@ package com.kingsrook.qbits.assistant.tools.registry;
 
 
 import com.kingsrook.qbits.assistant.engine.ToolCallService;
+import com.kingsrook.qbits.assistant.engine.TurnEngine;
 import com.kingsrook.qbits.assistant.model.AssistantToolCall;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
@@ -33,7 +34,8 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
  ** the tools package, so it may touch neither the store, the kernel nor a QQQ
  ** action):
  ** - outside the tools package, only ToolCallService runs a tool;
- ** - only ToolCallService writes a tool-call log row.
+ ** - only ToolCallService writes a tool-call log row;
+ ** - only the turn engine runs a call and logs it in two steps.
  *******************************************************************************/
 class ToolCallArchitectureTest
 {
@@ -82,6 +84,23 @@ class ToolCallArchitectureTest
       noClasses().that().resideInAPackage(BASE).and().doNotHaveFullyQualifiedName(ToolCallService.class.getName())
          .should().callConstructor(AssistantToolCall.class)
          .because("one tool call is logged, for every caller, by ToolCallService")
+         .check(classes);
+   }
+
+
+
+   /*******************************************************************************
+    ** A caller cannot forget the log row. Only the turn engine uses the two
+    ** halves of a call (execute in its workers, log in call order afterwards);
+    ** every other caller has executeAndLog, which does both.
+    *******************************************************************************/
+   @Test
+   void onlyTheTurnEngineRunsACallAndLogsItInTwoSteps()
+   {
+      noClasses().that().resideInAPackage(BASE).and().doNotHaveFullyQualifiedName(ToolCallService.class.getName()).and().doNotHaveFullyQualifiedName(TurnEngine.class.getName())
+         .should().callMethod(ToolCallService.class, "execute", ToolCallRequest.class)
+         .orShould().callMethod(ToolCallService.class, "log", ToolCallRequest.class, ToolCallOutcome.class)
+         .because("a tool call that is run is logged: callers other than the turn engine use ToolCallService.executeAndLog")
          .check(classes);
    }
 

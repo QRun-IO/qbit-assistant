@@ -133,7 +133,7 @@ public class KnowledgeTool
       Long started = System.nanoTime();
       try
       {
-         if(context.policy() != null && !context.policy().allows(NAME))
+         if(context.policy() == null || !context.policy().allows(NAME))
          {
             return (result.withOutcome(AiToolOutcome.DENIED).withSummary("Not allowed").withModelContent("The policy does not allow search_knowledge."));
          }

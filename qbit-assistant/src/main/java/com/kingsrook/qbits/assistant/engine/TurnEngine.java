@@ -24,7 +24,6 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -76,7 +75,6 @@ import com.kingsrook.qqq.backend.core.actions.ai.AiToolCall;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolResult;
 import com.kingsrook.qqq.backend.core.actions.ai.DataClassification;
-import com.kingsrook.qqq.backend.core.actions.ai.output.AiRedactor;
 import com.kingsrook.qqq.backend.core.context.CapturedContext;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.exceptions.QException;
@@ -118,7 +116,6 @@ public class TurnEngine implements Runnable
    public static final String TIMEOUT_TEXT = "The assistant took too long to answer, so it was stopped. Ask again.";
    public static final String RESTART_TEXT = "The server restarted while answering. Ask again.";
 
-   private static final AiRedactor INPUT_REDACTOR = new AiRedactor(List.of());
    private static final int TEXT_FLUSH_CHARS      = 48;
    private static final long TEXT_FLUSH_MILLIS    = 120;
 
@@ -366,7 +363,6 @@ public class TurnEngine implements Runnable
          {
             request.setParallelToolCalls(false);
          }
-         Set<String> allowedTools = runtime.getContextBuilder().toolNames(toolPolicy);
 
          boolean toolLimitReached = false;
          while(true)
@@ -444,7 +440,7 @@ public class TurnEngine implements Runnable
                break;
             }
 
-            ToolBatch batch = executeTools(toolUses, allowedTools);
+            ToolBatch batch = executeTools(toolUses);
             toolLimitReached = batch.limitReached;
 
             for(ModelMessage message : request.getMessages())
@@ -1051,14 +1047,18 @@ public class TurnEngine implements Runnable
 
 
    /*******************************************************************************
-    ** Run a batch of tool calls through the kernel.
+    ** Run a batch of tool calls through the tool-call service, which checks
+    ** each one (a tool that is not offered is refused there) and runs it as the
+    ** user. The limits of a turn are this engine's: how many calls, how many at
+    ** once, how long each may take.
     *******************************************************************************/
-   private ToolBatch executeTools(List<ModelPart> toolUses, Set<String> allowedTools) throws QException, InterruptedException
+   private ToolBatch executeTools(List<ModelPart> toolUses) throws QException, InterruptedException
    {
       int              allowed      = Math.max(0, config.getMaxToolCallsPerTurn() - toolCallCount);
       boolean          limitReached = false;
       AiToolResult[]   results      = new AiToolResult[toolUses.size()];
       UiApiToolbox.Outcome[] outcomes = new UiApiToolbox.Outcome[toolUses.size()];
+      ToolCallRequest[] requests   = new ToolCallRequest[toolUses.size()];
       List<Future<?>>  futures      = new ArrayList<>();
       List<Integer>    futureIndexes = new ArrayList<>();
       AtomicLongArray  startedNanos = new AtomicLongArray(toolUses.size());
@@ -1079,13 +1079,7 @@ public class TurnEngine implements Runnable
          phase("tool", use.getToolName());
          emit(TurnEvent.TOOL_START, map("messageId", assistantMessage.getId(), "toolCallId", use.getToolUseId(), "name", use.getToolName(), "summary", ToolLabels.running(use.getToolName())));
 
-         AiToolResult refusal = runtime.getToolCalls().refusal(use.getToolUseId(), use.getToolName(), allowedTools);
-         if(refusal != null)
-         {
-            results[i] = refusal;
-            continue;
-         }
-
+         requests[i] = new ToolCallRequest(session, toolContext(), use.getToolUseId(), use.getToolName(), use.getInput(), toolScope);
          final int    index = i;
          AiToolCall   call  = new AiToolCall().withId(use.getToolUseId()).withName(use.getToolName()).withInput(use.getInput());
          futureIndexes.add(index);
@@ -1107,10 +1101,11 @@ public class TurnEngine implements Runnable
                   if(!running.isCancelled())
                   {
                      ///////////////////////////////////////////////////////////////
-                     // the registry's tool runs the call, as the user: with the  //
-                     // user's own session, policy and pending-action store       //
+                     // the service checks the call, then the registry's tool     //
+                     // runs it, as the user: with the user's own session, policy //
+                     // and pending-action store                                  //
                      ///////////////////////////////////////////////////////////////
-                     ToolCallOutcome done = runtime.getToolCalls().execute(new ToolCallRequest(session, toolContext(), call.getId(), call.getName(), call.getInput(), toolScope));
+                     ToolCallOutcome done = runtime.getToolCalls().execute(requests[index]);
                      outcomes[index] = done.extras();
                      results[index] = done.result();
                   }
@@ -1208,7 +1203,7 @@ public class TurnEngine implements Runnable
             timedOut[i] = !stopped;
          }
          classification.observe(use, result);
-         recordToolResult(use, result, extras);
+         recordToolResult(use, requests[i], result, extras);
          if(timedOut[i])
          {
             notice("error", "A step took too long and was stopped (" + ToolLabels.running(use.getToolName()) + ").");
@@ -1245,10 +1240,10 @@ public class TurnEngine implements Runnable
     ** checked first (RenderShapes): one that cannot be shown is left out and an
     ** error notice says so.
     *******************************************************************************/
-   private void recordToolResult(ModelPart use, AiToolResult result, UiApiToolbox.Outcome extras)
+   private void recordToolResult(ModelPart use, ToolCallRequest request, AiToolResult result, UiApiToolbox.Outcome extras)
    {
-      String outcome = result.getOutcome() == null ? AiToolOutcome.ERROR.name() : result.getOutcome().name();
-      String summary = StringUtils.hasContent(result.getSummary()) ? result.getSummary() : ToolLabels.done(use.getToolName());
+      String outcome = ToolCallService.outcomeName(result);
+      String summary = ToolCallService.summary(use.getToolName(), result);
 
       List<Map<String, Object>> refs = new ArrayList<>();
       for(AiRecordRef ref : result.getRecordRefs() == null ? List.<AiRecordRef>of() : result.getRecordRefs())
@@ -1307,9 +1302,11 @@ public class TurnEngine implements Runnable
 
       try
       {
-         String inputJson = redactInput(PresentResultsTool.NAME.equals(use.getToolName()) ? (presentation ? result.getRender() : Map.of()) : use.getInput());
-         runtime.getToolCalls().log(new ToolCallService.Finished(turn.getId(), conversation.getId(), userId, use.getToolUseId(), use.getToolName(),
-            scheduledTask == null ? "assistant/" + turn.getId() : "assistant/scheduled/" + scheduledTask.getId(), inputJson, outcome, summary, result, extras));
+         //////////////////////////////////////////////////////////////////////
+         // the service writes the row: it redacts the input itself and     //
+         // takes the person, the turn and the channel from the request     //
+         //////////////////////////////////////////////////////////////////////
+         runtime.getToolCalls().log(request, new ToolCallOutcome(result, extras));
       }
       catch(QException e)
       {
@@ -1359,6 +1356,18 @@ public class TurnEngine implements Runnable
       public Integer turnId()
       {
          return (turn.getId());
+      }
+
+
+
+      /*******************************************************************************
+       ** The channel this turn's requests carry: the turn's, or the scheduled
+       ** task's.
+       *******************************************************************************/
+      @Override
+      public String clientChannel()
+      {
+         return (scheduledTask == null ? "assistant/" + turn.getId() : "assistant/scheduled/" + scheduledTask.getId());
       }
 
 
@@ -1427,17 +1436,6 @@ public class TurnEngine implements Runnable
          .withStatus(AssistantPendingAction.STATUS_PENDING)
          .withExpiresAt(now.plusSeconds(config.getPendingActionTtlSeconds() == null ? 900 : config.getPendingActionTtlSeconds())));
       return (action.getId());
-   }
-
-
-
-   /*******************************************************************************
-    ** The tool input as JSON with secrets redacted (for the tool-call log).
-    *******************************************************************************/
-   private String redactInput(Map<String, Object> input)
-   {
-      String json = JsonUtils.toJson(input);
-      return (INPUT_REDACTOR.redact(json, new HashSet<>()));
    }
 
 
