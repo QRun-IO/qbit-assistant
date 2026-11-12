@@ -21,6 +21,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.model.AssistantDataAccess;
 import com.kingsrook.qbits.assistant.persistence.AssistantStore;
@@ -243,6 +244,19 @@ public class DataAccessService
          return (new Decision(DataAccessMode.NONE, SOURCE_OWN));
       }
       return (decide(config.getProcessAccess() == null ? null : config.getProcessAccess().get(processName), config.getDefaultProcessAccess(), false, false, null));
+   }
+
+
+
+   /*******************************************************************************
+    ** The processes the host reviewed for the assistant to run
+    ** ({@link AssistantQBitConfig#withReviewedProcesses}), as versioned code
+    ** names them now; null when the host registered no list. Nothing in the
+    ** database adds to it.
+    *******************************************************************************/
+   public Set<String> reviewedProcesses()
+   {
+      return (config.getReviewedProcesses());
    }
 
 

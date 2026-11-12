@@ -80,6 +80,7 @@ class ProcessJobPathTest extends BaseAssistantTest
    @Override
    protected void customizeConfig(AssistantQBitConfig config)
    {
+      config.withReviewedProcesses(ProcessFixture.REVIEWED);
       config.withUiApiGateway(new UiApiGateway()
       {
          /*******************************************************************************

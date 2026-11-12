@@ -339,6 +339,9 @@ and asserts it in a test. A new process, in the application or in an upgraded QB
 fails the build until someone has read the difference and either accepted it or denied the process. No
 process becomes runnable by the assistant without a reviewed line in version control.
 
+*As built, the reviewed list is registered in the application's code and enforced when it runs; a process
+that is not on it is not runnable, whether or not the application added the test. See 4.5.*
+
 QBits that own processes that should never be driven by a model (running SQL, restoring a backup, changing
 identity or permissions, controlling another person's job) deny them in their own next release. Core's
 default patterns already cover anything named like a credential, secret, password, permission or role.
@@ -421,13 +424,45 @@ code is right; the differences, each with its reason:
   proposal with `validateFully`. A required field with no value works the same way.
 - **`get_run_status` never moves a run on.** A run that finished a background step and could go on is
   reported as waiting; going on is a proposal and a card.
-- **A run over records is refused at confirmation when the count changed** since the card: the records
-  are found again as the person when the run starts, and the card's count is what was approved.
+- **A run over records is refused at confirmation when one of its records is gone**: each record of the
+  card is looked for again as the person when the run starts.
 - **Possible values are not listed.** `describe_process` says that an input has possible values; the
   value is passed as given and the process validates it. Listing them is left for the panel package or A5.
 - **The review-list helper takes a session, or none.** It lists what a person with that session's
   permissions could run through the assistant, or, with no session, what a person with every permission
   could (4.2's "fully permitted person"). It reads the code's data access only.
+- **The reviewed list is enforced when the application runs, not only in its build.** 4.2 makes the
+  default "a process the person may run is runnable" and puts the review in a test the application adds.
+  A gate that exists only where somebody added a test is no gate for the application that did not. As
+  built, the application registers its reviewed list in `AssistantQBitConfig` (`withReviewedProcesses`, or
+  `withReviewedProcessesResource` for a file on its classpath), and the tools run a process only when it
+  is on that list. With no list registered, the only runnable processes are a table's own bulk edit and
+  bulk delete: they act on records of a table the person may already change through the assistant. With
+  a list: exactly the listed processes and those two, each still subject to every never-runnable rule,
+  to an administrator's narrowing row and to the person's own permission. The helper of 4.2 stays, as the
+  way an application notices drift: a process that could be listed and is not, a listed process that is
+  gone, and a reviewed file that is not the registered list.
+- **An input is only a field a screen asks a person for.** A screen's field whose name the process keeps
+  for its own working is not an input through the assistant (`ProcessControlNames`): the inputs the
+  process's backend steps declare, and a fixed set this QBit owns (the names QQQ's streamed and bulk
+  steps and its process runner read from a run's values, and the names the process operations carry a
+  run's records in), checked against the QQQ version it builds with by a test. The person is told the
+  field cannot be set through the assistant; the process stays runnable for its other fields.
+- **A run stops at every later screen that has something to show**, not only at a review and at a
+  required field with no value (4.4's table): a form whose values a step may have computed, values to
+  read, a text, a list of records. The second card shows what the screen shows; only a screen with
+  nothing to show is passed. The screen a run starts at is on the first card.
+- **The records of a run are fixed when it is proposed**, by primary key, also for a filter (4.4 has the
+  count "as it is now"; 4.5 above had the count compared at confirmation). A filter that finds more than
+  500 records is refused, for the person to narrow. The confirmed run is over exactly the records its
+  card counted, and does not start when one of them is gone.
+- **A card to go on carries the run's version.** Every step and every stop of a run counts its version
+  up; a card goes on only with the run as it stood when the card was made.
+- **Path A has no fallback to path B.** Where the application does not offer the operation that creates
+  a job, a process that may run as one is not run through the assistant.
+- **Text of the application reaches a model only inside the data envelope**: a process's messages, what
+  a screen shows, the application's message for a refusal or a failure. That holds for a result, for a
+  card's lines, and for what a later request is told of an earlier process step or a confirmed run.
 
 ## 5. Reports and analyses
 

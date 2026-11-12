@@ -92,10 +92,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  **   confirmation cannot be turned off. Nothing else of those lines changed.
  ** - list_processes, describe_process, run_process and get_run_status are
  **   offered to a person who may run at least one process through the
- **   assistant (the author and the analyst of this host, who may each change
- **   a table and so run its bulk edit and bulk delete), and not when the
- **   policy leaves them out. "plainHost", the editor who may run nothing, is
- **   byte for byte what it was.
+ **   assistant, and not when the policy leaves them out. This host registered
+ **   no reviewed list of processes, so the only processes the assistant runs
+ **   on it are a table's own bulk edit and bulk delete: the author, who may
+ **   change tables, is offered the four; the analyst ("everythingAsAnother
+ **   Person"), who may run processes of another QBit and change no table, is
+ **   not, and neither is the editor of "plainHost", who may run nothing.
  *******************************************************************************/
 class ChatToolSetTest extends BaseAssistantTest
 {
@@ -259,9 +261,9 @@ class ChatToolSetTest extends BaseAssistantTest
 
       assertThat(names(actual, "everything")).as("a person who may run a process is offered the process tools")
          .contains(ProcessTools.LIST, ProcessTools.DESCRIBE, ProcessTools.RUN, ProcessTools.STATUS);
-      for(String scenario : List.of("plainHost", "restrictedByPolicy"))
+      for(String scenario : List.of("plainHost", "restrictedByPolicy", "everythingAsAnotherPerson"))
       {
-         assertThat(names(actual, scenario)).as(scenario + ": a person who may run no process, or a policy without the process tools")
+         assertThat(names(actual, scenario)).as(scenario + ": a person who may run no process the assistant runs on this host, or a policy without the process tools")
             .doesNotContain(ProcessTools.LIST, ProcessTools.DESCRIBE, ProcessTools.RUN, ProcessTools.STATUS);
       }
       assertThat(canonical(actual)).as("no tool says confirmation can be turned off").doesNotContain("turned confirmation off").doesNotContain("unless the administrator");

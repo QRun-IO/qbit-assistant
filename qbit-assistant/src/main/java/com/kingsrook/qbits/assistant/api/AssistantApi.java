@@ -46,6 +46,7 @@ import com.kingsrook.qbits.assistant.engine.ProfileService;
 import com.kingsrook.qbits.assistant.engine.ProviderService;
 import com.kingsrook.qbits.assistant.engine.RunningTurn;
 import com.kingsrook.qbits.assistant.engine.ToolCallService;
+import com.kingsrook.qbits.assistant.engine.ToolLabels;
 import com.kingsrook.qbits.assistant.engine.TurnEngine;
 import com.kingsrook.qbits.assistant.engine.TurnEvent;
 import com.kingsrook.qbits.assistant.model.AssistantClientError;
@@ -1189,7 +1190,12 @@ public class AssistantApi
          }
          String summary = StringUtils.hasContent(result.getSummary()) ? result.getSummary() : (ok ? "The change was made" : "The change was not made");
          String text    = (ok ? "Done. " : "That did not work. ") + summary + (summary.endsWith(".") ? "" : ".") + links;
-         MessageParts parts = new MessageParts().addText(truncate(text, 2000));
+         ///////////////////////////////////////////////////////////////////////
+         // the outcome of a tool whose summary can repeat what the           //
+         // application said (a process run) is text for the person and data  //
+         // for a model that reads the thread later                           //
+         ///////////////////////////////////////////////////////////////////////
+         MessageParts parts = ToolLabels.summaryIsData(action.getToolName()) ? new MessageParts().addToolText(action.getToolName(), truncate(text, 2000)) : new MessageParts().addText(truncate(text, 2000));
          if(!refs.isEmpty())
          {
             parts.addRecordRefs(refs);

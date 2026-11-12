@@ -362,13 +362,13 @@ To keep the assistant read-only, or to open only some tables, say so in code (`w
 
 ### What the assistant may do with a process
 
-The assistant may run a process the signed-in person may run themselves, after that person confirmed the run on a card. That is the default, declared in code (`withDefaultProcessAccess`, `READ_WRITE`); it grants nothing, and nothing in the database can widen it.
+The assistant may run a process the signed-in person may run themselves, after that person confirmed the run on a card, when the application's code named that process as one it reviewed for the assistant (`AssistantQBitConfig.withReviewedProcesses`, below). An application that named none has exactly two kinds of runnable process: a table's own bulk edit and bulk delete, which act on records of a table the person may already change through the assistant. Nothing in the database can widen any of this.
 
 | Tool | What it does |
 |---|---|
 | `list_processes` | The processes this person may run through the assistant, from the person's own metadata (`GET /metaData`, asked as them). |
-| `describe_process` | One of them: its inputs as its screens declare them (name, label, type, required), the records it needs, where it stops for the person. |
-| `run_process` | Proposes a run. It checks the inputs against the declared fields first (an unknown input, a wrong type and a missing required input are refused before a card exists; a value is never made up), counts the records as the person, and stores one pending action (`actionKind` `process_run`). The card shows the process, every input, the records (how many, of which table, which) and the steps that stop for the person. Nothing runs until the person confirms. |
+| `describe_process` | One of them: its inputs as its screens declare them (name, label, type, required), the fields that cannot be set through the assistant, the records it needs, where it stops for the person. |
+| `run_process` | Proposes a run. It checks the inputs against the declared fields first (an unknown input, a wrong type and a missing required input are refused before a card exists; a value is never made up), finds the records as the person, and stores one pending action (`actionKind` `process_run`). The card shows the process, every input, what the first screen says, the records (how many, of which table, which) and the steps that stop for the person. Nothing runs until the person confirms. |
 | `get_run_status` | Where a run stands (a run still working or stopped, or a background job). It reads; it never moves a run on. |
 
 The four are offered to a person only when they may run at least one process through the assistant. A person is never told about a process they may not run: it is not listed, and by name it is refused in the same words as a process that does not exist.
@@ -380,29 +380,49 @@ The four are offered to a person only when they may run at least one process thr
 3. a hidden process, except a table's own bulk edit and bulk delete (the record list offers those);
 4. a process no screen offers (in no app, and no table's action): an operation the application's screens call for themselves;
 5. a process on a table the assistant may not change (data access `READ` or `NONE`, or a table kept from AI);
-6. a process with a screen the assistant cannot present: a file upload, a required password, a file download, a bulk-load mapping form, a folder picker, an embedded widget, custom content, or a component the assistant does not know. The person is told why, and where to run it themselves.
+6. a process with a screen the assistant cannot present: a file upload, a required password, a file download, a bulk-load mapping form, a folder picker, an embedded widget, custom content, or a component the assistant does not know. The person is told why, and where to run it themselves;
+7. a process that is not on the application's reviewed list, unless it is a table's own bulk edit or bulk delete.
 
-**The confirmed run is the person's.** It is started through the UI API with the confirming request's session, so the application decides with the person's permissions as they are then (a permission revoked after the proposal refuses the run), and what it answers is what the person is told. Records are found again as the person when the run starts; a run whose records are no longer the ones the card counted does not start.
+**The reviewed list decides what runs, when the application runs.** An application names the processes it reviewed for the assistant in its code, as names or as a file on its classpath:
 
-- *A durable job*, when the application says the process may run as one (`durableJobEligible`): the confirmed run creates the job (`POST /processes/{processName}/jobs`). Core creates a job launched from the `assistant` channel waiting for the person and refuses to start it from that channel, so the assistant never starts a job: the person starts it on its job record, from their own session. The assistant sends no expected row count, so core's "small assistant jobs start by themselves" setting never applies to a job it created.
-- *Otherwise* the process's own `init` and `step` operations. The run goes on until it ends or reaches a step that needs the person: a review (nothing is stored yet), or a form with a required field that has no value. It stops there. Going on is a new proposal and a new card (`run_process` with the run's reference), whose text about the run is what the server kept, never what the model passed.
+```java
+new AssistantQBitConfig()
+   .withReviewedProcessesResource("assistant-runnable-processes.txt")   // one process name per line; # comments and blank lines are ignored
+   // or: .withReviewedProcesses(List.of("closeMonth", "sendDigest"))
+```
+
+| The application registered | The assistant runs, for a person who may run it themselves |
+|---|---|
+| no list | a table's own bulk edit and bulk delete, and no other process |
+| a list (an empty one is a list) | exactly the listed processes, and those two |
+
+The list names; it grants nothing. A listed process is still never run when one of the rules 1 to 6 keeps the assistant from it, when an administrator's row narrows it, or for a person who may not run it. An administrator's row, and anything else in the database, adds no process.
+
+**An input is only a field a screen asks a person for.** The inputs of a process are the form fields of its screens, taken from the person's own metadata. A field whose name the process keeps for its own working is not an input: the inputs its backend steps declare, and the fixed set `tools.process.ProcessControlNames.RESERVED` (the names QQQ's streamed and bulk steps and its process runner read from a run's values, and the names the process operations carry a run's records in). `describe_process` lists such a field under `cannotBeSetThroughTheAssistant`, a value for it is refused before a card exists, and the process stays runnable for its other fields. A process that requires such a field is not run through the assistant, and the person is told where to run it.
+
+**The confirmed run is the person's.** It is started through the UI API with the confirming request's session, so the application decides with the person's permissions as they are then (a permission revoked after the proposal refuses the run), and what it answers is what the person is told.
+
+**A run is over exactly the records its card counted.** The records are fixed when the run is proposed: the ones named, or the ones a filter finds for the person then, kept by primary key. A filter that finds more than 500 records is refused, for the person to narrow. The confirmed run is sent those primary keys, never the filter, and does not start when one of them is no longer there for the person.
+
+- *A durable job*, when the application says the process may run as one (`durableJobEligible`): the confirmed run creates the job (`POST /processes/{processName}/jobs`). Core creates a job launched from the `assistant` channel waiting for the person and refuses to start it from that channel, so the assistant never starts a job: the person starts it on its job record, from their own session. The assistant sends no expected row count, so core's "small assistant jobs start by themselves" setting never applies to a job it created. Where the application does not offer the operation that creates a job, such a process is not run through the assistant at all: it is never run on confirmation instead.
+- *Otherwise* the process's own `init` and `step` operations. The run goes on until it ends or reaches a screen with something for the person that the card they confirmed did not show: a review (nothing is stored yet), a form (also when no field is required: a step may have computed its values), values to read, a text such as "are you sure", or a list of records. It stops there. Going on is a new proposal and a new card (`run_process` with the run's reference) that shows what the screen shows: its text, its fields with their values, the first ten records of its list, less every field the assistant may not see the values of. What the card says about the run is what the server kept, never what the model passed. Only a screen with nothing to show is passed. The screen a run starts at is on the first card (its text, and the defaults the person did not replace). A card goes on only with the run as it stood when the card was made: once the run moved (another card went on with it, or validated it again), an older card is refused. A run that stops at a list of records the assistant cannot show does not go on through the assistant.
 
 A confirmed run never keeps its pending action `RUNNING`: the action ends when the job is created, or when the run ended, stopped, failed, or was still working after the time the confirmation waits (15 seconds). Where a run stands after that is asked with `get_run_status`. A run that stopped or is still working is kept in the memory of the server that started it, for an hour, under a reference only its person can use; a restart loses it, as it loses the run. Long work belongs in a durable job.
 
-What a result carries: the process's own summary lines (status, count, message), redacted like every tool result, and the application's own message for a refusal or a failure. Never the process's values, and never a record.
+What a result carries: the process's own summary lines (status, count, message), what a screen the run stopped at shows, and the application's own message for a refusal or a failure. All of it is text of the application, which can repeat what a record says: it is redacted like every tool result, and a model reads it only inside the data envelope every tool result uses (`<qqq_data ... trust="untrusted">`). That holds for a result, for the lines of a card, for the summary a later request keeps of a process step, for what a later request is told became of a confirmed run, and for the thread's own message about it. A person reads the same words as they are.
 
-**The reviewed list.** Because the default opens, a host commits the list of processes the assistant can run and asserts it in a test of its own, so a process that an application or an upgraded QBit adds does not become runnable without a reviewed line in version control:
+**Noticing drift, in the application's build.** The registered list is what runs. `RunnableProcessReview` is how an application notices that the list and the application drifted apart, in a test of its own:
 
 ```java
 @Test
 void theProcessesTheAssistantCanRunAreReviewed() throws Exception
 {
    // person: a session with the permissions of the roles to review, or null for a person who holds every permission
-   RunnableProcessReview.assertReviewed(qInstance, person, Path.of("src/test/resources/assistant-runnable-processes.txt"));
+   RunnableProcessReview.assertReviewed(qInstance, person, Path.of("src/main/resources/assistant-runnable-processes.txt"));
 }
 ```
 
-The file has one process name per line (`#` comments and blank lines are ignored). The test fails, naming each process, when the list differs: accept the process by adding its line, or keep the assistant away from it (the ways in the list above). `RunnableProcessReview.runnableProcesses(qInstance, person)` returns the list and `render(list)` the file's text, for the first commit. The list is what versioned code allows; it needs the instance with the QBit produced, and no server or database.
+The test fails, naming each process, when a process could be run through the assistant and is not in the file (it is not runnable until somebody adds its line, or says in code that the assistant stays away from it: the ways in the list above); when a line names a process that is gone or that a rule keeps the assistant from; and when the file is not the list the application registered (so a reviewed file that was never registered, which opens nothing, is noticed too). A table's own bulk edit and bulk delete need no line. `RunnableProcessReview.reviewableProcesses(qInstance, person)` returns what could be listed, `runnableProcesses` what runs with the registered list, and `render(list)` the file's text, for the first commit. All of it is what versioned code allows; it needs the instance with the QBit produced, and no server or database. An application that never adds this test is no more open for it: without a registered list only the two bulk actions run.
 
 ### Record locks on the assistant's own tables
 

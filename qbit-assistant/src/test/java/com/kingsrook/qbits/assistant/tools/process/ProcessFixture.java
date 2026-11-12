@@ -32,6 +32,7 @@ import com.kingsrook.qqq.backend.core.model.actions.processes.ProcessSummaryLine
 import com.kingsrook.qqq.backend.core.model.actions.processes.RunBackendStepInput;
 import com.kingsrook.qqq.backend.core.model.actions.processes.RunBackendStepOutput;
 import com.kingsrook.qqq.backend.core.model.actions.processes.Status;
+import com.kingsrook.qqq.backend.core.model.data.QRecord;
 import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
 import com.kingsrook.qqq.backend.core.model.metadata.code.QCodeReference;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldMetaData;
@@ -64,12 +65,38 @@ import com.kingsrook.qqq.backend.core.model.metadata.processes.QRecordListMetaDa
  ** - adminOnly: needs a permission the tests' person does not hold.
  ** - hiddenTask: hidden.
  ** - serviceCall: in no app and on no table (no screen offers it).
+ **
+ ** One process per kind of screen a run can reach after its first card:
+ ** - confirmClose: a step, then a screen with a text ("are you sure"), a step.
+ ** - adjustTotals: a step that computes a value, then a form that shows it
+ **   for the person to keep or change, then a step.
+ ** - readTotals: a step that computes a value, then a screen that shows it to
+ **   read, then a step.
+ ** - listChanges: a step that loads records, then a screen that lists them
+ **   (one of its columns is a field the assistant may not see), then a step.
+ ** - passThrough: a step, a screen that shows nothing, a step.
+ ** - noticeFirst: starts at a screen with a text and a field with a default,
+ **   then a step.
+ **
+ ** The media table gets an editable field named sourceTable: a name its bulk
+ ** edit process keeps for its own working.
+ **
+ ** REVIEWED is the list a test host registers: every process above, also the
+ ** ones a rule keeps the assistant from (the list names, it grants nothing).
  *******************************************************************************/
 public final class ProcessFixture
 {
    public static final List<Map<String, Object>> RAN = new CopyOnWriteArrayList<>();
 
-   public static final List<String> GRANTED = List.of("sendDigest", "publishPosts", "archivePosts", "askLater", "slowSync", "closeMonth", "importFile", "hiddenTask", "backgroundSync", "serviceCall");
+   public static final List<String> GRANTED = List.of("sendDigest", "publishPosts", "archivePosts", "askLater", "slowSync", "closeMonth", "importFile", "hiddenTask", "backgroundSync", "serviceCall",
+      "confirmClose", "adjustTotals", "readTotals", "listChanges", "passThrough", "noticeFirst");
+
+   public static final List<String> REVIEWED = List.of("sendDigest", "publishPosts", "archivePosts", "askLater", "slowSync", "closeMonth", "importFile", "hiddenTask", "backgroundSync", "serviceCall",
+      "confirmClose", "adjustTotals", "readTotals", "listChanges", "passThrough", "noticeFirst", "secretOps", "adminOnly");
+
+   public static final String SURE_TEXT   = "This closes the year for good. It cannot be reopened.";
+   public static final String NOTICE_TEXT = "The digest goes to every subscriber.";
+   public static final String SECRET      = "LISTED_SECRET_5d1e";
 
    public static final long SLOW_MILLIS = 1200;
 
@@ -135,11 +162,59 @@ public final class ProcessFixture
       qInstance.addProcess(process("hiddenTask", "Hidden Task").withIsHidden(true).withStep(step("run", Work.class)));
       qInstance.addProcess(process("serviceCall", "Service Call").withStep(step("run", Work.class)));
 
+      qInstance.addProcess(process("confirmClose", "Confirm Close")
+         .withStep(step("prepare", Work.class))
+         .withStep(new QFrontendStepMetaData().withName("sure").withLabel("Are You Sure")
+            .withComponent(new QFrontendComponentMetaData().withType(QComponentType.HELP_TEXT).withValue("text", SURE_TEXT)))
+         .withStep(step("apply", Work.class)));
+
+      qInstance.addProcess(process("adjustTotals", "Adjust Totals")
+         .withStep(step("compute", Compute.class))
+         .withStep(new QFrontendStepMetaData().withName("adjust").withLabel("Adjust")
+            .withComponent(new QFrontendComponentMetaData().withType(QComponentType.EDIT_FORM))
+            .withFormField(new QFieldMetaData("amount", QFieldType.INTEGER).withLabel("Amount")))
+         .withStep(step("apply", Work.class)));
+
+      qInstance.addProcess(process("readTotals", "Read Totals")
+         .withStep(step("compute", Compute.class))
+         .withStep(new QFrontendStepMetaData().withName("totals").withLabel("Totals")
+            .withComponent(new QFrontendComponentMetaData().withType(QComponentType.VIEW_FORM))
+            .withViewField(new QFieldMetaData("total", QFieldType.STRING).withLabel("Total")))
+         .withStep(step("apply", Work.class)));
+
+      qInstance.addProcess(process("listChanges", "List Changes")
+         .withStep(step("load", Load.class))
+         .withStep(new QFrontendStepMetaData().withName("changes").withLabel("Changes")
+            .withComponent(new QFrontendComponentMetaData().withType(QComponentType.RECORD_LIST))
+            .withRecordListField(new QFieldMetaData("title", QFieldType.STRING).withLabel("Title"))
+            .withRecordListField(new QFieldMetaData("status", QFieldType.STRING).withLabel("Status"))
+            .withRecordListField(new QFieldMetaData("apiSecret", QFieldType.STRING).withLabel("API Secret")))
+         .withStep(step("apply", Work.class)));
+
+      qInstance.addProcess(process("passThrough", "Pass Through")
+         .withStep(step("prepare", Work.class))
+         .withStep(new QFrontendStepMetaData().withName("blank").withLabel("Blank").withComponent(new QFrontendComponentMetaData().withType(QComponentType.EDIT_FORM)))
+         .withStep(step("apply", Work.class)));
+
+      qInstance.addProcess(process("noticeFirst", "Notice First")
+         .withStep(new QFrontendStepMetaData().withName("notice").withLabel("Notice")
+            .withComponent(new QFrontendComponentMetaData().withType(QComponentType.HELP_TEXT).withValue("text", NOTICE_TEXT))
+            .withComponent(new QFrontendComponentMetaData().withType(QComponentType.EDIT_FORM))
+            .withFormField(new QFieldMetaData("copies", QFieldType.INTEGER).withLabel("Copies").withDefaultValue(2)))
+         .withStep(step("send", Work.class)));
+
+      ///////////////////////////////////////////////////////////////////////
+      // an editable field whose name the table's bulk edit keeps for its  //
+      // own working                                                       //
+      ///////////////////////////////////////////////////////////////////////
+      qInstance.getTable("media").withField(new QFieldMetaData("sourceTable", QFieldType.STRING).withLabel("Source Table"));
+
       ///////////////////////////////////////////////////////////////////////
       // every process but serviceCall is offered by a screen: it is in    //
       // the app (or it is a table's action)                               //
       ///////////////////////////////////////////////////////////////////////
-      for(String name : List.of("sendDigest", "archivePosts", "askLater", "slowSync", "closeMonth", "importFile", "secretOps", "adminOnly", "hiddenTask"))
+      for(String name : List.of("sendDigest", "archivePosts", "askLater", "slowSync", "closeMonth", "importFile", "secretOps", "adminOnly", "hiddenTask",
+         "confirmClose", "adjustTotals", "readTotals", "listChanges", "passThrough", "noticeFirst"))
       {
          qInstance.getApp("content").withChild(qInstance.getProcess(name));
       }
@@ -250,6 +325,48 @@ public final class ProcessFixture
          output.addValue("recordCount", 3);
          output.addValue("previewMessage", "This is a preview of the posts that will be archived.");
          output.addValue("supportsFullValidation", false);
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** A step that computes values a later screen shows.
+    *******************************************************************************/
+   public static class Compute implements BackendStep
+   {
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public void run(RunBackendStepInput input, RunBackendStepOutput output) throws QException
+      {
+         ran(input);
+         output.addValue("amount", 42);
+         output.addValue("total", "1,234.00");
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** A step that loads the records a later screen lists.
+    *******************************************************************************/
+   public static class Load implements BackendStep
+   {
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public void run(RunBackendStepInput input, RunBackendStepOutput output) throws QException
+      {
+         ran(input);
+         List<QRecord> records = new ArrayList<>();
+         for(int i = 1; i <= 12; i++)
+         {
+            records.add(new QRecord().withTableName("blog_post").withValue("id", i).withValue("title", "Post " + i).withValue("status", "DRAFT").withValue("apiSecret", SECRET));
+         }
+         output.setRecords(records);
       }
    }
 

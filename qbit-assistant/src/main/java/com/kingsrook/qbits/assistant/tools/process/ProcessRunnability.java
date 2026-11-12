@@ -65,6 +65,13 @@ import com.kingsrook.qqq.backend.core.model.metadata.processes.QStepMetaData;
  **    ({@link #undrivable}): a file upload, a required password, a download,
  **    a mapping form, a folder picker, an embedded widget, custom content, or
  **    a component the assistant does not know.
+ ** 7. it is not on the host's reviewed list
+ **    (AssistantQBitConfig.withReviewedProcesses), unless it is a table's own
+ **    bulk edit or bulk delete: those act on the records of a table the
+ **    person may already change through the assistant, and rule 5 holds for
+ **    them. A host that registered no list has no other runnable process.
+ **    The list only ever names; rules 1 to 6 and the person's own permission
+ **    hold for a listed process as for any other.
  *******************************************************************************/
 public final class ProcessRunnability
 {
@@ -95,6 +102,7 @@ public final class ProcessRunnability
       HIDDEN,
       NO_SCREEN,
       TABLE_ACCESS,
+      NOT_REVIEWED,
       UNDRIVABLE
    }
 
@@ -135,8 +143,34 @@ public final class ProcessRunnability
     **
     ** @param processAccess the assistant's data access for a process
     ** @param tableAccess   the assistant's data access for a table
+    ** @param reviewed      the host's reviewed list; null when it registered none
     *******************************************************************************/
-   public static Verdict of(QInstance qInstance, String processName, Function<String, DataAccessService.Decision> processAccess, Function<String, DataAccessService.Decision> tableAccess)
+   public static Verdict of(QInstance qInstance, String processName, Function<String, DataAccessService.Decision> processAccess, Function<String, DataAccessService.Decision> tableAccess,
+      Set<String> reviewed)
+   {
+      return (decide(qInstance, processName, processAccess, tableAccess, reviewed, true));
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether a process could be run through the assistant if the host listed
+    ** it: rules 1 to 6, without the reviewed list. This is what a host reads
+    ** when it decides what to list ({@link RunnableProcessReview}); nothing
+    ** runs on this answer.
+    *******************************************************************************/
+   public static Verdict ifReviewed(QInstance qInstance, String processName, Function<String, DataAccessService.Decision> processAccess, Function<String, DataAccessService.Decision> tableAccess)
+   {
+      return (decide(qInstance, processName, processAccess, tableAccess, null, false));
+   }
+
+
+
+   /*******************************************************************************
+    **
+    *******************************************************************************/
+   private static Verdict decide(QInstance qInstance, String processName, Function<String, DataAccessService.Decision> processAccess, Function<String, DataAccessService.Decision> tableAccess,
+      Set<String> reviewed, boolean listed)
    {
       QProcessMetaData process = processName == null ? null : qInstance.getProcess(processName);
       if(process == null)
@@ -168,6 +202,10 @@ public final class ProcessRunnability
          {
             return (new Verdict(Reason.TABLE_ACCESS, "dataAccess:table:" + (table == null ? "NONE" : table.mode()), null));
          }
+      }
+      if(listed && !isTableBulkAction(process) && (reviewed == null || !reviewed.contains(process.getName())))
+      {
+         return (new Verdict(Reason.NOT_REVIEWED, "process:notReviewed", null));
       }
       String undrivable = undrivable(process);
       if(undrivable != null)

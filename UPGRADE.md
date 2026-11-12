@@ -2,25 +2,38 @@
 
 ## The assistant runs a process the signed-in person may run (Unreleased, UI API extension assistant 1.10.0)
 
-**After this upgrade the assistant can run, for a person who may run it themselves, every process that is not on the never-runnable list below, once that person confirmed the run on a card.** The setting that decides this, `AssistantQBitConfig.defaultProcessAccess`, has been `READ_WRITE` since the previous release; it had no effect until now, because there was no process tool. No DDL changes.
+**After this upgrade, with nothing else changed, the assistant can run two kinds of process for a person who may run them themselves, once that person confirmed the run on a card: a table's own bulk edit and its bulk delete, on a table the assistant may already change for that person.** Every other process stays closed until the application's code names it on a reviewed list. No DDL changes.
 
 ### What a host should do before deploying
 
-1. **Review which processes become runnable, and commit the list.** Add a test to the application that calls `RunnableProcessReview.assertReviewed(qInstance, person, Path.of("src/test/resources/assistant-runnable-processes.txt"))` (see the README, "The reviewed list"). Its first run fails and prints every runnable process. For each: accept it (its line goes in the file) or keep the assistant away from it:
-   - a process of your own that a model should never drive (running SQL, restoring a backup, changing identity or permissions, acting on another person's work): `QPermissionRules.withDeniedClients(Set.of("assistant"))` on the process;
-   - a process of a QBit you do not own: `ClientChannelsMetaData` (by name or pattern), or `AssistantQBitConfig.withProcessAccess(name, DataAccessMode.NONE)`;
-   - everything, to stay as before: `AssistantQBitConfig.withDefaultProcessAccess(DataAccessMode.NONE)`, then `withProcessAccess(name, DataAccessMode.READ_WRITE)` for the ones to open.
+1. **Decide whether the two bulk actions should run.** They act on records of a table the person may change through the assistant already (one confirmed record at a time, until now). To keep them away: `AssistantQBitConfig.withDefaultProcessAccess(DataAccessMode.NONE)`, or `withProcessAccess("orders.bulkDelete", DataAccessMode.NONE)` for one, or `READ` on the table.
+2. **To let the assistant run other processes, register a reviewed list.** Nothing else opens one:
 
-   From then on the test fails whenever a process becomes runnable that nobody reviewed.
-2. **Nothing to change for an administrator's rows.** A `PROCESS` row on Assistant > Data Access can only narrow: `NONE` (or `READ`) keeps the assistant from running that process. A `READ_WRITE` row opens nothing the code or the person's permissions do not.
+   ```java
+   new AssistantQBitConfig().withReviewedProcessesResource("assistant-runnable-processes.txt")   // src/main/resources, one process name per line
+   ```
+
+   Then add a test to the application that calls `RunnableProcessReview.assertReviewed(qInstance, person, Path.of("src/main/resources/assistant-runnable-processes.txt"))` (see the README, "Noticing drift"). Its first run fails and prints every process that could be run through the assistant. For each: accept it (its line goes in the file, which registers it) or say in code that the assistant stays away from it, so the test stops naming it:
+   - a process of your own that a model should never drive (running SQL, restoring a backup, changing identity or permissions, acting on another person's work): `QPermissionRules.withDeniedClients(Set.of("assistant"))` on the process;
+   - a process of a QBit you do not own: `ClientChannelsMetaData` (by name or pattern), or `AssistantQBitConfig.withProcessAccess(name, DataAccessMode.NONE)`.
+
+   From then on the test fails whenever a process is added that nobody decided about, when a listed process is gone, and when the file is not the list the application registered. An unlisted process is not runnable in the meantime, with or without the test.
+3. **Nothing to change for an administrator's rows.** A `PROCESS` row on Assistant > Data Access can only narrow: `NONE` (or `READ`) keeps the assistant from running that process. A `READ_WRITE` row opens nothing: not an unlisted process, and nothing the code or the person's permissions do not.
 
 ### What is never runnable through the assistant
 
-A process denied to the `assistant` channel; the assistant's own processes; a hidden process (except a table's own bulk edit and bulk delete); a process no screen offers (in no app and on no table); a process on a table the assistant may not change; a process with a screen the assistant cannot present (a file upload, a required password, a download, a bulk-load form, a folder picker, a widget, custom content). The README has the list with its reasons.
+A process that is not on the application's reviewed list (except a table's own bulk edit and bulk delete); a process denied to the `assistant` channel; the assistant's own processes; a hidden process (except those two); a process no screen offers (in no app and on no table); a process on a table the assistant may not change; a process with a screen the assistant cannot present (a file upload, a required password, a download, a bulk-load form, a folder picker, a widget, custom content). The README has the list with its reasons.
 
 ### What a person sees
 
-The person asks; the assistant looks up the process and its inputs, asks for a required value it was not given (it never makes one up), and proposes the run. A card shows the process, every input, the records (how many, of which table) and the steps that will stop for the person. Nothing runs until they confirm. A process that may run as a durable job is created as a job that waits for the person: they start it on its job record (core does not let the assistant start a job). Any other process runs until it ends or needs the person: at a review, or at a required field with no value, it stops, and going on takes a second card.
+The person asks; the assistant looks up the process and its inputs, asks for a required value it was not given (it never makes one up), and proposes the run. A card shows the process, every input, what the first screen says, the records (how many, of which table) and the steps that will stop for the person. Nothing runs until they confirm. A process that may run as a durable job is created as a job that waits for the person: they start it on its job record (core does not let the assistant start a job); where the application does not offer the operation that creates a job, such a process is not run through the assistant. Any other process runs until it ends or reaches a screen with something for the person that their card did not show (a review, a form, values to read, a text, a list of records): it stops, and going on takes a second card that shows what that screen shows.
+
+Four limits a person can meet:
+
+- **A field that cannot be set.** A screen's field whose name the process keeps for its own working (`ProcessControlNames`: the inputs of its backend steps, and the names QQQ's streamed and bulk steps use) is not an input through the assistant. The person is told; they set it in the application. A process of your own that declares a screen's field as an input of a backend step as well is affected: that field is set in the application.
+- **A filter over more than 500 records** is refused, for the person to narrow: the records of a run are fixed, by primary key, when it is proposed.
+- **An older card of the same run** is refused once the run moved on.
+- **A screen that lists records the assistant cannot show** (the application does not offer the operation that reads them, or they are of a table the assistant may not read) ends the run's way through the assistant there.
 
 **A released panel** draws the card as a record change (heading from the summary, one line per input, the button of an update), because it knows only the three record tools; the run works. The process card proper is the panel's package.
 
@@ -34,7 +47,8 @@ The person asks; the assistant looks up the process and its inputs, asks for a r
 
 ### Java API
 
-- New: `tools.process.ProcessTools`, `ProcessToolFamily`, `ProcessRunnability`, `RunnableProcessReview`; `ActionKinds.PROCESS_RUN`; `DataAccessService.forProcessInCode` and `forTableInCode` (what versioned code alone allows, with no administrator's row).
+- New: `tools.process.ProcessTools`, `ProcessToolFamily`, `ProcessRunnability`, `ProcessControlNames`, `RunnableProcessReview`; `ActionKinds.PROCESS_RUN`; `AssistantQBitConfig.withReviewedProcesses(Collection)`, `withReviewedProcessesResource(String)`, `getReviewedProcesses()` and `setReviewedProcesses(Set)`; `DataAccessService.forProcessInCode`, `forTableInCode` (what versioned code alone allows, with no administrator's row) and `reviewedProcesses()`.
+- `engine.ToolLabels.forModel(toolName, summary)` and `summaryIsData(toolName)`, `MessageParts.addToolText(toolName, text)` and `modelText()`: the summary of a process step, and the thread's message about a confirmed run, are told to a model inside the data envelope. A text part of a message may now carry `source` (the tool whose outcome it repeats); a panel shows it as any text.
 
 ## Writes follow the signed-in person; the assistant needs a spending limit (Unreleased)
 

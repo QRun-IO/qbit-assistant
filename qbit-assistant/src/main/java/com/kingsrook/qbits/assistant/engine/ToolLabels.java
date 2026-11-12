@@ -18,11 +18,15 @@ package com.kingsrook.qbits.assistant.engine;
 
 
 import java.util.Map;
+import java.util.Set;
+import com.kingsrook.qqq.backend.core.actions.ai.output.AiDataEnvelope;
+import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 
 
 /*******************************************************************************
  ** Human labels for tool steps shown before a result arrives (tool.start)
- ** and as a fallback summary.
+ ** and as a fallback summary; and how the summary of a step is told to a
+ ** model in a later request ({@link #forModel}).
  *******************************************************************************/
 public class ToolLabels
 {
@@ -52,6 +56,42 @@ public class ToolLabels
       Map.entry("run_process", new String[] { "Preparing the run", "Prepared the run" }),
       Map.entry("get_run_status", new String[] { "Checking the run", "Checked the run" })
    );
+
+
+
+   ///////////////////////////////////////////////////////////////////////////
+   // the tools whose summary can repeat text of the application: what a     //
+   // process said when it ended, stopped or failed, or what the application //
+   // answered a run. A person reads that summary as it is; a model reads it //
+   // as data                                                                //
+   ///////////////////////////////////////////////////////////////////////////
+   private static final Set<String> SUMMARY_IS_DATA = Set.of("list_processes", "describe_process", "run_process", "get_run_status");
+
+
+
+   /*******************************************************************************
+    ** Whether the summary of a tool's step can repeat text of the application.
+    *******************************************************************************/
+   public static boolean summaryIsData(String toolName)
+   {
+      return (toolName != null && SUMMARY_IS_DATA.contains(toolName));
+   }
+
+
+
+   /*******************************************************************************
+    ** The summary of a step as a later request tells it to the model: as it
+    ** is, or, for a tool whose summary can repeat text of the application,
+    ** inside the data envelope every tool result uses.
+    *******************************************************************************/
+   public static String forModel(String toolName, String summary)
+   {
+      if(summary == null || !summaryIsData(toolName))
+      {
+         return (summary);
+      }
+      return (AiDataEnvelope.wrap(toolName, null, JsonUtils.toJson(Map.of("summary", summary))));
+   }
 
 
 
