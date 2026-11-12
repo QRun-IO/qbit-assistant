@@ -611,6 +611,7 @@ AI exposure NONE is not enough, because the assistant acts as the user and an ad
 
 ## Next phases
 
+- **Actions and MCP (draft, 2026-11-11):** writes that follow the person's permissions by default, process runs, saved reports, schedules with email, and an MCP endpoint are designed in [actions-and-mcp.md](actions-and-mcp.md). It supersedes the write-mode switch and the optional confirmation of section W above once approved.
 - **(c) Data access screens:**
   - the Data Access table, in the nav;
   - an "Explain access" action (for a user, and a table or a prompt, which operations the assistant could call and which it would be denied, with the reason);
