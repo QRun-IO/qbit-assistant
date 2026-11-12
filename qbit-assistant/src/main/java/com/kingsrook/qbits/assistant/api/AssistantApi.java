@@ -44,6 +44,7 @@ import com.kingsrook.qbits.assistant.engine.PolicyService;
 import com.kingsrook.qbits.assistant.engine.ProfileService;
 import com.kingsrook.qbits.assistant.engine.ProviderService;
 import com.kingsrook.qbits.assistant.engine.RunningTurn;
+import com.kingsrook.qbits.assistant.engine.ToolCallService;
 import com.kingsrook.qbits.assistant.engine.TurnEngine;
 import com.kingsrook.qbits.assistant.engine.TurnEvent;
 import com.kingsrook.qbits.assistant.model.AssistantClientError;
@@ -1001,6 +1002,21 @@ public class AssistantApi
       }
 
       ///////////////////////////////////////////////////////////////////////
+      // the kill switch and the policy's switch for this tool refuse a    //
+      // confirmation as they refuse a call: asked before the claim, so a  //
+      // refused action stays pending                                      //
+      ///////////////////////////////////////////////////////////////////////
+      PolicyService.EffectivePolicy policy = runtime.getPolicyService().current(true);
+      UiApiToolbox.Context context = new UiApiToolbox.Context(session.getUuid(), session.getValue(QSession.VALUE_KEY_USER_TIMEZONE), runtime.getUiApiGateway(), policy.tools(), null, credentials, action.getTurnId() == null ? null : String.valueOf(action.getTurnId()));
+      AiToolResult refused = runtime.getToolCalls().confirmationRefusal(session, context, action.getToolCallId(), action.getToolName());
+      if(refused != null)
+      {
+         throw (ToolCallService.CHECK_KILL_SWITCH.equals(refused.getPermissionCheck())
+            ? new AssistantApiException(503, "KILL_SWITCH", KILL_SWITCH_MESSAGE)
+            : new AssistantApiException(403, "NOT_ALLOWED", refused.getModelContent()));
+      }
+
+      ///////////////////////////////////////////////////////////////////////
       // claim it first, so a double click cannot run the write twice     //
       ///////////////////////////////////////////////////////////////////////
       Instant now = runtime.getClock().instant();
@@ -1020,14 +1036,12 @@ public class AssistantApi
       {
          throw (new QException("The stored values of action " + id + " are not valid JSON", e));
       }
-      PolicyService.EffectivePolicy policy = runtime.getPolicyService().current(true);
-      UiApiToolbox.Context context = new UiApiToolbox.Context(session.getUuid(), session.getValue(QSession.VALUE_KEY_USER_TIMEZONE), runtime.getUiApiGateway(), policy.tools(), null, credentials, action.getTurnId() == null ? null : String.valueOf(action.getTurnId()));
       ///////////////////////////////////////////////////////////////////////
       // the registry's tool runs its confirmed write, as the user who      //
       // confirms (this request's session)                                  //
       ///////////////////////////////////////////////////////////////////////
       UiApiToolbox.Outcome outcome = runtime.getToolCalls().executeConfirmed(
-         new ConfirmedToolCall(context, action.getToolCallId(), action.getToolName(), action.getTableName(), action.getRecordId(), values, userId));
+         new ConfirmedToolCall(session, context, action.getToolCallId(), action.getToolName(), action.getTableName(), action.getRecordId(), values, userId));
       AiToolResult result = outcome.getResult();
       boolean ok = result.getOutcome() == AiToolOutcome.OK;
 

@@ -236,6 +236,30 @@ public class BudgetService
 
 
    /*******************************************************************************
+    ** What a person is told when a budget that applies to them (and to this
+    ** provider and model, when there is one) has stopped them, or null. It only
+    ** reads: no budget event is stored and no alert raised, so asking does not
+    ** take the warning or the stop away from the model call that reports it.
+    *******************************************************************************/
+   public String stoppedReason(String userId, ProviderService.Active active) throws QException
+   {
+      for(AssistantBudget budget : store.budgets())
+      {
+         if(applies(budget, userId, active))
+         {
+            Snapshot snapshot = snapshot(budget, userId);
+            if("STOPPED".equals(snapshot.state()))
+            {
+               return (stoppedMessage(snapshot));
+            }
+         }
+      }
+      return (null);
+   }
+
+
+
+   /*******************************************************************************
     ** One of a person's own budgets as a sentence: what is used, of how much, and
     ** when the count starts again.
     *******************************************************************************/

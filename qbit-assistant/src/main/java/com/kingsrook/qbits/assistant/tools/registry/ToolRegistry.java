@@ -17,20 +17,18 @@
 package com.kingsrook.qbits.assistant.tools.registry;
 
 
-import java.io.IOException;
-import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
-import com.kingsrook.qqq.backend.core.utils.ClassPathUtils;
+import com.kingsrook.qqq.backend.core.logging.QLogger;
 import com.kingsrook.qqq.backend.core.utils.StringUtils;
+import static com.kingsrook.qqq.backend.core.logging.LogUtils.logPair;
 
 
 /*******************************************************************************
@@ -38,22 +36,29 @@ import com.kingsrook.qqq.backend.core.utils.StringUtils;
  ** looked up: the chat's tool list, a tool call and a confirmed write all go
  ** through it, so they cannot disagree about which tools exist.
  **
- ** Tools come from {@link ToolFamily} classes found under
- ** {@link #FAMILY_PACKAGE} when the runtime starts.
+ ** Tools come only from the {@link ToolFamily} instances the runtime is
+ ** given: the QBit's own, which the runtime names, and those a host or
+ ** another QBit registered with AssistantQBitConfig.withToolFamily. Nothing
+ ** is looked for on the classpath: a class that merely exists is not a tool.
  *******************************************************************************/
 public class ToolRegistry
 {
-   public static final String FAMILY_PACKAGE = "com.kingsrook.qbits.assistant.tools";
+   private static final QLogger LOG = QLogger.getLogger(ToolRegistry.class);
 
    private final Map<String, AssistantTool> tools;
 
 
 
    /*******************************************************************************
-    ** A registry of exactly these tools. Two tools may not share a name.
+    ** A registry of exactly these tools. Two tools may not share a name, and a
+    ** registry without a tool is an error, never an assistant without tools.
     *******************************************************************************/
    public ToolRegistry(Collection<AssistantTool> tools)
    {
+      if(tools.isEmpty())
+      {
+         throw (new IllegalStateException("The assistant has no tools: no tool family was registered, or none has a tool"));
+      }
       Map<String, AssistantTool> byName = new TreeMap<>();
       for(AssistantTool tool : tools)
       {
@@ -72,41 +77,21 @@ public class ToolRegistry
 
 
    /*******************************************************************************
-    ** The registry of a runtime: the tools of every family found under
-    ** {@link #FAMILY_PACKAGE}, and of the families given (those that may not
-    ** live in that package). Finding no family is an error, never an assistant
-    ** without tools.
+    ** The registry of a runtime: the tools of exactly the families given, and
+    ** one log line naming them. Starting fails when two tools share a name or
+    ** there is no tool at all.
     *******************************************************************************/
-   public static ToolRegistry discover(AssistantRuntime runtime, List<ToolFamily> given)
+   public static ToolRegistry of(AssistantRuntime runtime, List<ToolFamily> families)
    {
-      List<ToolFamily> families = new ArrayList<>();
-      try
-      {
-         for(Class<?> type : ClassPathUtils.getClassesInPackage(FAMILY_PACKAGE))
-         {
-            if(ToolFamily.class.isAssignableFrom(type) && !type.isInterface() && !Modifier.isAbstract(type.getModifiers()))
-            {
-               families.add((ToolFamily) type.getDeclaredConstructor().newInstance());
-            }
-         }
-      }
-      catch(IOException | ReflectiveOperationException e)
-      {
-         throw (new IllegalStateException("The assistant's tool families could not be loaded from " + FAMILY_PACKAGE, e));
-      }
-      if(families.isEmpty())
-      {
-         throw (new IllegalStateException("No assistant tool family was found under " + FAMILY_PACKAGE));
-      }
-      families.sort(Comparator.comparing(family -> family.getClass().getName()));
-      families.addAll(given);
-
       List<AssistantTool> tools = new ArrayList<>();
       for(ToolFamily family : families)
       {
          tools.addAll(family.tools(runtime));
       }
-      return (new ToolRegistry(tools));
+      ToolRegistry registry = new ToolRegistry(tools);
+      LOG.info("Assistant tools registered", logPair("count", registry.tools.size()), logPair("tools", String.join(",", registry.tools.keySet())),
+         logPair("families", families.stream().map(family -> family.getClass().getName()).toList()));
+      return (registry);
    }
 
 
@@ -133,7 +118,11 @@ public class ToolRegistry
 
    /*******************************************************************************
     ** The definitions of the tools this offer's person is offered now, sorted by
-    ** name (a stable cache prefix).
+    ** name, each input schema with the keys of every object sorted (a stable
+    ** cache prefix). A schema built with Map.of iterates in an order that
+    ** differs from one JVM to the next, and the provider mappings serialise a
+    ** schema in the order it iterates; sorted here, every pod and every restart
+    ** sends the same bytes, whichever family built the schema.
     *******************************************************************************/
    public List<ModelToolDefinition> definitions(ToolOffer offer)
    {
@@ -143,10 +132,44 @@ public class ToolRegistry
          ModelToolDefinition definition = tool.definition(offer);
          if(definition != null)
          {
-            definitions.add(definition);
+            definitions.add(new ModelToolDefinition().withName(definition.getName()).withDescription(definition.getDescription()).withStrict(definition.getStrict())
+               .withInputSchema(definition.getInputSchema() == null ? null : sortedObject(definition.getInputSchema())));
          }
       }
       return (definitions);
+   }
+
+
+
+   /*******************************************************************************
+    ** A copy of a JSON object with its keys sorted, at every depth.
+    *******************************************************************************/
+   private static Map<String, Object> sortedObject(Map<?, ?> object)
+   {
+      Map<String, Object> sorted = new TreeMap<>();
+      object.forEach((key, value) -> sorted.put(String.valueOf(key), sortedValue(value)));
+      return (sorted);
+   }
+
+
+
+   /*******************************************************************************
+    ** A JSON value with the keys of every object in it sorted. A list keeps its
+    ** order, which is part of what it says.
+    *******************************************************************************/
+   private static Object sortedValue(Object value)
+   {
+      if(value instanceof Map<?, ?> object)
+      {
+         return (sortedObject(object));
+      }
+      if(value instanceof List<?> list)
+      {
+         List<Object> copy = new ArrayList<>();
+         list.forEach(item -> copy.add(sortedValue(item)));
+         return (copy);
+      }
+      return (value);
    }
 
 

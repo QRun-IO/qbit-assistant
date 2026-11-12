@@ -56,6 +56,17 @@ public interface ToolCallScope
 
 
    /*******************************************************************************
+    ** The client channel label the scope's calls are logged under: assistant,
+    ** with the turn when there is one.
+    *******************************************************************************/
+   default String clientChannel()
+   {
+      return (turnId() == null ? "assistant" : "assistant/" + turnId());
+   }
+
+
+
+   /*******************************************************************************
     ** State a tool keeps for as long as the scope lives (in chat: one turn),
     ** created on first use and then shared by the scope's calls.
     *******************************************************************************/

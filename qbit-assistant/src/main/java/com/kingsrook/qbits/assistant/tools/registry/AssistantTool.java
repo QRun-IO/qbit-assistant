@@ -18,8 +18,10 @@ package com.kingsrook.qbits.assistant.tools.registry;
 
 
 import java.util.List;
+import java.util.Map;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
+import com.kingsrook.qqq.backend.core.actions.ai.AiToolResult;
 
 
 /*******************************************************************************
@@ -80,6 +82,18 @@ public interface AssistantTool
    default UiApiToolbox.Outcome executeConfirmed(ConfirmedToolCall call)
    {
       return (UiApiToolbox.notAWriteTool(call.toolCallId(), call.toolName(), call.tableName()));
+   }
+
+
+
+   /*******************************************************************************
+    ** What the tool-call log keeps as a call's input, before the service
+    ** redacts it: the model's input, unless the tool's input is not what
+    ** should be kept (a presentation keeps what was shown instead).
+    *******************************************************************************/
+   default Map<String, Object> inputForLog(Map<String, Object> input, AiToolResult result)
+   {
+      return (input);
    }
 
 

@@ -21,6 +21,7 @@ import java.lang.ref.WeakReference;
 import java.net.InetAddress;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -50,8 +51,13 @@ import com.kingsrook.qbits.assistant.rag.RagService;
 import com.kingsrook.qbits.assistant.rag.VectorStore;
 import com.kingsrook.qbits.assistant.scheduled.ScheduledTurn;
 import com.kingsrook.qbits.assistant.tools.KnowledgeTool;
+import com.kingsrook.qbits.assistant.tools.KnowledgeToolFamily;
+import com.kingsrook.qbits.assistant.tools.PresentResultsToolFamily;
+import com.kingsrook.qbits.assistant.tools.UiApiToolFamily;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
+import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadToolFamily;
 import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadTools;
+import com.kingsrook.qbits.assistant.tools.registry.ToolFamily;
 import com.kingsrook.qbits.assistant.tools.registry.ToolRegistry;
 import com.kingsrook.qbits.assistant.uiapi.CoreUiApiGateway;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
@@ -194,11 +200,14 @@ public class AssistantRuntime
       this.bulkLoadTools = new BulkLoadTools(qInstance, dataAccessService, config.getBulkLoadRunner());
       this.attachmentService = new AttachmentService(config.getAttachments(), new UploadRefSource());
       ///////////////////////////////////////////////////////////////////////
-      // every tool, registered once: the families found under the tools   //
-      // package, and the two record-free tools that stay on the kernel    //
+      // every tool, registered once: the QBit's own families, named here, //
+      // and the ones a host or another QBit registered on the config.     //
+      // Nothing is looked for on the classpath                            //
       ///////////////////////////////////////////////////////////////////////
-      this.toolRegistry = ToolRegistry.discover(this, List.of(new KernelToolFamily()));
-      this.toolCalls = new ToolCallService(toolRegistry, store);
+      List<ToolFamily> toolFamilies = new ArrayList<>(ownToolFamilies());
+      toolFamilies.addAll(config.getToolFamilies());
+      this.toolRegistry = ToolRegistry.of(this, toolFamilies);
+      this.toolCalls = new ToolCallService(this, toolRegistry, store);
       this.contextBuilder = new ContextBuilder(config, kernel, toolRegistry).withBudgets(budgetService);
       if(Boolean.TRUE.equals(config.getRegisterShutdownHook()))
       {
@@ -324,6 +333,18 @@ public class AssistantRuntime
    public UiApiToolbox getToolbox()
    {
       return (toolbox);
+   }
+
+
+
+   /*******************************************************************************
+    ** The QBit's own tool families: the complete list. A new family of the
+    ** QBit is added here; one of a host or another QBit is registered with
+    ** AssistantQBitConfig.withToolFamily.
+    *******************************************************************************/
+   public static List<ToolFamily> ownToolFamilies()
+   {
+      return (List.of(new UiApiToolFamily(), new BulkLoadToolFamily(), new KnowledgeToolFamily(), new PresentResultsToolFamily(), new KernelToolFamily()));
    }
 
 

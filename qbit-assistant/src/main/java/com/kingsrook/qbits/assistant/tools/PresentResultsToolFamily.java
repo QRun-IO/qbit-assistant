@@ -18,6 +18,7 @@ package com.kingsrook.qbits.assistant.tools;
 
 
 import java.util.List;
+import java.util.Map;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
 import com.kingsrook.qbits.assistant.tools.registry.AssistantTool;
@@ -28,6 +29,8 @@ import com.kingsrook.qbits.assistant.tools.registry.ToolFamily;
 import com.kingsrook.qbits.assistant.tools.registry.ToolKind;
 import com.kingsrook.qbits.assistant.tools.registry.ToolOffer;
 import com.kingsrook.qbits.assistant.tools.registry.ToolRegistry;
+import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
+import com.kingsrook.qqq.backend.core.actions.ai.AiToolResult;
 
 
 /*******************************************************************************
@@ -126,6 +129,19 @@ public class PresentResultsToolFamily implements ToolFamily
       {
          PresentResultsTool presenter = request.scope().state(PresentResultsTool.class, () -> new PresentResultsTool(runtime.getQInstance()));
          return (ToolCallOutcome.of(presenter.execute(request.context(), request.toolCallId(), request.input())));
+      }
+
+
+
+      /*******************************************************************************
+       ** The log keeps the presentation that was shown (checked and cut to what
+       ** the person may see), never the model's raw input; nothing for a call
+       ** that showed nothing.
+       *******************************************************************************/
+      @Override
+      public Map<String, Object> inputForLog(Map<String, Object> input, AiToolResult result)
+      {
+         return (AiToolOutcome.OK.equals(result.getOutcome()) && result.getRender() != null ? result.getRender() : Map.of());
       }
    }
 }

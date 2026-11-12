@@ -211,7 +211,7 @@ class BulkLoadToolsTest extends BaseAssistantTest
       BulkLoadTools        older   = new BulkLoadTools(qInstance, config.getRuntime().getDataAccessService(), null);
       FakeBulkLoadServer   oldApi  = new FakeBulkLoadServer(false);
       QContext.init(qInstance, AssistantTestFixture.ownerSession(AssistantTestFixture.ADMIN, config));
-      UiApiToolbox.Outcome outcome = older.execute(new UiApiToolbox.Context("s", null, oldApi, null, null), "c", BulkLoadTools.SUGGEST,
+      UiApiToolbox.Outcome outcome = older.execute(new UiApiToolbox.Context("s", null, oldApi, PolicyService.ToolPolicy.defaults(), null), "c", BulkLoadTools.SUGGEST,
          Map.of("tableName", "blog_post", "uploadRef", "up_1"), false);
       assertThat(outcome.getResult().getOutcome()).isEqualTo(AiToolOutcome.ERROR);
       assertThat(outcome.getResult().getModelContent()).contains("does not offer");
