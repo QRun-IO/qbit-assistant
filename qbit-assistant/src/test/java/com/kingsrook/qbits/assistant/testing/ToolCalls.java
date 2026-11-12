@@ -47,7 +47,7 @@ public final class ToolCalls
     *******************************************************************************/
    public static ToolCall call(AssistantQBitConfig config, String person, String toolName, Map<String, Object> input)
    {
-      return (new ToolCall(SignedInPerson.ofSession(AssistantTestFixture.ownerSession(person, config)), "call-1", toolName, input));
+      return (new ToolCall(SignedInPerson.ofSession(config.getRuntime().getQInstance(), AssistantTestFixture.ownerSession(person, config)), "call-1", toolName, input));
    }
 
 

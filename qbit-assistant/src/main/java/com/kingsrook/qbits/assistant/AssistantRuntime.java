@@ -159,11 +159,6 @@ public class AssistantRuntime
       AiExposurePolicy exposurePolicy = new AiExposurePolicy(settings);
       this.dataAccessService = new DataAccessService(qInstance, config, store, exposurePolicy, clock);
       this.profileService = new ProfileService(config, store, clock);
-      this.accessExplainer = new AccessExplainer(qInstance, dataAccessService);
-      this.toolbox = new UiApiToolbox(qInstance, dataAccessService, exposurePolicy, new AiRedactor(settings.getCustomRedactionPatterns()),
-         config.getMaxCellChars() == null ? AiToolKernelSettings.DEFAULT_MAX_CELL_CHARS : config.getMaxCellChars());
-      this.toolbox.withScheduledDeliveryCheck(config.getScheduledDeliveryCheck());
-      this.starterPrompts = new StarterPrompts(toolbox, clock);
       UiApiGateway delegate = config.getUiApiGateway() != null ? config.getUiApiGateway() : new CoreUiApiGateway(this::uiApiBaseUrl, qInstance);
       this.uiApiGateway = new UiApiGateway()
       {
@@ -194,8 +189,13 @@ public class AssistantRuntime
             return (delegate.invoke(call));
          }
       };
+      this.accessExplainer = new AccessExplainer(qInstance, dataAccessService, uiApiGateway);
+      this.toolbox = new UiApiToolbox(qInstance, dataAccessService, exposurePolicy, new AiRedactor(settings.getCustomRedactionPatterns()),
+         config.getMaxCellChars() == null ? AiToolKernelSettings.DEFAULT_MAX_CELL_CHARS : config.getMaxCellChars());
+      this.toolbox.withScheduledDeliveryCheck(config.getScheduledDeliveryCheck());
+      this.starterPrompts = new StarterPrompts(toolbox, clock, uiApiGateway);
       VectorStore vectors = config.getVectorStore() == null ? new InMemoryVectorStore() : config.getVectorStore();
-      this.ragService = new RagService(this, vectors);
+      this.ragService = new RagService(this, vectors, uiApiGateway);
       this.knowledgeTool = new KnowledgeTool(this, ragService, vectors);
       this.bulkLoadTools = new BulkLoadTools(qInstance, dataAccessService, config.getBulkLoadRunner());
       this.attachmentService = new AttachmentService(config.getAttachments(), new UploadRefSource());
@@ -207,7 +207,7 @@ public class AssistantRuntime
       List<ToolFamily> toolFamilies = new ArrayList<>(ownToolFamilies());
       toolFamilies.addAll(config.getToolFamilies());
       this.toolRegistry = ToolRegistry.of(this, toolFamilies);
-      this.toolCalls = new ToolCallService(this, toolRegistry, store);
+      this.toolCalls = new ToolCallService(this, toolRegistry, store, uiApiGateway);
       this.contextBuilder = new ContextBuilder(config, kernel, toolRegistry).withBudgets(budgetService);
       if(Boolean.TRUE.equals(config.getRegisterShutdownHook()))
       {
@@ -333,10 +333,10 @@ public class AssistantRuntime
     ** AssistantQBitConfig.withToolFamily.
     **
     ** Each family is handed the toolbox its tools run. The runtime has no
-    ** getter for a toolbox: outside the tools packages a tool is reached only
-    ** through the registry, and run only by engine.ToolCallService.
+    ** getter for a toolbox, and this list is not public: a tool is run only by
+    ** engine.ToolCallService, which the runtime hands its registry.
     *******************************************************************************/
-   public List<ToolFamily> ownToolFamilies()
+   List<ToolFamily> ownToolFamilies()
    {
       return (List.of(new UiApiToolFamily(toolbox), new BulkLoadToolFamily(bulkLoadTools, toolbox), new KnowledgeToolFamily(knowledgeTool), new PresentResultsToolFamily(), new KernelToolFamily()));
    }
@@ -344,9 +344,11 @@ public class AssistantRuntime
 
 
    /*******************************************************************************
-    ** Every tool the assistant has; the only place a tool is looked up.
+    ** Every tool the assistant has; the only place a tool is looked up. Not
+    ** public: the runtime hands the registry to the tool-call service and the
+    ** context builder, and nothing else reaches a tool.
     *******************************************************************************/
-   public ToolRegistry getToolRegistry()
+   ToolRegistry toolRegistry()
    {
       return (toolRegistry);
    }
@@ -364,9 +366,11 @@ public class AssistantRuntime
 
 
    /*******************************************************************************
-    ** Getter for uiApiGateway
+    ** The gateway the tools call the UI API through. Not public: the runtime
+    ** hands it to the collaborators that call the UI API as the signed-in
+    ** person, and a tool is given it only in the context of a call.
     *******************************************************************************/
-   public UiApiGateway getUiApiGateway()
+   UiApiGateway uiApiGateway()
    {
       return (uiApiGateway);
    }

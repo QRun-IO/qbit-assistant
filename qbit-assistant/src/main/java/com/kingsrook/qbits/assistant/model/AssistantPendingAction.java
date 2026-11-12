@@ -25,12 +25,21 @@ import com.kingsrook.qqq.backend.core.model.data.QRecordEntity;
 
 
 /*******************************************************************************
- ** A write the assistant proposed and the user must confirm. Confirming runs the stored UI API operation with the confirming user's own session; nothing runs before that.
+ ** A change the assistant proposed and the user must confirm. Confirming runs the
+ ** stored UI API operation with the confirming user's own session; nothing runs
+ ** before that.
+ **
+ ** actionKind says what is proposed (see tools.registry.ActionKinds); beforeJson
+ ** holds what the card showed of the record as it was (after the same exposure
+ ** rules as get_record); recordVersion is a digest of the record as the person
+ ** could read it when the change was proposed, never its values, and a confirmed
+ ** update or delete runs only while the record still has that version.
  *******************************************************************************/
 public class AssistantPendingAction extends QRecordEntity
 {
    public static final String TABLE_NAME = "assistant_pending_action";
    public static final String STATUS_PENDING = "PENDING";
+   public static final String STATUS_RUNNING = "RUNNING";
    public static final String STATUS_EXECUTED = "EXECUTED";
    public static final String STATUS_FAILED = "FAILED";
    public static final String STATUS_REJECTED = "REJECTED";
@@ -68,6 +77,15 @@ public class AssistantPendingAction extends QRecordEntity
 
    @QField(isEditable = false)
    private String summary;
+
+   @QField(isEditable = false, maxLength = 64)
+   private String actionKind;
+
+   @QField(isEditable = false)
+   private String beforeJson;
+
+   @QField(isEditable = false, maxLength = 64)
+   private String recordVersion;
 
    @QField(isEditable = false, maxLength = 16)
    private String status;
@@ -647,6 +665,98 @@ public class AssistantPendingAction extends QRecordEntity
    public AssistantPendingAction withModifyDate(Instant modifyDate)
    {
       this.modifyDate = modifyDate;
+      return (this);
+   }
+
+
+   /*******************************************************************************
+    ** Getter for actionKind
+    *******************************************************************************/
+   public String getActionKind()
+   {
+      return (this.actionKind);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for actionKind
+    *******************************************************************************/
+   public void setActionKind(String actionKind)
+   {
+      this.actionKind = actionKind;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for actionKind
+    *******************************************************************************/
+   public AssistantPendingAction withActionKind(String actionKind)
+   {
+      this.actionKind = actionKind;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for beforeJson
+    *******************************************************************************/
+   public String getBeforeJson()
+   {
+      return (this.beforeJson);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for beforeJson
+    *******************************************************************************/
+   public void setBeforeJson(String beforeJson)
+   {
+      this.beforeJson = beforeJson;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for beforeJson
+    *******************************************************************************/
+   public AssistantPendingAction withBeforeJson(String beforeJson)
+   {
+      this.beforeJson = beforeJson;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for recordVersion
+    *******************************************************************************/
+   public String getRecordVersion()
+   {
+      return (this.recordVersion);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for recordVersion
+    *******************************************************************************/
+   public void setRecordVersion(String recordVersion)
+   {
+      this.recordVersion = recordVersion;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for recordVersion
+    *******************************************************************************/
+   public AssistantPendingAction withRecordVersion(String recordVersion)
+   {
+      this.recordVersion = recordVersion;
       return (this);
    }
 

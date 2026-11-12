@@ -22,12 +22,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import com.kingsrook.qbits.assistant.tools.Toolboxes;
+import com.kingsrook.qbits.assistant.RuntimeInternals;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.engine.KernelToolFamily;
 import com.kingsrook.qbits.assistant.engine.PolicyService;
 import com.kingsrook.qbits.assistant.engine.ToolCallService;
+import com.kingsrook.qbits.assistant.engine.ToolCallServiceInternals;
 import com.kingsrook.qbits.assistant.provider.fake.ScriptedModelProvider;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
 import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
@@ -92,7 +95,7 @@ class ToolRegistryTest extends BaseAssistantTest
    @Test
    void everyToolIsRegisteredOnceWithItsKindAndChecks()
    {
-      List<AssistantTool> tools = config.getRuntime().getToolRegistry().tools();
+      List<AssistantTool> tools = RuntimeInternals.registry(config.getRuntime()).tools();
 
       assertThat(tools).extracting(AssistantTool::name).containsExactlyElementsOf(KINDS.keySet());
       for(AssistantTool tool : tools)
@@ -100,11 +103,10 @@ class ToolRegistryTest extends BaseAssistantTest
          assertThat(tool.kind()).as(tool.name()).isEqualTo(KINDS.get(tool.name()));
          assertThat(tool.checks()).as(tool.name()).isNotEmpty().doesNotHaveDuplicates();
          assertThat(tool.checks().contains(ToolCheck.CONFIRMATION)).as(tool.name() + " waits for a confirmation").isEqualTo(tool.kind() == ToolKind.PROPOSE);
-         assertThat(config.getRuntime().getToolRegistry().find(tool.name())).isSameAs(tool);
+         assertThat(RuntimeInternals.registry(config.getRuntime()).find(tool.name())).isSameAs(tool);
       }
-      assertThat(config.getRuntime().getToolRegistry().find("no_such_tool")).isNull();
-      assertThat(config.getRuntime().getToolRegistry().find(null)).isNull();
-      assertThat(config.getRuntime().getToolCalls().getRegistry()).isSameAs(config.getRuntime().getToolRegistry());
+      assertThat(RuntimeInternals.registry(config.getRuntime()).find("no_such_tool")).isNull();
+      assertThat(RuntimeInternals.registry(config.getRuntime()).find(null)).isNull();
    }
 
 
@@ -116,7 +118,7 @@ class ToolRegistryTest extends BaseAssistantTest
    @Test
    void onlyTheFamiliesGivenAreRegistered()
    {
-      ToolRegistry own = ToolRegistry.of(config.getRuntime(), config.getRuntime().ownToolFamilies());
+      ToolRegistry own = ToolRegistry.of(config.getRuntime(), RuntimeInternals.ownToolFamilies(config.getRuntime()));
       assertThat(own.tools()).extracting(AssistantTool::name).containsExactlyElementsOf(KINDS.keySet());
 
       ToolRegistry kernelOnly = ToolRegistry.of(config.getRuntime(), List.of(new KernelToolFamily()));
@@ -136,11 +138,11 @@ class ToolRegistryTest extends BaseAssistantTest
    {
       assertThat(new ClasspathOnlyToolFamily().tools(config.getRuntime())).extracting(AssistantTool::name).containsExactly(ClasspathOnlyToolFamily.NAME);
 
-      assertThat(config.getRuntime().getToolRegistry().find(ClasspathOnlyToolFamily.NAME)).isNull();
-      assertThat(config.getRuntime().getToolRegistry().tools()).extracting(AssistantTool::name).containsExactlyElementsOf(KINDS.keySet());
+      assertThat(RuntimeInternals.registry(config.getRuntime()).find(ClasspathOnlyToolFamily.NAME)).isNull();
+      assertThat(RuntimeInternals.registry(config.getRuntime()).tools()).extracting(AssistantTool::name).containsExactlyElementsOf(KINDS.keySet());
       assertThat(offeredToTheEditor(qInstance, config)).doesNotContain(ClasspathOnlyToolFamily.NAME);
 
-      ToolCallOutcome outcome = config.getRuntime().getToolCalls().execute(ToolCalls.call(config, AssistantTestFixture.EDITOR, ClasspathOnlyToolFamily.NAME, Map.of()), ToolCalls.scope());
+      ToolCallOutcome outcome = ToolCallServiceInternals.execute(config.getRuntime().getToolCalls(), ToolCalls.call(config, AssistantTestFixture.EDITOR, ClasspathOnlyToolFamily.NAME, Map.of()), ToolCalls.scope());
       assertThat(outcome.result().getOutcome()).isEqualTo(AiToolOutcome.INVALID_INPUT);
       assertThat(outcome.result().getSummary()).isEqualTo("Unknown tool");
    }
@@ -161,10 +163,10 @@ class ToolRegistryTest extends BaseAssistantTest
       try
       {
          assertThat(hostConfig.getToolFamilies()).hasSize(1);
-         assertThat(hostConfig.getRuntime().getToolRegistry().tools()).extracting(AssistantTool::name).contains(ClasspathOnlyToolFamily.NAME).containsAll(KINDS.keySet()).hasSize(KINDS.size() + 1);
+         assertThat(RuntimeInternals.registry(hostConfig.getRuntime()).tools()).extracting(AssistantTool::name).contains(ClasspathOnlyToolFamily.NAME).containsAll(KINDS.keySet()).hasSize(KINDS.size() + 1);
          assertThat(offeredToTheEditor(host, hostConfig)).contains(ClasspathOnlyToolFamily.NAME);
 
-         ToolCallOutcome outcome = hostConfig.getRuntime().getToolCalls().execute(ToolCalls.call(hostConfig, AssistantTestFixture.EDITOR, ClasspathOnlyToolFamily.NAME, Map.of()), ToolCalls.scope());
+         ToolCallOutcome outcome = ToolCallServiceInternals.execute(hostConfig.getRuntime().getToolCalls(), ToolCalls.call(hostConfig, AssistantTestFixture.EDITOR, ClasspathOnlyToolFamily.NAME, Map.of()), ToolCalls.scope());
          assertThat(outcome.result().getOutcome()).isEqualTo(AiToolOutcome.OK);
          assertThat(outcome.result().getModelContent()).isEqualTo("ran");
       }
@@ -265,7 +267,7 @@ class ToolRegistryTest extends BaseAssistantTest
    @Test
    void aRegistryRefusesWhatItCannotHold()
    {
-      List<AssistantTool> twice = new ArrayList<>(config.getRuntime().getToolRegistry().tools());
+      List<AssistantTool> twice = new ArrayList<>(RuntimeInternals.registry(config.getRuntime()).tools());
       twice.add(twice.get(0));
       assertThatThrownBy(() -> new ToolRegistry(twice)).isInstanceOf(IllegalStateException.class).hasMessageContaining(twice.get(0).name());
 
@@ -278,7 +280,7 @@ class ToolRegistryTest extends BaseAssistantTest
       assertThatThrownBy(() -> new ToolRegistry(List.of())).isInstanceOf(IllegalStateException.class).hasMessageContaining("no tools");
       assertThatThrownBy(() -> ToolRegistry.of(config.getRuntime(), List.of())).isInstanceOf(IllegalStateException.class).hasMessageContaining("no tools");
 
-      List<ToolFamily> clash = new ArrayList<>(config.getRuntime().ownToolFamilies());
+      List<ToolFamily> clash = new ArrayList<>(RuntimeInternals.ownToolFamilies(config.getRuntime()));
       clash.add(new KernelToolFamily());
       assertThatThrownBy(() -> ToolRegistry.of(config.getRuntime(), clash)).isInstanceOf(IllegalStateException.class).hasMessageContaining("navigate");
    }
@@ -293,7 +295,7 @@ class ToolRegistryTest extends BaseAssistantTest
    void aCallToANameWithoutAToolIsRefused()
    {
       ToolCallService calls   = config.getRuntime().getToolCalls();
-      ToolCallOutcome outcome = calls.execute(ToolCalls.call(config, AssistantTestFixture.EDITOR, "no_such_tool", Map.of()), ToolCalls.scope());
+      ToolCallOutcome outcome = ToolCallServiceInternals.execute(calls, ToolCalls.call(config, AssistantTestFixture.EDITOR, "no_such_tool", Map.of()), ToolCalls.scope());
 
       assertThat(outcome.extras()).isNull();
       assertThat(outcome.result().getOutcome()).isEqualTo(AiToolOutcome.INVALID_INPUT);
@@ -315,9 +317,9 @@ class ToolRegistryTest extends BaseAssistantTest
    {
       for(String name : List.of(UiApiToolbox.LIST_TABLES, AnalysisTools.ANALYZE_RECORDS, BulkLoadTools.LIST, KnowledgeTool.NAME, PresentResultsTool.NAME, "navigate", "no_such_tool"))
       {
-         AssistantTool        tool = config.getRuntime().getToolRegistry().find(name);
+         AssistantTool        tool = RuntimeInternals.registry(config.getRuntime()).find(name);
          UiApiToolbox.Outcome now  = tool == null ? UiApiToolbox.notAWriteTool("call-1", name, "blog_post")
-            : tool.executeConfirmed(new ConfirmedToolCall(AssistantTestFixture.sessionFor(AssistantTestFixture.EDITOR), context(), "call-1", name, "blog_post", "1", Map.of("title", "x"), AssistantTestFixture.EDITOR));
+            : tool.executeConfirmed(new ConfirmedToolCall(AssistantTestFixture.sessionFor(AssistantTestFixture.EDITOR), context(), "call-1", name, "blog_post", "1", Map.of("title", "x"), AssistantTestFixture.EDITOR, null));
 
          assertThat(now.getResult().getOutcome()).as(name).isEqualTo(AiToolOutcome.INVALID_INPUT);
          assertThat(now.getResult().getModelContent()).as(name).isEqualTo("Not a write tool: " + name);
@@ -363,7 +365,7 @@ class ToolRegistryTest extends BaseAssistantTest
     *******************************************************************************/
    private UiApiToolbox.Context context()
    {
-      return (new UiApiToolbox.Context(AssistantTestFixture.EDITOR, "UTC", config.getRuntime().getUiApiGateway(), PolicyService.ToolPolicy.defaults(), null));
+      return (Toolboxes.context(AssistantTestFixture.EDITOR, "UTC", RuntimeInternals.gateway(config.getRuntime()), PolicyService.ToolPolicy.defaults(), null));
    }
 
 

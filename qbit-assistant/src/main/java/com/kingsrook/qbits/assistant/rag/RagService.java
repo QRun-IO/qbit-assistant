@@ -30,6 +30,7 @@ import com.kingsrook.qbits.assistant.engine.PolicyService;
 import com.kingsrook.qbits.assistant.model.AssistantModel;
 import com.kingsrook.qbits.assistant.model.AssistantRagSource;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
+import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
 import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.AiExposure;
@@ -54,6 +55,7 @@ public class RagService
 {
    private final AssistantRuntime runtime;
    private final VectorStore vectors;
+   private final UiApiGateway gateway;
    private final AiExposurePolicy exposure;
    private final UiApiToolbox reader;
    private final EmbeddingService embeddings;
@@ -64,10 +66,11 @@ public class RagService
     ** Reuse get_record's helpers through its public execution path, without
     ** imposing the chat cell-length cap on indexing or snippet boundaries.
     *******************************************************************************/
-   public RagService(AssistantRuntime runtime, VectorStore vectors)
+   public RagService(AssistantRuntime runtime, VectorStore vectors, UiApiGateway gateway)
    {
       this.runtime = runtime;
       this.vectors = vectors;
+      this.gateway = gateway;
       var settings = AssistantRuntime.kernelSettings(runtime.getConfig());
       exposure = new AiExposurePolicy(settings);
       reader = new UiApiToolbox(runtime.getQInstance(), runtime.getDataAccessService(), exposure, new AiRedactor(settings.getCustomRedactionPatterns()), Integer.MAX_VALUE);
@@ -144,8 +147,8 @@ public class RagService
    public UiApiToolbox.Outcome read(UiApiToolbox.Context context, String table, String pk)
    {
       PolicyService.ToolPolicy policy = context.policy();
-      UiApiToolbox.Context internal = new UiApiToolbox.Context(context.sessionUUID(), context.userTimezone(), context.gateway(),
-         new PolicyService.ToolPolicy(Set.of(), policy == null ? 50 : policy.maxRowsPerCall(), policy == null || policy.redactPii()), null, context.credentials(), context.turnId());
+      UiApiToolbox.Context internal = UiApiToolbox.Context.forRead(context.sessionUUID(), context.userTimezone(), context.gateway(),
+         new PolicyService.ToolPolicy(Set.of(), policy == null ? 50 : policy.maxRowsPerCall(), policy == null || policy.redactPii()), context.credentials(), context.turnId());
       return (reader.read(internal, "knowledge-read", UiApiToolbox.GET_RECORD, Map.of("table", table, "id", pk)));
    }
 
@@ -222,7 +225,7 @@ public class RagService
          {
             checkKillSwitch();
             filter.setSkip(skip);
-            UiApiResult page = runtime.getUiApiGateway().invoke(new UiApiCall("POST", "/table/{tableName}/query").withPathParam("tableName", source.getTableName())
+            UiApiResult page = gateway.invoke(new UiApiCall("POST", "/table/{tableName}/query").withPathParam("tableName", source.getTableName())
                .withSessionUUID(context.sessionUUID()).withCredentials(context.credentials()).withUserTimezone(context.userTimezone()).withJsonBody("{\"filter\":" + JsonUtils.toJson(filter) + "}"));
             if(!page.isSuccess())
             {
@@ -378,9 +381,9 @@ public class RagService
    /*******************************************************************************
     ** Current caller context, never a stored or service session.
     *******************************************************************************/
-   public UiApiToolbox.Context context() throws QException
+   UiApiToolbox.Context context() throws QException
    {
-      return (new UiApiToolbox.Context(QContext.getQSession().getUuid(), QContext.getQSession().getValue("userTimezone"), runtime.getUiApiGateway(), runtime.getPolicyService().current(true).tools(), null));
+      return (UiApiToolbox.Context.forRead(QContext.getQSession().getUuid(), QContext.getQSession().getValue("userTimezone"), gateway, runtime.getPolicyService().current(true).tools(), null, null));
    }
 
 

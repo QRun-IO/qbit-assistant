@@ -1105,6 +1105,36 @@ entries:
   summary: The values the assistant proposed to save, in stored form.
   content: |
     Use these read-only details to review the proposed change. Sensitive values may be replaced before storage. A proposal whose parameters were redacted cannot be confirmed.
+- key: table:assistant_pending_action;field:actionKind
+  summary: What kind of change is proposed, which decides how its confirmation card is drawn.
+  content: |
+    record_create, record_update or record_delete for a change to one record; otherwise the name of the tool that proposed it (for example save_analysis).
+- key: table:assistant_pending_action;field:beforeJson
+  summary: What the record held when the change was proposed, as the confirmation card showed it.
+  content: |
+    For an update, the values of the fields being changed; for a delete, the fields the user may see. Values the assistant may not show are left out or masked, as they are when the assistant opens a record. Empty for a new record.
+- key: table:assistant_pending_action;field:recordVersion
+  summary: A fingerprint of the record as it was when the change was proposed.
+  content: |
+    When the user confirms an update or a delete, the record is read again and compared with this fingerprint. If the record changed in the meantime, the change is not made and the user is told. The fingerprint is not the record's values and they cannot be read from it.
+- key: table:assistant_pending_action_claim;slot:help
+  summary: The single decision of a proposed change, kept so that it can only be confirmed or cancelled once.
+  content: |
+    One row is written when a user confirms or cancels a proposed change. Because there can be only one row per proposal, two requests for the same proposal (a double click, two browser tabs, two servers) cannot both run it.
+
+    Rows are created automatically, cannot be edited, and are removed together with their proposal.
+- key: table:assistant_pending_action_claim;section:details
+  summary: Which proposal was decided, by whom and how.
+- key: table:assistant_pending_action_claim;section:dates
+  summary: When the decision was made.
+- key: table:assistant_pending_action_claim;field:pendingActionId
+  summary: The proposed change this decision belongs to.
+- key: table:assistant_pending_action_claim;field:userId
+  summary: The user who confirmed or cancelled the change.
+- key: table:assistant_pending_action_claim;field:decision
+  summary: What was decided for the proposed change.
+  content: |
+    **RUNNING**: the user confirmed it. **REJECTED**: the user cancelled it. **EXPIRED**: the proposal was withdrawn before anybody saw it.
 - key: table:assistant_data_audit;slot:help
   summary: A record of conversations that touched sensitive data or were blocked from reaching a provider.
   content: |

@@ -19,9 +19,16 @@ package com.kingsrook.qbits.assistant.tools;
 
 import java.util.Map;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
+import com.kingsrook.qbits.assistant.RuntimeInternals;
+import com.kingsrook.qbits.assistant.engine.PolicyService;
 import com.kingsrook.qbits.assistant.tools.registry.ToolFamily;
+import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
+import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
+import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolResult;
 import com.kingsrook.qqq.backend.core.actions.ai.DataClassification;
+import com.kingsrook.qqq.backend.core.exceptions.QException;
+import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
 
 
 /*******************************************************************************
@@ -47,7 +54,7 @@ public final class Toolboxes
     *******************************************************************************/
    public static UiApiToolbox data(AssistantRuntime runtime)
    {
-      for(ToolFamily family : runtime.ownToolFamilies())
+      for(ToolFamily family : RuntimeInternals.ownToolFamilies(runtime))
       {
          if(family instanceof UiApiToolFamily dataTools)
          {
@@ -64,7 +71,7 @@ public final class Toolboxes
     *******************************************************************************/
    public static KnowledgeTool knowledge(AssistantRuntime runtime)
    {
-      for(ToolFamily family : runtime.ownToolFamilies())
+      for(ToolFamily family : RuntimeInternals.ownToolFamilies(runtime))
       {
          if(family instanceof KnowledgeToolFamily knowledgeTools)
          {
@@ -93,5 +100,52 @@ public final class Toolboxes
    public static AiToolResult search(AssistantRuntime runtime, UiApiToolbox.Context context, String callId, Map<String, Object> input, DataClassification classification, Integer conversationId, Integer turnId)
    {
       return (knowledge(runtime).execute(context, callId, input, classification, conversationId, turnId));
+   }
+
+
+
+   /*******************************************************************************
+    ** A context as a test makes it. Main code cannot: the context of a tool
+    ** call is the tool-call service's, and one for a read has nowhere to keep
+    ** a proposed change.
+    *******************************************************************************/
+   public static UiApiToolbox.Context context(String sessionUUID, String userTimezone, UiApiGateway gateway, PolicyService.ToolPolicy policy, UiApiToolbox.PendingActions pendingActions,
+      UiApiCredentials credentials, String turnId)
+   {
+      return (new UiApiToolbox.Context(sessionUUID, userTimezone, gateway, policy, pendingActions, credentials, turnId));
+   }
+
+
+
+   /*******************************************************************************
+    ** With the request credentials, outside a turn.
+    *******************************************************************************/
+   public static UiApiToolbox.Context context(String sessionUUID, String userTimezone, UiApiGateway gateway, PolicyService.ToolPolicy policy, UiApiToolbox.PendingActions pendingActions,
+      UiApiCredentials credentials)
+   {
+      return (new UiApiToolbox.Context(sessionUUID, userTimezone, gateway, policy, pendingActions, credentials, null));
+   }
+
+
+
+   /*******************************************************************************
+    ** With the session UUID only.
+    *******************************************************************************/
+   public static UiApiToolbox.Context context(String sessionUUID, String userTimezone, UiApiGateway gateway, PolicyService.ToolPolicy policy, UiApiToolbox.PendingActions pendingActions)
+   {
+      return (new UiApiToolbox.Context(sessionUUID, userTimezone, gateway, policy, pendingActions, null, null));
+   }
+
+
+
+   /*******************************************************************************
+    ** The version of a record as a session can read it now: what a proposed
+    ** update or delete keeps, for a test that stores a pending action itself.
+    *******************************************************************************/
+   public static String recordVersion(AssistantRuntime runtime, String sessionUUID, String tableName, String recordId) throws QException
+   {
+      UiApiResult got = RuntimeInternals.gateway(runtime).invoke(new UiApiCall("GET", "/table/{tableName}/{primaryKey}").withPathParam("tableName", tableName).withPathParam("primaryKey", recordId)
+         .withSessionUUID(sessionUUID));
+      return (UiApiToolbox.recordVersion(tableName, recordId, UiApiToolbox.asMap(UiApiToolbox.asMap(got.json()).get("record"))));
    }
 }

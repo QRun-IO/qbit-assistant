@@ -21,6 +21,7 @@ import java.io.Serializable;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import com.kingsrook.qbits.assistant.RuntimeInternals;
 import com.kingsrook.qbits.assistant.api.AssistantApi;
 import com.kingsrook.qbits.assistant.home.AssistantAccessWidget;
 import com.kingsrook.qbits.assistant.home.AssistantHomeData;
@@ -185,7 +186,7 @@ class ProfilesSkillsAndAccessTest extends BaseAssistantTest
       QContext.init(qInstance, AssistantTestFixture.sessionFor(AssistantTestFixture.ADMIN));
       Map<String, Object> adminPage = only(new AssistantApi(config.getRuntime(), QContext.getQSession()).access("page", null));
       assertThat(verdict(adminPage, "create_record")).containsEntry("allowed", true);
-      String html = AssistantAccessWidget.render(config.getRuntime().getAccessExplainer().explain(config.getRuntime().getUiApiGateway(), AssistantTestFixture.ADMIN,
+      String html = AssistantAccessWidget.render(config.getRuntime().getAccessExplainer().explain(RuntimeInternals.gateway(config.getRuntime()), AssistantTestFixture.ADMIN,
          config.getRuntime().getPolicyService().current(false).tools(), null, null), "Admin", "/app");
       assertThat(html).contains("Page").contains("create_record").contains("Read and write").doesNotContain("<table");
       QContext.clear();

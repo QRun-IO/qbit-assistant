@@ -37,6 +37,7 @@ import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
 import com.kingsrook.qbits.assistant.testing.UiApiTestServer;
 import com.kingsrook.qbits.assistant.tools.FilterLinkBuilder;
 import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
+import com.kingsrook.qbits.assistant.tools.Toolboxes;
 import com.kingsrook.qqq.backend.core.actions.tables.QueryAction;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.model.actions.tables.query.QCriteriaOperator;
@@ -72,6 +73,7 @@ class AssistantAuditAttributionTest extends BaseAssistantTest
       AssistantPendingAction action = store.insert(new AssistantPendingAction().withUserId(AssistantTestFixture.ADMIN).withTurnId(turn.getId())
          .withToolCallId("write-1").withToolName(tool).withTableName("page").withRecordId("12")
          .withParamsJson(JsonUtils.toJson(tool.equals("delete_record") ? Map.of() : Map.of("title", "Assistant changed this page")))
+         .withRecordVersion(tool.equals("create_record") ? null : Toolboxes.recordVersion(config.getRuntime(), AssistantTestFixture.ADMIN, "page", "12"))
          .withStatus(AssistantPendingAction.STATUS_PENDING).withExpiresAt(Instant.now().plusSeconds(600)));
       Map<String, Object> result = new AssistantApi(config.getRuntime(), QContext.getQSession()).confirmAction(action.getId());
       assertThat(result.get("status")).isEqualTo(AssistantPendingAction.STATUS_EXECUTED);

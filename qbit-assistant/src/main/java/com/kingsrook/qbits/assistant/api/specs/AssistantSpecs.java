@@ -64,7 +64,7 @@ import io.javalin.http.HttpStatus;
 public final class AssistantSpecs
 {
    public static final String EXTENSION_NAME    = "assistant";
-   public static final String EXTENSION_VERSION = "1.8.0";
+   public static final String EXTENSION_VERSION = "1.9.0";
    public static final String PREFIX            = "/assistant";
 
 
@@ -99,6 +99,7 @@ public final class AssistantSpecs
          .withSpec(CancelTurnSpec.class)
          .withSpec(ActiveTurnsSpec.class)
          .withSpec(FeedbackSpec.class)
+         .withSpec(ListActionsSpec.class)
          .withSpec(GetActionSpec.class)
          .withSpec(ConfirmActionSpec.class)
          .withSpec(RejectActionSpec.class)
@@ -247,12 +248,21 @@ public final class AssistantSpecs
          "occurredAt", string("ISO-8601 instant.").withFormat("date-time").withNullable(true)));
       rs.put("AssistantClientErrorResponseV1", object("Whether the report was stored: false when the user's reports are over the per-minute limit (still 202).",
          "accepted", bool(null)));
-      rs.put("AssistantActionV1", object("A write the assistant proposed and its state.",
+      rs.put("AssistantActionV1", object("A change the assistant proposed and its state.",
          "id", integer(null), "status", string("PENDING, RUNNING, EXECUTED, FAILED, REJECTED or EXPIRED."), "toolName", string(null), "tableName", string(null),
          "recordId", string(null).withNullable(true), "summary", string(null), "httpStatus", integer("The UI API status of the write.").withNullable(true),
          "resultSummary", string(null).withNullable(true), "expiresAt", string(null).withNullable(true),
+         "actionKind", string("What is proposed: record_create, record_update, record_delete, or the proposing tool's name. A client draws its plain card for a kind it does not know.").withNullable(true),
+         "conversationId", integer("The conversation the change was proposed in, if any.").withNullable(true),
+         "createdAt", string("ISO-8601.").withNullable(true), "decidedAt", string("ISO-8601.").withNullable(true),
+         "tableLabel", string("A record change: the table's label.").withNullable(true),
+         "recordHref", string("A record change to an existing record: its /app link.").withNullable(true),
+         "changes", array(freeObject("A record create or update, one per field written: field, label, value (after) and, for an update, before (the value when the change was proposed, as the user may see it)."), null).withNullable(true),
+         "before", array(freeObject("A record delete, one per field the user may see: field, label, value (when the delete was proposed)."), null).withNullable(true),
          "outcome", string("After a confirm: the tool outcome.").withNullable(true), "message", string("After a confirm: what happened.").withNullable(true),
          "href", string("After a confirm: the written record's /app link.").withNullable(true)));
+      rs.put("AssistantActionListResponseV1", object("The user's own pending actions, newest first.",
+         "actions", array(ref("AssistantActionV1"), null)));
       rs.put("AssistantAccessResponseV1", object("Explain access: per table, the user's UI permissions, the assistant's data access, and each tool's verdict.",
          "tables", array(freeObject("table, label, dataAccess, dataAccessSource, ui {visible, read, insert, edit, delete}, operations [{tool, operation, allowed, reason}]."), null)));
       rs.put("AssistantActiveTurnsResponseV1", object("The caller's active runs, newest first; stale leases are reaped.",
@@ -435,8 +445,7 @@ public final class AssistantSpecs
          // credentials of that same request                                  //
          ///////////////////////////////////////////////////////////////////////
          QSession     session = QContext.getQSession();
-         AssistantApi api     = session == null ? new AssistantApi(runtime, (QSession) null)
-            : new AssistantApi(runtime, context == null ? SignedInPerson.ofSession(session) : SignedInPerson.ofRequest(context));
+         AssistantApi api     = session == null || context == null ? new AssistantApi(runtime, session) : new AssistantApi(runtime, SignedInPerson.ofRequest(context));
          return (handle(api, input));
       }
 
@@ -1260,6 +1269,69 @@ public final class AssistantSpecs
       protected HttpStatus successStatus()
       {
          return (HttpStatus.NO_CONTENT);
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** GET /assistant/actions
+    *******************************************************************************/
+   public static class ListActionsSpec extends AssistantJsonSpec
+   {
+      @Override
+      protected HttpMethod method()
+      {
+         return (HttpMethod.GET);
+      }
+
+
+
+      @Override
+      protected String path()
+      {
+         return (PREFIX + "/actions");
+      }
+
+
+
+      @Override
+      protected String summary()
+      {
+         return ("The user's own pending actions");
+      }
+
+
+
+      @Override
+      public List<Parameter> defineRequestParameters()
+      {
+         return (List.of(queryParam("status", Type.STRING, "Only actions of this status: PENDING for the ones still waiting for the user. Every status by default."),
+            queryParam("conversationId", Type.INTEGER, "Only the actions proposed in this conversation.")));
+      }
+
+
+
+      @Override
+      protected String getResponseSchemaName()
+      {
+         return ("AssistantActionListResponseV1");
+      }
+
+
+
+      @Override
+      protected Object handle(AssistantApi api, JsonInput input) throws Exception
+      {
+         String conversationId = input.getQueryParam("conversationId");
+         try
+         {
+            return (api.listActions(input.getQueryParam("status"), StringUtils.hasContent(conversationId) ? Integer.valueOf(conversationId.trim()) : null));
+         }
+         catch(NumberFormatException e)
+         {
+            throw (new QBadRequestException("conversationId must be a number."));
+         }
       }
    }
 
