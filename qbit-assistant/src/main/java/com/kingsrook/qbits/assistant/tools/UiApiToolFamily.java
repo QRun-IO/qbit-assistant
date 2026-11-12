@@ -21,8 +21,14 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
+import com.kingsrook.qbits.assistant.access.AccessExplainer;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
 import com.kingsrook.qbits.assistant.tools.registry.AssistantTool;
 import com.kingsrook.qbits.assistant.tools.registry.ConfirmedToolCall;
@@ -33,6 +39,11 @@ import com.kingsrook.qbits.assistant.tools.registry.ToolFamily;
 import com.kingsrook.qbits.assistant.tools.registry.ToolKind;
 import com.kingsrook.qbits.assistant.tools.registry.ToolOffer;
 import com.kingsrook.qbits.assistant.tools.registry.ToolRegistry;
+import com.kingsrook.qqq.backend.core.context.QContext;
+import com.kingsrook.qqq.backend.core.logging.QLogger;
+import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
+import com.kingsrook.qqq.backend.core.model.session.QSession;
+import static com.kingsrook.qqq.backend.core.logging.LogUtils.logPair;
 import static com.kingsrook.qbits.assistant.tools.registry.ToolCheck.CONFIRMATION;
 import static com.kingsrook.qbits.assistant.tools.registry.ToolCheck.DATA_ACCESS;
 import static com.kingsrook.qbits.assistant.tools.registry.ToolCheck.FIELD_EXPOSURE;
@@ -49,6 +60,10 @@ import static com.kingsrook.qbits.assistant.tools.registry.ToolCheck.TOOL_SWITCH
  *******************************************************************************/
 public class UiApiToolFamily implements ToolFamily
 {
+   private static final QLogger LOG = QLogger.getLogger(UiApiToolFamily.class);
+
+   private static final Object WRITABLE_TABLES = new Object();
+
    private static final List<ToolCheck> READ_THEN_EXPOSE  = List.of(TOOL_SWITCH, SPECD_OPERATION, DATA_ACCESS, PERSON_PERMISSIONS, FIELD_EXPOSURE);
    private static final List<ToolCheck> EXPOSE_THEN_READ  = List.of(TOOL_SWITCH, SPECD_OPERATION, DATA_ACCESS, FIELD_EXPOSURE, PERSON_PERMISSIONS);
    private static final List<ToolCheck> PROPOSED_WRITE    = List.of(TOOL_SWITCH, SPECD_OPERATION, DATA_ACCESS, FIELD_EXPOSURE, CONFIRMATION, PERSON_PERMISSIONS);
@@ -82,6 +97,75 @@ public class UiApiToolFamily implements ToolFamily
    public UiApiToolFamily(UiApiToolbox toolbox)
    {
       this.toolbox = toolbox;
+   }
+
+
+
+   /*******************************************************************************
+    ** The tables the person of an offer may change through the assistant now:
+    ** those the UI API says that person may create, edit or delete records in
+    ** (GET /metaData, asked as the person: the answer the screens get) and
+    ** whose data access allows writes. Worked out once per offer.
+    **
+    ** The write tools are offered to a person only when this is not empty, so
+    ** they follow the person's own permissions with no settings row, and a
+    ** person who may change nothing is not offered them. When the UI API
+    ** cannot be asked, or does not answer within the time one tool call may
+    ** take (toolCallTimeoutSeconds), the answer is "none": no write tool is
+    ** offered, and the question never holds up the answer it is asked for.
+    *******************************************************************************/
+   public static Set<String> writableTables(AssistantRuntime runtime, ToolOffer offer)
+   {
+      return (offer.once(WRITABLE_TABLES, () ->
+      {
+         Set<String> writable = new TreeSet<>();
+         if(offer.session() == null || offer.session().getUuid() == null)
+         {
+            return (writable);
+         }
+         Future<List<AccessExplainer.TableAccess>> asked = null;
+         try
+         {
+            QInstance instance = QContext.getQInstance() == null ? runtime.getQInstance() : QContext.getQInstance();
+            QSession  session  = QContext.getQSession() == null ? offer.session() : QContext.getQSession();
+            Integer   seconds  = runtime.getConfig().getToolCallTimeoutSeconds();
+            asked = runtime.getExecutor().submit(() ->
+            {
+               QContext.init(instance, session);
+               try
+               {
+                  return (runtime.getAccessExplainer().explain(offer.session().getUuid(), offer.credentials(), offer.policy(), null, null, offer.turnId()));
+               }
+               finally
+               {
+                  QContext.clear();
+               }
+            });
+            for(AccessExplainer.TableAccess table : asked.get(seconds == null ? 60 : seconds, TimeUnit.SECONDS))
+            {
+               if(table.mode().allowsWrite() && table.uiVisible() && (table.uiInsert() || table.uiEdit() || table.uiDelete()))
+               {
+                  writable.add(table.table());
+               }
+            }
+         }
+         catch(InterruptedException e)
+         {
+            Thread.currentThread().interrupt();
+            asked.cancel(true);
+            writable.clear();
+         }
+         catch(TimeoutException | ExecutionException | RuntimeException e)
+         {
+            if(asked != null)
+            {
+               asked.cancel(true);
+            }
+            LOG.warn("Could not ask the UI API what the person may change; offering no write tool (fail closed)", logPair("errorClass", e.getClass().getSimpleName()));
+            writable.clear();
+         }
+         return (writable);
+      }));
    }
 
 
@@ -173,9 +257,9 @@ public class UiApiToolFamily implements ToolFamily
 
 
       /*******************************************************************************
-       ** The toolbox's definitions for the policy are built once per offer (write
-       ** tools only when some table allows writes), as they were for the chat's
-       ** tool list.
+       ** The toolbox's definitions for the policy are built once per offer (the
+       ** write tools only when the person may change some table: see
+       ** {@link UiApiToolFamily#writableTables}).
        *******************************************************************************/
       @Override
       public ModelToolDefinition definition(ToolOffer offer)
@@ -183,7 +267,12 @@ public class UiApiToolFamily implements ToolFamily
          Map<String, ModelToolDefinition> offered = offer.once(UiApiToolFamily.class, () ->
          {
             Map<String, ModelToolDefinition> byName = new HashMap<>();
-            for(ModelToolDefinition definition : toolbox.definitions(offer.policy(), toolbox.anyWritableTable()))
+            ///////////////////////////////////////////////////////////////////
+            // what the person may change is asked only when the policy lets //
+            // a tool that needs the answer be offered at all                //
+            ///////////////////////////////////////////////////////////////////
+            boolean asks = offer.allows(AnalysisTools.SAVE_ANALYSIS) || UiApiToolbox.WRITE_TOOLS.stream().anyMatch(offer::allows);
+            for(ModelToolDefinition definition : toolbox.definitions(offer.policy(), asks ? writableTables(runtime, offer) : Set.of()))
             {
                byName.put(definition.getName(), definition.withStrict(ToolRegistry.isStrict(runtime.getConfig(), definition.getName(), true)));
             }

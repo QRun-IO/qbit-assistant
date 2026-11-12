@@ -46,6 +46,10 @@ import static com.kingsrook.qqq.backend.core.logging.LogUtils.logPair;
  ** - finalizes abandoned runs (still RUNNING past the hard stream limit, e.g.
  **   after a pod restart nobody looked at) as interrupted;
  ** - deletes client error reports older than toolResultRetentionDays;
+ ** - ends the confirmed changes that were left RUNNING (the server stopped
+ **   while one ran) as FAILED, with "outcome unknown, check the record" and a
+ **   tool-call log row, so that none stays RUNNING for ever and what it stored
+ **   of the record is removed with the rest;
  ** - deletes pending actions older than approvalRetentionDays that were
  **   decided or have lapsed, whether or not they belong to a conversation
  **   (one in a conversation also goes when its conversation does).
@@ -70,7 +74,7 @@ public class AssistantRetentionStep implements BackendStep
       {
          throw (new QException("The assistant QBit is not configured in this instance."));
       }
-      Result result = purge(runtime.getConfig(), runtime.getStore(), runtime.getClock().instant());
+      Result result = purge(runtime, runtime.getClock().instant());
       output.addValue("conversationsDeleted", result.conversationsDeleted());
       output.addValue("toolResultsCleared", result.toolResultsCleared());
       output.addValue("turnEventsDeleted", result.turnEventsDeleted());
@@ -78,6 +82,7 @@ public class AssistantRetentionStep implements BackendStep
       output.addValue("turnsFinalized", result.turnsFinalized());
       output.addValue("clientErrorsDeleted", result.clientErrorsDeleted());
       output.addValue("pendingActionsDeleted", result.pendingActionsDeleted());
+      output.addValue("pendingActionsFailed", result.pendingActionsFailed());
    }
 
 
@@ -85,14 +90,32 @@ public class AssistantRetentionStep implements BackendStep
    /*******************************************************************************
     ** What was purged.
     *******************************************************************************/
-   public record Result(int conversationsDeleted, int toolResultsCleared, int turnEventsDeleted, int messagesStripped, int turnsFinalized, int clientErrorsDeleted, int pendingActionsDeleted)
+   public record Result(int conversationsDeleted, int toolResultsCleared, int turnEventsDeleted, int messagesStripped, int turnsFinalized, int clientErrorsDeleted, int pendingActionsDeleted,
+                        int pendingActionsFailed)
    {
    }
 
 
 
    /*******************************************************************************
-    ** Purge relative to `now`.
+    ** The whole retention run relative to `now`: first the confirmed changes
+    ** left RUNNING are ended as FAILED (the tool-call service does it, and
+    ** writes each one's log row), then everything else is purged, so an action
+    ** that was left RUNNING is removed like any other once it is old enough.
+    *******************************************************************************/
+   public static Result purge(AssistantRuntime runtime, Instant now) throws QException
+   {
+      int    failed = runtime.getToolCalls().failAbandonedActions(now);
+      Result purged = purge(runtime.getConfig(), runtime.getStore(), now);
+      return (new Result(purged.conversationsDeleted(), purged.toolResultsCleared(), purged.turnEventsDeleted(), purged.messagesStripped(), purged.turnsFinalized(),
+         purged.clientErrorsDeleted(), purged.pendingActionsDeleted(), failed));
+   }
+
+
+
+   /*******************************************************************************
+    ** Purge relative to `now`: everything but ending the confirmed changes left
+    ** RUNNING, which needs the runtime (see the other purge).
     *******************************************************************************/
    public static Result purge(AssistantQBitConfig config, AssistantStore store, Instant now) throws QException
    {
@@ -203,7 +226,7 @@ public class AssistantRetentionStep implements BackendStep
       LOG.info("Assistant retention ran", logPair("conversationsDeleted", deleted), logPair("toolResultsCleared", cleared),
          logPair("turnEventsDeleted", eventsDeleted), logPair("messagesStripped", messagesStripped), logPair("turnsFinalized", turnsFinalized),
          logPair("clientErrorsDeleted", clientErrorsDeleted), logPair("pendingActionsDeleted", pendingActionsDeleted));
-      return (new Result(deleted, cleared, eventsDeleted, messagesStripped, turnsFinalized, clientErrorsDeleted, pendingActionsDeleted));
+      return (new Result(deleted, cleared, eventsDeleted, messagesStripped, turnsFinalized, clientErrorsDeleted, pendingActionsDeleted, 0));
    }
 
 }

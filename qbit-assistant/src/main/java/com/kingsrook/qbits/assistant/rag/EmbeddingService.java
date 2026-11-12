@@ -126,6 +126,10 @@ public class EmbeddingService
       {
          throw (new QException("The assistant kill switch is on; embeddings were not sent."));
       }
+      if(!runtime.getBudgetService().limitInForce(userId, active, policy.budgets()))
+      {
+         throw (new QException("No spending limit is in force; embeddings were not sent. An administrator must set or switch on a budget."));
+      }
       if(budget.stopped() || !Objects.equals(active.model(), budget.active().model()) || !Objects.equals(active.providerId(), budget.active().providerId())
          || runtime.getPolicyService().checkConfiguredBudget(policy, userId, 0, 0).hardExceeded()
          || (cap != null && runtime.getProviderService().monthToDateCostMicros(active.providerId()) >= cap))

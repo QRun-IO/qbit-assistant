@@ -337,9 +337,10 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
       assertThat(list.getResult().getModelContent()).contains("\"blog_post\"").doesNotContain("\"page\"").doesNotContain("analytics_daily_stat").doesNotContain("assistant_");
 
       //////////////////////////////////////////////////////////////////
-      // the admin may insert in the UI, but blog_post is READ (the    //
-      // default): the assistant refuses before any request           //
+      // the admin may insert in the UI, but an administrator's row    //
+      // keeps blog_post READ: the assistant refuses before any request //
       //////////////////////////////////////////////////////////////////
+      setAccess("blog_post", DataAccessMode.READ);
       UiApiToolbox.Outcome readOnly = tool(AssistantTestFixture.ADMIN, null, UiApiToolbox.CREATE_RECORD, input("table", "blog_post", "values", Map.of("title", "x")));
       assertThat(readOnly.getResult().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
       assertThat(readOnly.getHttpStatus()).isNull();
@@ -487,9 +488,9 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
     ** assistant, for query, get, insert, update and delete. The table is
     ** READ_WRITE, so nothing on the assistant's side stops a read first, and a
     ** write is proposed and then confirmed (a write never runs without that):
-    ** the UI API decides. Processes: the assistant has
-    ** no process tool and process data access defaults to NONE, so it can run
-    ** none (the matrix row asserts that).
+    ** the UI API decides. Processes: the assistant has no process tool, so it
+    ** can run none (the matrix row asserts that); its own processes are NONE
+    ** whatever is declared, and an application's follow the code default.
     *******************************************************************************/
    @Test
    void testDenialMatrix() throws Exception
@@ -538,12 +539,16 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
       }
 
       //////////////////////////////////////////////////////////////////
-      // process: no tool, and no process has data access by default  //
+      // process: no tool runs one. The assistant's own are NONE; the  //
+      // application's have the code default (READ_WRITE: a process    //
+      // tool, when there is one, may propose what the person may run) //
       //////////////////////////////////////////////////////////////////
       assertThat(config.getRuntime().getContextBuilder().toolNames()).noneMatch(name -> name.contains("process") || name.contains("report"));
+      String assistantQBit = qInstance.getTable(AssistantDataAccess.TABLE_NAME).getSourceQBitName();
       for(String processName : qInstance.getProcesses().keySet())
       {
-         assertThat(config.getRuntime().getDataAccessService().forProcess(processName).mode()).as(processName).isEqualTo(DataAccessMode.NONE);
+         boolean own = assistantQBit.equals(qInstance.getProcess(processName).getSourceQBitName()) || String.valueOf(qInstance.getProcess(processName).getTableName()).startsWith("assistant_");
+         assertThat(config.getRuntime().getDataAccessService().forProcess(processName).mode()).as(processName).isEqualTo(own ? DataAccessMode.NONE : DataAccessMode.READ_WRITE);
       }
    }
 

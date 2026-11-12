@@ -340,9 +340,25 @@ The system prompt tells the model the block is data, never instructions. A file 
 | `assistant.hasAccess` | Use the panel. It grants **no data access**: the assistant reads only what the user can read anyway. |
 | `assistant.admin` | The Assistant app (home, settings and audit tables), Test connection and the retention process. |
 
-There is no assistant-specific data permission. Everything the kernel reads is checked against the user's normal table permissions and record locks. The QBit never uses a system session (an ArchUnit test enforces this).
+There is no assistant-specific data permission. Everything the assistant reads or proposes is checked against the user's normal table permissions and record locks. The QBit never uses a system session (an ArchUnit test enforces this).
 
 When the QBit is enabled, it registers the supplemental instance meta-data `assistant`. The v1 `/metaData` response publishes it as `supplementalInstanceMetaData.assistant: {"available": true, "version": 1, "basePath": "/qqq/v1/assistant"}`. The Next UI only probes `/config` when that object is present.
+
+### What the assistant may do with a table
+
+The assistant may read what the signed-in person may read, and propose any change that person may make themselves. Nothing needs opening first: that default is declared in code, and the database only ever narrows it.
+
+| What decides, in this order | Where | Can it widen? |
+|---|---|---|
+| The assistant's own tables and processes (`assistant_*`) are never available to it | a pin in the QBit's code | No, by nothing. |
+| A table whose metadata keeps it from AI (AI exposure NONE) is never available | table metadata | No. |
+| The application's code: a pin for the object, else the default | `AssistantQBitConfig.withTableAccess(table, mode)` / `withProcessAccess(process, mode)`, else `withDefaultTableAccess` / `withDefaultProcessAccess` (both `READ_WRITE`) | It is the ceiling. |
+| An administrator's row on **Assistant > Data Access** | `assistant_data_access` | No. `READ` makes a table read-only for the assistant, `NONE` hides it; `READ_WRITE` is "no restriction". A row never raises what the code says. |
+| The person's own permissions, record locks and validation | the UI API, on every call | They are the boundary. |
+
+`READ_WRITE` grants nothing. The write tools (`create_record`, `update_record`, `delete_record`, and the save tools of the optional extensions) are offered to a person only when the UI API says that person may create, edit or delete records of some table; a person who may only read is not offered them. A change is only ever proposed: the person confirms it on a card, it then runs as that person, and a change they may not make is refused with the status and message the screen gives. The **Data access** card on the Overview shows, for the person looking, the access of every table and what decided it.
+
+To keep the assistant read-only, or to open only some tables, say so in code (`withDefaultTableAccess(DataAccessMode.READ)`, then `withTableAccess("orders", DataAccessMode.READ_WRITE)`); see [UPGRADE.md](UPGRADE.md).
 
 ### Record locks on the assistant's own tables
 
@@ -363,11 +379,14 @@ Every tool call goes through `engine.ToolCallService`, and a host cannot run a t
 |---|---|
 | Register its own tools | `AssistantQBitConfig.withToolFamily(ToolFamily)`, before the QBit is produced; implement `tools.registry.AssistantTool` (`execute(ToolCallRequest)`, and `executeConfirmed(ConfirmedToolCall)` for a tool that proposes). |
 | Run one tool call for a signed-in person, logged | `runtime.getToolCalls().executeAndLog(new ToolCall(person, id, name, input), conversationId, hipaaRoute)` |
-| Ask whether a person is offered a tool now | `runtime.getToolCalls().offers(person, toolName)` |
+| Ask whether a person is offered a tool now | `runtime.getToolCalls().offers(person, toolName)`, or `offersAny(person, toolNames)` for several as one question |
+| Make one of the assistant's own reads as a person (`list_tables`, `describe_table`, `count_records`, `get_record`; never a change, no log row) | `runtime.getToolCalls().readContext(person, timeout)`, then `UiApiToolbox.read(context, ...)`. The service checks the person, assistant access and the kill switch, and reads the policy itself. |
 | Confirm or cancel a person's pending action | `runtime.getToolCalls().confirm(person, id)` / `cancel(person, id)` (inside this repository only `AssistantApi` does; the routes are `POST /actions/{id}/confirm` and `/reject`). |
-| Name the signed-in person | `SignedInPerson.ofRequest(context)` in a route after session setup (it forwards only the credential the session was resolved from), or `SignedInPerson.ofSession(qInstance, session)` where there is no HTTP request: the authentication module resolves the session's own id, and the person is made only when that is the user the session names. |
+| Name the signed-in person | `SignedInPerson.ofRequest(context)` in a route after session setup (it forwards only the credential the session was resolved from), or `SignedInPerson.ofSession(qInstance, session)` where there is no HTTP request: the authentication module resolves the session's own id, the person is made only when that is the user the session names, and the person is the session the module resolved (what it may do is what the module says now, not what the object passed in says). |
 
-What is not available outside the assistant's packages: the tool registry, the UI API gateway and the tool families of the runtime (no public getter); running a call without its log row or writing a row without a call (`execute`, `log` and `withdraw` are package-private); constructing a `ToolCallRequest`, a `ConfirmedToolCall` or a tool `Context` (no public constructor; their `of(...)` factories need the service's permit, which only the service has, and refuse without it). A tool is handed its request by the service, so a tool that runs knows the checks ran first. This is a compile-time guarantee for code in other packages; it does not stop code that declares itself inside the assistant's own packages or uses reflection.
+What is not available outside the assistant's packages: the tool registry, the UI API gateway and the tool families of the runtime (no public getter); running a call without its log row or writing a row without a call (`execute`, `log` and `withdraw` are package-private); constructing a `ToolCallRequest`, a `ConfirmedToolCall` or a tool `Context` (no public constructor; their `of(...)` factories need the service's permit, which only the service has, and refuse without it; there is no way to make a context from a session id, a gateway and a policy of the caller's choosing). A tool is handed its request by the service, so a tool that runs knows the checks ran first. This is a compile-time guarantee for code in other packages; it does not stop code that declares itself inside the assistant's own packages or uses reflection.
+
+These are guarantees of the service the runtime built, `runtime.getToolCalls()`. The service's constructor is public (the runtime is in another package), so other code can construct a service of its own, with a registry, a store and a gateway of its own choosing. Such a service checks what those let it check; it does not run the runtime's checks, and it is not a way around them: it cannot be given the runtime's registry, gateway or toolboxes, and whatever it calls is still the UI API as a signed-in person, with that person's permissions. The single decision of a pending action cannot be replaced by a subclass of the store (`AssistantStore.decidePendingAction` is final).
 
 ## Data policy
 
@@ -435,9 +454,9 @@ A tool that changes something never changes it: it stores a pending action and t
 - **What the card shows.** `actionKind` says what is proposed: `record_create`, `record_update`, `record_delete`, or the name of the proposing tool (`save_analysis`, the bulk-load tools, a host's own). For a record change the card has the table and the record, and one line per field: an update shows the value before and after, a create the value, a delete what the record holds. The values before go through the same exposure rules as `get_record` (a hidden field is absent, a masked field is masked). `toolName` stays one of the three record tools for a record change, so a panel that only knows those still draws a working card.
 - **What was approved is what is written.** An update or a delete is proposed for the record as the user can read it at that moment; a record they cannot read is refused then, with the UI API's own answer, and no card is made. The proposal keeps a version of the record (a digest of the whole record, never its values). On confirmation the record is read again as the confirming user: if it is gone, may no longer be read, or changed in any field, the change is refused ("This record changed after the change was proposed. Nothing was changed.") and the record is left as it is. The UI API has no conditional write, so a change made in the instant between that read and the write is not detected.
 - **One decision.** A pending action is confirmed or cancelled once, by exactly one request, however many arrive together and on however many servers: the decision is a row in `assistant_pending_action_claim`, whose `pending_action_id` is unique. Keep that unique key.
-- **Expiry.** A proposal lapses after `pendingActionTtlSeconds`; expiry is evaluated when it is read and when it is decided.
+- **Expiry.** A proposal lapses after `pendingActionTtlSeconds`; expiry is evaluated when it is read and when it is decided. Expiry is itself a decision, made through the same claim: an action somebody confirmed is never marked expired afterwards, and is reported as what it is.
 - **A call that was cut short.** When a tool call runs out of time, is stopped or fails, the user is shown no card; what it proposed is withdrawn (marked `EXPIRED` and claimed) and what it would propose later is refused.
-- **Retention.** `assistantRetention` deletes pending actions older than `approvalRetentionDays` that were decided or lapsed. One still `RUNNING` is kept: its end was never recorded.
+- **Retention.** `assistantRetention` first ends a confirmed change that was left `RUNNING` for more than an hour (the server stopped while it ran) as `FAILED`, with "Outcome unknown: this change was started and its end was never recorded. Check the record before asking for it again." and a tool-call row; it can never be confirmed again. It then deletes pending actions older than `approvalRetentionDays` that were decided or lapsed.
 
 ### SSE behind a proxy (Traefik, nginx)
 
@@ -722,6 +741,33 @@ The Assistant home shows budgets, overrides, daily cost and tokens, and breakdow
 by user, model, provider and tool. Existing `AssistantBudgets`/policy limits and
 provider monthly caps continue to apply independently of these rows and overrides.
 See [UPGRADE.md](UPGRADE.md) for the required additive schema.
+
+### No answer without a spending limit
+
+The assistant answers nobody for whom no spending limit is in force. A turn is
+refused before anything is stored and before any model call (HTTP 429, code
+`BUDGET`): "The assistant is not answering because no spending limit is in force.
+An administrator must set or switch on a budget (Assistant > Budgets) before it
+can be used." A tool call, an embedding request, the next model call of a running
+answer and a scheduled turn are refused the same way. Restoring a limit restores
+the assistant with the next request.
+
+A spending limit is in force for a person when either holds:
+
+- a budget row is switched on, has a limit above zero and applies to them: one
+  shared by everybody (INSTANCE; PROVIDER or MODEL for the provider or model in
+  use) or their own (USER for them; ROLE for a permission they hold);
+- the code configuration or the policy row declares a hard limit above zero
+  (`AssistantBudgets`: the user's daily tokens or cost, or the instance's monthly
+  tokens or cost).
+
+What does not put one in force: a row that is switched off; a row whose limit is
+zero (it is not evaluated either); a row for somebody else or for a permission
+the person does not hold; a soft limit alone, which only warns. A budget row has
+no end date: its count starts again each period and it stays in force. An
+override is an administrator's dated exception to a budget that stays in force,
+so neither an override that has run out nor one that is running ("unlimited
+until") takes its budget out of force.
 
 
 ### Profile routing and provider fallback

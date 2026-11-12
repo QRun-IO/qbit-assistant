@@ -17,9 +17,12 @@
 package com.kingsrook.qbits.assistant.engine;
 
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -59,6 +62,7 @@ import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
 import com.kingsrook.qqq.backend.core.model.session.QSession;
 import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 import com.kingsrook.qqq.backend.core.utils.StringUtils;
+import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
 import static com.kingsrook.qqq.backend.core.logging.LogUtils.logPair;
 
 
@@ -89,6 +93,10 @@ import static com.kingsrook.qqq.backend.core.logging.LogUtils.logPair;
  **   the rows in call order afterwards and withdraws what a call it cut short
  **   proposed. They are package-private: no class outside this package can
  **   run a call without its row.
+ ** - {@link #readContext(SignedInPerson, Duration)}: the context of a read
+ **   the assistant makes for itself (the starter prompts, the knowledge
+ **   index), for a person the service checked. It runs no tool of a model and
+ **   can only read.
  **
  ** What the service does itself on every call, in this order, before the tool
  ** is reached (so a refusal happens before any data action):
@@ -107,14 +115,15 @@ import static com.kingsrook.qqq.backend.core.logging.LogUtils.logPair;
  **    scheduled task's conversation, as the chat does). A policy that cannot
  **    be read refuses. A host with no policy row has the defaults declared in
  **    code: the row can only narrow them.
- ** 6. the hard budget (the policy's hard limits, and a budget that has stopped
- **    the person), on every call. It only reads: no budget event, no alert,
- **    nothing charged, and the chat's warning notice is left for the model
- **    call that reports it.
+ ** 6. the hard budget, on every call: that a spending limit is in force for
+ **    the person at all (BudgetService.limitInForce; with none the call is
+ **    refused), then the policy's hard limits and a budget that has stopped
+ **    the person. It only reads: no budget event, no alert, nothing charged,
+ **    and the chat's warning notice is left for the model call that reports it.
  ** 7. the offer: the tool is one this person is offered now under that policy
- **    (not switched off and, for a write or a bulk-load tool, with the
- **    writable table or the profiles it needs). A name the registry does not
- **    have is refused the same way.
+ **    (not switched off and, for a write or a bulk-load tool, with a table the
+ **    person may change themselves, or the profiles it needs). A name the
+ **    registry does not have is refused the same way.
  ** Then the registry's tool runs with a context the service built (the
  ** runtime's gateway, the person's own session and credentials, the policy
  ** from step 5, the service's own pending-action store) and applies its own
@@ -160,6 +169,16 @@ public class ToolCallService
 
    static final String WITHDRAWN_SUMMARY = "The step that proposed this was stopped before it was shown; nothing changed.";
 
+   ///////////////////////////////////////////////////////////////////////////
+   // a confirmed change is one UI API call (or the start of a job): one     //
+   // still RUNNING this long after it was claimed was cut off by a server   //
+   // that stopped, and nobody will ever record how it ended                 //
+   ///////////////////////////////////////////////////////////////////////////
+   public static final Duration ABANDONED_AFTER   = Duration.ofHours(1);
+   public static final String   ABANDONED_SUMMARY = "Outcome unknown: this change was started and its end was never recorded. Check the record before asking for it again.";
+
+   private static final int ABANDONED_BATCH = 200;
+
    private static final Permit PERMIT = new Permit();
 
    private final AssistantRuntime runtime;
@@ -174,6 +193,16 @@ public class ToolCallService
     ** The runtime is still being constructed here: its collaborators are asked
     ** for when a call arrives. The registry and the gateway are handed over by
     ** the runtime, which has no public getter for either.
+    **
+    ** What this class guarantees, it guarantees of the service a runtime built
+    ** for itself (runtime.getToolCalls()). The constructor is public only
+    ** because the runtime is in another package. A service somebody else
+    ** constructs has the registry, the store and the gateway that somebody
+    ** chose, and checks what those let it check: it is not the runtime's
+    ** service, and nobody should be told it runs the same checks. It is no way
+    ** around the runtime's service either: nothing of the runtime's (its
+    ** registry, its gateway, its toolboxes) can be handed to it, and what it
+    ** calls is still the UI API, as a signed-in person.
     *******************************************************************************/
    public ToolCallService(AssistantRuntime runtime, ToolRegistry registry, AssistantStore store, UiApiGateway gateway)
    {
@@ -280,6 +309,7 @@ public class ToolCallService
    private static final class Admission
    {
       private QSession                 session;
+      private UiApiCredentials         credentials;
       private Integer                  conversationId;
       private Integer                  turnId;
       private boolean                  bound;
@@ -597,7 +627,7 @@ public class ToolCallService
       }
       admission.basePolicy = current;
       admission.policy = admission.task == null ? current : ScheduledTurn.tools(runtime, admission.task, current);
-      admission.offer = new ToolOffer(admission.policy, admission.session, admission.turnId == null ? null : String.valueOf(admission.turnId));
+      admission.offer = new ToolOffer(admission.policy, admission.session, admission.turnId == null ? null : String.valueOf(admission.turnId), admission.credentials);
    }
 
 
@@ -701,7 +731,21 @@ public class ToolCallService
     *******************************************************************************/
    public boolean offers(SignedInPerson person, String toolName)
    {
-      if(person == null || toolName == null)
+      return (toolName != null && offersAny(person, Set.of(toolName)));
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether this person is offered at least one of the tools named now,
+    ** under the policy as it is now, asked as one question (one offer). The
+    ** panel's "writes" feature is this, for the record write tools: it is true
+    ** for a person who may change some table themselves and false for one who
+    ** may not. False when the policy cannot be read.
+    *******************************************************************************/
+   public boolean offersAny(SignedInPerson person, Collection<String> toolNames)
+   {
+      if(person == null || toolNames == null || toolNames.isEmpty())
       {
          return (false);
       }
@@ -709,13 +753,79 @@ public class ToolCallService
       try(PersonsContext ignored = new PersonsContext(session))
       {
          AssistantSecurity.ownerKey(session, runtime.getConfig());
-         AssistantTool tool = registry.find(toolName);
-         return (tool != null && tool.definition(new ToolOffer(runtime.getPolicyService().current(true).tools(), session, null)) != null);
+         ToolOffer offer = new ToolOffer(runtime.getPolicyService().current(true).tools(), session, null, person.credentials());
+         for(String toolName : toolNames)
+         {
+            AssistantTool tool = toolName == null ? null : registry.find(toolName);
+            if(tool != null && tool.definition(offer) != null)
+            {
+               return (true);
+            }
+         }
+         return (false);
       }
       catch(QException | RuntimeException e)
       {
          LOG.warn("Could not read the assistant policy; no tool is offered (fail closed)", logPair("errorClass", e.getClass().getSimpleName()));
          return (false);
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** The context of a read the assistant makes for itself, for this person:
+    ** what UiApiToolbox.read is called with outside a tool call (the tables a
+    ** person may read for their starter prompts, a record read for the
+    ** knowledge index). It is the only way to get one, and it is refused
+    ** (QException, with what the person is told) unless the person is signed
+    ** in, holds assistant access, and the kill switch is off; a policy that
+    ** cannot be read refuses. The service reads the policy itself and uses the
+    ** gateway the runtime handed it: the caller chooses neither, and the
+    ** context has nowhere to keep a proposed change.
+    **
+    ** These reads have no tool-call log row. A row records what a model asked
+    ** for and was given; nothing of a starter-prompt read reaches a model (it
+    ** decides which example questions are shown), and a knowledge index run
+    ** reads every record of its source, as the administrator who started it,
+    ** and has its own process record. The hard budget is not asked either:
+    ** these reads call no model. The UI API still decides every one of them
+    ** with the person's own permissions, and its access log names the
+    ** assistant as the client.
+    **
+    ** @param timeout the time limit of each UI API call made with the context;
+    **        null for the gateway's own
+    *******************************************************************************/
+   public UiApiToolbox.Context readContext(SignedInPerson person, Duration timeout) throws QException
+   {
+      if(person == null || person.userId() == null)
+      {
+         throw (new QException("The read has no signed-in person."));
+      }
+      QSession session = person.session();
+      try(PersonsContext ignored = new PersonsContext(session))
+      {
+         AssistantSecurity.ownerKey(session, runtime.getConfig());
+         AiToolResult noAccess = noAccess(session, new AiToolResult());
+         if(noAccess != null)
+         {
+            throw (new QException(noAccess.getModelContent()));
+         }
+         PolicyService.EffectivePolicy effective;
+         try
+         {
+            effective = runtime.getPolicyService().current(true);
+         }
+         catch(QException | RuntimeException e)
+         {
+            LOG.warn("Could not read the assistant policy; refusing the assistant's own read (fail closed)", logPair("errorClass", e.getClass().getSimpleName()));
+            throw (new QException("The assistant's policy could not be read. Try again in a moment."));
+         }
+         if(effective.killSwitch())
+         {
+            throw (new QException("The assistant has been turned off by an administrator."));
+         }
+         return (UiApiToolbox.Context.of(PERMIT, session.getUuid(), session.getValue(QSession.VALUE_KEY_USER_TIMEZONE), gateway, effective.tools(), null, person.credentials(), null).forRead(timeout));
       }
    }
 
@@ -740,20 +850,26 @@ public class ToolCallService
 
 
    /*******************************************************************************
-    ** What the person is told when a hard budget stops them, or null. It only
-    ** reads, on every call. A budget that cannot be read stops the call.
+    ** What the person is told when a hard budget stops them, or when no
+    ** spending limit is in force for them at all, or null. It only reads, on
+    ** every call. A budget that cannot be read stops the call.
     *******************************************************************************/
    private String hardBudget(QSession session, PolicyService.EffectivePolicy policy)
    {
       try
       {
-         String                     userId     = AssistantSecurity.userId(session);
+         String                 userId = AssistantSecurity.userId(session);
+         ProviderService.Active active = runtime.getProviderService().resolve(policy.mainModel());
+         if(!runtime.getBudgetService().limitInForce(userId, active, policy.budgets()))
+         {
+            return (BudgetService.NO_LIMIT_MESSAGE);
+         }
          PolicyService.BudgetStatus configured = runtime.getPolicyService().checkConfiguredBudget(policy, userId, 0, 0);
          if(configured.hardExceeded())
          {
             return (configured.message());
          }
-         return (runtime.getBudgetService().stoppedReason(userId, runtime.getProviderService().resolve(policy.mainModel())));
+         return (runtime.getBudgetService().stoppedReason(userId, active));
       }
       catch(QException | RuntimeException e)
       {
@@ -801,6 +917,7 @@ public class ToolCallService
    {
       admission.bound = true;
       admission.session = person.session();
+      admission.credentials = person.credentials();
       admission.conversationId = scope.conversationId();
       admission.turnId = scope.turnId();
       try
@@ -911,10 +1028,10 @@ public class ToolCallService
             throw (new ConfirmationRefused(ConfirmationRefused.Reason.NOT_FOUND, "Action not found."));
          }
          Instant now = runtime.getClock().instant();
-         if(AssistantPendingAction.STATUS_PENDING.equals(action.getStatus()) && action.getExpiresAt() != null && action.getExpiresAt().isBefore(now))
+         action = expiredIfDue(userId, action);
+         if(action == null)
          {
-            store.expirePendingAction(action.getId());
-            action.setStatus(AssistantPendingAction.STATUS_EXPIRED);
+            throw (new ConfirmationRefused(ConfirmationRefused.Reason.NOT_FOUND, "Action not found."));
          }
          if(!AssistantPendingAction.STATUS_PENDING.equals(action.getStatus()))
          {
@@ -1029,10 +1146,10 @@ public class ToolCallService
             throw (new ConfirmationRefused(ConfirmationRefused.Reason.NOT_FOUND, "Action not found."));
          }
          Instant now = runtime.getClock().instant();
-         if(AssistantPendingAction.STATUS_PENDING.equals(action.getStatus()) && action.getExpiresAt() != null && action.getExpiresAt().isBefore(now))
+         action = expiredIfDue(userId, action);
+         if(action == null)
          {
-            store.expirePendingAction(action.getId());
-            action.setStatus(AssistantPendingAction.STATUS_EXPIRED);
+            throw (new ConfirmationRefused(ConfirmationRefused.Reason.NOT_FOUND, "Action not found."));
          }
          if(!AssistantPendingAction.STATUS_PENDING.equals(action.getStatus()))
          {
@@ -1051,6 +1168,118 @@ public class ToolCallService
             throw (e);
          }
          return (store.getPendingAction(userId, action.getId()));
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** One of the person's pending actions as it is now, expired first when its
+    ** time has passed: for every reader that shows or decides it (the confirm
+    ** and cancel of this service, the assistant API's list and get).
+    **
+    ** Expiry is a decision, made through the store's single decision like a
+    ** confirmation and a cancellation: only an action that is still PENDING and
+    ** unclaimed is expired. An action another request has just confirmed is
+    ** never marked EXPIRED over its outcome; the caller gets it as it really
+    ** is (running, executed, failed, cancelled), read again.
+    **
+    ** The action passed in only says which action is meant, and spares a read
+    ** when it is plainly not due. Whether it has lapsed is decided from the
+    ** stored action and the runtime's clock, never from the caller's copy or a
+    ** time the caller names: an action cannot be expired before its time.
+    ** Null when the action is not (or no longer) the person's.
+    *******************************************************************************/
+   public AssistantPendingAction expiredIfDue(String userId, AssistantPendingAction action) throws QException
+   {
+      Instant now = runtime.getClock().instant();
+      if(action == null || !AssistantPendingAction.STATUS_PENDING.equals(action.getStatus()) || action.getExpiresAt() == null || !action.getExpiresAt().isBefore(now))
+      {
+         return (action);
+      }
+      AssistantPendingAction stored = store.getPendingAction(userId, action.getId());
+      if(stored == null || !AssistantPendingAction.STATUS_PENDING.equals(stored.getStatus()) || stored.getExpiresAt() == null || !stored.getExpiresAt().isBefore(now))
+      {
+         return (stored);
+      }
+      try
+      {
+         store.expirePendingAction(userId, action.getId(), now);
+      }
+      catch(AssistantStore.DecidedButNotMarked e)
+      {
+         ///////////////////////////////////////////////////////////////////
+         // the claim is in, so it can never be confirmed; only its status //
+         // could not be written. It is reported as what it is: expired    //
+         ///////////////////////////////////////////////////////////////////
+         LOG.warn("A lapsed pending assistant action was claimed as expired but could not be marked EXPIRED; it can no longer be confirmed", logPair("pendingActionId", action.getId()));
+         action.setStatus(AssistantPendingAction.STATUS_EXPIRED);
+         action.setResultSummary(AssistantStore.EXPIRED_SUMMARY);
+         return (action);
+      }
+      AssistantPendingAction current = store.getPendingAction(userId, action.getId());
+      return (current == null ? action : current);
+   }
+
+
+
+   /*******************************************************************************
+    ** End the confirmed changes that were left RUNNING: claimed more than
+    ** {@link #ABANDONED_AFTER} ago with no end recorded (the server stopped
+    ** while one ran). Each becomes FAILED with "outcome unknown, check the
+    ** record" and gets its tool-call log row, so the person and the operator
+    ** see that a change may or may not have been made; its claim stays, so it
+    ** can never run again. For the retention process, which then removes the
+    ** action (and what it stored of the record before the change) with every
+    ** other decided action once it is older than approvalRetentionDays. Runs
+    ** with the session in context, which must see every person's rows (the
+    ** scheduler's, or an administrator's). Returns how many were ended.
+    *******************************************************************************/
+   public int failAbandonedActions(Instant now) throws QException
+   {
+      Instant claimedBefore = now.minus(ABANDONED_AFTER);
+      int     failed        = 0;
+      Integer afterId       = 0;
+      while(true)
+      {
+         List<AssistantPendingAction> batch = store.listPendingActionsRunningSince(claimedBefore, afterId, ABANDONED_BATCH);
+         for(AssistantPendingAction action : batch)
+         {
+            afterId = action.getId();
+            if(!store.failAbandonedPendingAction(action.getId(), claimedBefore, ABANDONED_SUMMARY))
+            {
+               continue;
+            }
+            failed++;
+            LOG.warn("A confirmed assistant action was left RUNNING and is now FAILED: its outcome is unknown", logPair("pendingActionId", action.getId()), logPair("tool", action.getToolName()),
+               logPair("table", action.getTableName()));
+            try
+            {
+               store.insert(new AssistantToolCall()
+                  .withTurnId(action.getTurnId())
+                  .withClientChannel(CHANNEL + (action.getTurnId() == null ? "" : "/" + action.getTurnId()))
+                  .withConversationId(action.getConversationId())
+                  .withUserId(action.getUserId())
+                  .withToolCallId(action.getToolCallId())
+                  .withToolName(action.getToolName())
+                  .withInputJson(truncate(inputRedactor.redact(action.getParamsJson() == null ? "{}" : action.getParamsJson(), new HashSet<>()), 4000))
+                  .withOutcome(AiToolOutcome.ERROR.name())
+                  .withTableName(action.getTableName())
+                  .withDurationMs(0L)
+                  .withResultSummary(truncate("Confirmed: " + ABANDONED_SUMMARY, 500))
+                  .withUiApiOperation(action.getUiApiOperation())
+                  .withPendingActionId(action.getId()));
+            }
+            catch(QException | RuntimeException e)
+            {
+               LOG.error("A confirmed assistant action that was left RUNNING was ended as FAILED but its tool-call log row could not be written", logPair("pendingActionId", action.getId()),
+                  logPair("tool", action.getToolName()), logPair("errorClass", e.getClass().getSimpleName()));
+            }
+         }
+         if(batch.size() < ABANDONED_BATCH)
+         {
+            return (failed);
+         }
       }
    }
 

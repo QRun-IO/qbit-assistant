@@ -45,10 +45,13 @@ import io.javalin.http.Context;
  **   no HTTP request (a process, a scheduled run): the credential is the
  **   session's own id. The instance's authentication module resolves that id,
  **   exactly as it will when the UI API is called with it, and the person is
- **   made only when it resolves to the user the session names. A session that
- **   was put together by hand, with one user and another user's id, is
- **   refused: there is no way to make a person from a session that was not
- **   checked.
+ **   the session it resolved, never the object that was passed in: who the
+ **   person is and what they may do (assistant access, the owner key, every
+ **   permission) is read from what the authentication module says now. So a
+ **   permission added to a session by hand gives the person nothing, and a
+ **   session kept from earlier does not keep a permission that has since been
+ **   taken away. A session that names one user and carries another user's id
+ **   is refused.
  **
  ** The credentials are never logged; toString leaves them out.
  *******************************************************************************/
@@ -137,6 +140,12 @@ public final class SignedInPerson
     ** that id is resolved here first, by the instance's authentication module,
     ** and must be the session of the user this session names. Refused
     ** (IllegalArgumentException) when it is not, or cannot be resolved.
+    **
+    ** The person is made from the session the authentication module resolved.
+    ** Of the session passed in only two things are used: its id (the
+    ** credential) and the user it names (which must be the one resolved). Its
+    ** permissions, security keys and values are not: the person's time zone, a
+    ** display preference that decides nothing, is the one value carried over.
     *******************************************************************************/
    public static SignedInPerson ofSession(QInstance qInstance, QSession session)
    {
@@ -171,7 +180,11 @@ public final class SignedInPerson
       {
          throw (new IllegalArgumentException("The session's id does not resolve to the user the session names."));
       }
-      return (new SignedInPerson(session, null));
+      if(resolved != session && resolved.getValue(QSession.VALUE_KEY_USER_TIMEZONE) == null && session.getValue(QSession.VALUE_KEY_USER_TIMEZONE) != null)
+      {
+         resolved.setValue(QSession.VALUE_KEY_USER_TIMEZONE, session.getValue(QSession.VALUE_KEY_USER_TIMEZONE));
+      }
+      return (new SignedInPerson(resolved, null));
    }
 
 

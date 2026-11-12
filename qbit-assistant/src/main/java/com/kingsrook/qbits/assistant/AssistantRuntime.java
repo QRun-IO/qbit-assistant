@@ -193,7 +193,7 @@ public class AssistantRuntime
       this.toolbox = new UiApiToolbox(qInstance, dataAccessService, exposurePolicy, new AiRedactor(settings.getCustomRedactionPatterns()),
          config.getMaxCellChars() == null ? AiToolKernelSettings.DEFAULT_MAX_CELL_CHARS : config.getMaxCellChars());
       this.toolbox.withScheduledDeliveryCheck(config.getScheduledDeliveryCheck());
-      this.starterPrompts = new StarterPrompts(toolbox, clock, uiApiGateway);
+      this.starterPrompts = new StarterPrompts(toolbox, clock);
       VectorStore vectors = config.getVectorStore() == null ? new InMemoryVectorStore() : config.getVectorStore();
       this.ragService = new RagService(this, vectors, uiApiGateway);
       this.knowledgeTool = new KnowledgeTool(this, ragService, vectors);
@@ -338,7 +338,7 @@ public class AssistantRuntime
     *******************************************************************************/
    List<ToolFamily> ownToolFamilies()
    {
-      return (List.of(new UiApiToolFamily(toolbox), new BulkLoadToolFamily(bulkLoadTools, toolbox), new KnowledgeToolFamily(knowledgeTool), new PresentResultsToolFamily(), new KernelToolFamily()));
+      return (List.of(new UiApiToolFamily(toolbox), new BulkLoadToolFamily(bulkLoadTools), new KnowledgeToolFamily(knowledgeTool), new PresentResultsToolFamily(), new KernelToolFamily()));
    }
 
 

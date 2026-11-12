@@ -178,7 +178,8 @@ public final class AssistantSetupStatus
       /////////////
       List<AssistantBudget> budgets = store.budgets();
       items.add(budgets.isEmpty()
-         ? new Item("Budgets", AssistantBudget.TABLE_NAME, State.TODO, "No budget: spending is limited only by the policy's configured caps.", "Add a monthly instance budget (warn, downgrade, stop).")
+         ? new Item("Budgets", AssistantBudget.TABLE_NAME, State.TODO, "No budget: the assistant answers only while a spending limit is in force, so without a hard limit in the code configuration or the policy it refuses every question.",
+            "Add a monthly instance budget (warn, downgrade, stop).")
          : new Item("Budgets", AssistantBudget.TABLE_NAME, State.OK, budgets.size() + " budget" + (budgets.size() == 1 ? "" : "s") + " checked before every question.", null));
 
       /////////////////
@@ -186,9 +187,10 @@ public final class AssistantSetupStatus
       /////////////////
       int accessRows = store.query(AssistantDataAccess.TABLE_NAME, new QQueryFilter().withLimit(LIMIT), AssistantDataAccess.class).size();
       items.add(accessRows == 0
-         ? new Item("Data access", AssistantDataAccess.TABLE_NAME, State.DEFAULT, "Defaults: the assistant may read what each user can read; it proposes no changes.",
-            "Run Add rows for every table to review them, then raise tables to READ_WRITE where it may propose changes.")
-         : new Item("Data access", AssistantDataAccess.TABLE_NAME, State.OK, accessRows + " row" + (accessRows == 1 ? "" : "s") + "; tables without a row use the default.", null));
+         ? new Item("Data access", AssistantDataAccess.TABLE_NAME, State.DEFAULT,
+            "Defaults: the assistant may read what each person may read, and propose the changes that person may make themselves; every change waits for their confirmation.",
+            "Add a row only to restrict the assistant: Read makes a table read-only for it, None hides the table from it.")
+         : new Item("Data access", AssistantDataAccess.TABLE_NAME, State.OK, accessRows + " row" + (accessRows == 1 ? "" : "s") + " restricting the assistant; tables without a row follow each person's own permissions.", null));
 
       ///////////////////////////////////////
       // optional: knowledge and schedules //

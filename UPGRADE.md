@@ -1,5 +1,73 @@
 # Upgrading qbit-assistant
 
+## Writes follow the signed-in person; the assistant needs a spending limit (Unreleased)
+
+**After this upgrade the assistant proposes changes on every table the signed-in person may change themselves, with no settings row, and it refuses to answer anybody for whom no spending limit is in force.** Both are owner decisions of 2026-11-12. Every change still waits for the person's confirmation card, runs as that person through the UI API, and is refused there, with the screen's own message, when they may not make it. No DDL changes.
+
+### What a host must apply
+
+1. **Include the migration changeset** in the master changelog, once, after the assistant's tables:
+
+   ```yaml
+   - include: { file: db/liquibase/qbit-assistant/assistant-data-access-follow-user.changelog.sql }
+   ```
+
+   It deletes the rows of `assistant_data_access` that the retired table action "Add rows for every table" wrote and nobody changed since: type `TABLE`, mode `READ`, the action's fixed note, and a modify date less than one second after the create date. It touches no other row: not a row an administrator wrote or changed, not a `NONE` or `READ_WRITE` row, not a `PROCESS` row. Its rollback is empty. A host that never ran that action has nothing to remove and may still include it. A host with its own migration tool runs the one `DELETE` of that file.
+
+   Without the changeset nothing breaks: each of those rows now reads as a restriction, and the assistant stays read-only on that table until the row is deleted.
+
+2. **Review the rows that remain** on Assistant > Data Access in every environment, before deploying. A row no longer opens anything. What each row means now:
+
+   | Row | Before | After |
+   |---|---|---|
+   | none | the assistant may read the table | the assistant may read it and propose what the person may change |
+   | `READ` | the same as no row | **a restriction**: the assistant never proposes a change to this table |
+   | `NONE` | the assistant never sees the table | unchanged |
+   | `READ_WRITE` | the assistant may propose changes to this table | no restriction, the same as no row: delete it or keep it |
+
+   Which rows exist in a deployed database cannot be read from code; an administrator has to look.
+
+3. **Make sure a spending limit is in force**, or the assistant refuses every question after the upgrade. One is, when a budget row on Assistant > Budgets is switched on, has a limit above zero and applies to the person (a whole-instance budget applies to everybody), or when the code configuration or the policy row declares a hard limit above zero (`AssistantBudgets` user daily or instance monthly). The starter defaults changelog seeds a monthly whole-instance budget on a host that had no budget; a host that deleted or switched off its budgets, or never included the starter defaults and declares no hard limit, must add one. The Setup card's Budgets line says so.
+
+### What changes for administrators
+
+- **Data Access rows only restrict.** Add a row to make a table read-only for the assistant (`READ`) or to hide it (`NONE`). There is no longer a way to open a table from that screen, because nothing needs opening: the assistant follows each person's own permissions. The mode's help text and the Data access card on the Overview say what decided for each table ("default", "pinned in code", "administrator setting", "sensitive table").
+- **The table action "Add rows for every table" is gone.** The Data access card shows the effective access of every table, and its source, without storing anything.
+- **People who may change a table are offered the write tools at once**, on every table they may change. A person who may only read is not offered them. Tell the people who use the assistant: the card is the moment to check.
+- **With no budget in force the assistant says so and stops**: "The assistant is not answering because no spending limit is in force. An administrator must set or switch on a budget (Assistant > Budgets) before it can be used." Switching a budget back on restores it with the next question. A budget that is switched off, or whose limit is zero, does not count. A temporary "unlimited until" override does not take a budget out of force: it is a dated exception to a budget that stays in place.
+- **Scheduled tasks** are refused the same way, and the run's error is that sentence.
+- **The retention process** now ends a confirmed change that was left running for more than an hour as failed, "Outcome unknown: ... Check the record before asking for it again.", with a tool-call row. Such an action could not be confirmed again before either; it is now also removed after `approvalRetentionDays` like any other.
+- The assistant's own tables can never be opened to the assistant, by a row or by code.
+
+### Keeping the assistant read-only, or opening single tables
+
+In the application's configuration class, not in the database:
+
+```java
+config.withDefaultTableAccess(DataAccessMode.READ)        // the assistant proposes no change anywhere ...
+   .withTableAccess("orders", DataAccessMode.READ_WRITE)  // ... except where the code says so
+   .withTableAccess("payroll", DataAccessMode.NONE)       // never shown to the assistant, whoever asks
+   .withDefaultProcessAccess(DataAccessMode.NONE);        // no process, when the process tools arrive
+```
+
+A pin replaces the default for its object. An administrator's row can lower a pin or the default and can never raise either: with `withDefaultTableAccess(READ)` a `READ_WRITE` row does nothing.
+
+### Java API, for a host or another QBit that called these directly
+
+- `SignedInPerson.ofSession(qInstance, session)` returns a person whose `session()` is the session the authentication module resolved, not the object passed in. Code that put permissions, security keys or values on its own session object and expected the assistant to see them must put them where the authentication module does (its customizer). The time zone value is carried over.
+- `UiApiToolbox.Context.forRead(sessionUUID, timezone, gateway, policy, credentials, turnId)` is gone. `runtime.getToolCalls().readContext(person, timeout)` makes the context of one of the assistant's own reads, for a signed-in person, and throws `QException` when the person has no assistant access or the kill switch is on.
+- `StarterPrompts.forUser(person, policy, configured, historyOffered)` is gone; `forUser(context, userId, configured, historyOffered)` takes a context from `readContext`. `new StarterPrompts(toolbox, clock)` no longer takes a gateway.
+- `AssistantStore.expirePendingAction(id)` is `expirePendingAction(userId, id, now)` and returns whether it expired the action; `decidePendingAction` is final.
+- `UiApiToolbox.definitions(policy, boolean)` is `definitions(policy, Set<String> writableTables)`; `UiApiToolbox.anyWritableTable()` is gone (`DataAccessService.anyWritableTable()` still says whether any table's data access allows writes, for nobody in particular). `new BulkLoadToolFamily(bulkLoadTools)` takes one argument.
+- `AssistantRetentionStep.Result` has an eighth component, `pendingActionsFailed`; `purge(runtime, now)` is the whole run, `purge(config, store, now)` everything but ending the actions left running.
+- `processes.DataAccessDefaultsProcess` is gone.
+- The test-jar of `qbit-assistant` holds the `testing` package only. A project that used `RuntimeInternals`, `ToolCallServiceInternals` or `Toolboxes` from it (none of the provider modules did) keeps its own copy in its own test sources, inside the assistant's package it reaches into; they were never an API.
+- A host's own `ToolFamily` and its tools compile unchanged. A host's tool that proposes a change is offered as before; it decides its own offer in `definition(ToolOffer)`.
+
+### An existing test's expectation that changed
+
+`ChatToolSetTest` compares the chat's tool list with a file written before the tool registry existed. No definition changed and no line of the file changed. What changed is who is offered the write tools: the four "everything" scenarios now ask as a person who may change tables (with no settings row; they used to ask as a person who may only read, with `READ_WRITE` rows), and the scenario of a person who may not save an analysis lost its `save_analysis` line.
+
 ## One decision per pending action, a closed tool surface, cards with before and after (Unreleased, UI API extension assistant 1.9.0)
 
 **Apply the "Pending actions" block at the end of `docs/schema-postgres.sql` before deploying.** It is guarded and safe to re-run. It adds:

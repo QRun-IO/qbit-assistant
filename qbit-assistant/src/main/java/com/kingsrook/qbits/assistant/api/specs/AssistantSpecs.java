@@ -206,7 +206,8 @@ public final class AssistantSpecs
          "model", string("The model that answers."),
          "limits", freeObject("maxTurnSeconds and maxToolCallsPerTurn. When features.attachments is true also maxAttachmentBytes (the largest file read, in bytes), "
             + "maxAttachments (files per question) and attachmentTypes (human-readable type names for the file picker hint; images only when the model reads them)."),
-         "features", freeObject("writes: some table allows writes; pendingActions: writes wait for confirmation; attachments: files uploaded with POST /qqq/v1/uploads "
+         "features", freeObject("writes: this user is offered a record write tool, which they are when they may create, edit or delete records of some table themselves; "
+            + "pendingActions: writes wait for confirmation; attachments: files uploaded with POST /qqq/v1/uploads "
             + "and sent as pageContext.attachments [{uploadRef, fileName}] are read for the question."),
          "profile", ref("AssistantProfileV1"),
          "conversationsTable", string("Since 1.6.0: the table name of the user's conversations (assistant_conversation) for the standard table UI "

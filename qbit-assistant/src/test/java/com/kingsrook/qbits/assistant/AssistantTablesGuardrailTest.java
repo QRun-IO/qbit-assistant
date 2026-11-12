@@ -59,7 +59,7 @@ class AssistantTablesGuardrailTest extends BaseAssistantTest
       Map.entry("assistant_provider", "host connection config: needs the host's key variable (kof22 seeds its providers)"),
       Map.entry("assistant_model", "Discover models on a provider, or the host"),
       Map.entry("assistant_rag_source", "host-specific: a host table plus an embedding model"),
-      Map.entry("assistant_data_access", "defaults apply without rows; 'Add rows for every table' writes them out"),
+      Map.entry("assistant_data_access", "the code defaults apply without rows; an administrator adds a row only to restrict"),
       Map.entry("assistant_budget_override", "an administrator, when a budget is reached"),
       Map.entry("assistant_budget_event", "runtime: a budget threshold is crossed"),
       Map.entry("assistant_budget_usage", "runtime: every model call"),

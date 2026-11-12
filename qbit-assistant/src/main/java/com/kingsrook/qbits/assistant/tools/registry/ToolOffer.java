@@ -22,12 +22,15 @@ import java.util.Map;
 import java.util.function.Supplier;
 import com.kingsrook.qbits.assistant.engine.PolicyService;
 import com.kingsrook.qqq.backend.core.model.session.QSession;
+import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
 
 
 /*******************************************************************************
  ** One question "which tools is this person offered now": the policy in
- ** force, the person's own session, and the turn the question belongs to (so
- ** a UI API request made to answer it is attributed to that turn).
+ ** force, the person's own session (with the credential of their request,
+ ** when there is one, so a UI API request made to answer the question is made
+ ** as that person), and the turn the question belongs to (so that request is
+ ** attributed to the turn).
  **
  ** An offer lives for one such question. A family whose tools share one
  ** answer (one list of definitions, one look at the data access) works it out
@@ -38,6 +41,7 @@ public final class ToolOffer
    private final PolicyService.ToolPolicy policy;
    private final QSession                 session;
    private final String                   turnId;
+   private final UiApiCredentials         credentials;
    private final Map<Object, Object>      answers = new HashMap<>();
 
 
@@ -49,9 +53,24 @@ public final class ToolOffer
     *******************************************************************************/
    public ToolOffer(PolicyService.ToolPolicy policy, QSession session, String turnId)
    {
+      this(policy, session, turnId, null);
+   }
+
+
+
+   /*******************************************************************************
+    ** @param policy      the policy's tool settings; null narrows nothing
+    ** @param session     the person's own session; null when there is none
+    ** @param turnId      the turn the offer is made for; null outside a turn
+    ** @param credentials the credential of the person's request; null when the
+    **                    session's own id is the credential
+    *******************************************************************************/
+   public ToolOffer(PolicyService.ToolPolicy policy, QSession session, String turnId, UiApiCredentials credentials)
+   {
       this.policy = policy;
       this.session = session;
       this.turnId = turnId;
+      this.credentials = credentials;
    }
 
 
@@ -107,5 +126,16 @@ public final class ToolOffer
    public String turnId()
    {
       return (turnId);
+   }
+
+
+
+   /*******************************************************************************
+    ** The credential of the person's request; null when the session's own id
+    ** is the credential. Never log it.
+    *******************************************************************************/
+   public UiApiCredentials credentials()
+   {
+      return (credentials);
    }
 }

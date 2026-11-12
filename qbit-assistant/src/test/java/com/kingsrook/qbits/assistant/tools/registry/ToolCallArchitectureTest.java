@@ -18,6 +18,7 @@ package com.kingsrook.qbits.assistant.tools.registry;
 
 
 import java.lang.reflect.Modifier;
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -72,11 +73,17 @@ class ToolCallArchitectureTest
       FilterLinkBuilder.class.getName());
 
    ///////////////////////////////////////////////////////////////////////////
-   // the only classes that make a tool context: the service, for a tool     //
-   // call; the starter prompts and the knowledge index, for the             //
-   // assistant's own reads (and the context's own factories)                //
+   // the only class that makes a tool context: the service, for a tool call  //
+   // and for a read the assistant makes for itself (and the context's own    //
+   // factory and derivations)                                                //
    ///////////////////////////////////////////////////////////////////////////
-   private static final Set<String> CONTEXT_MAKERS = Set.of(ToolCallService.class.getName(), StarterPrompts.class.getName(), RagService.class.getName(), UiApiToolbox.Context.class.getName());
+   private static final Set<String> CONTEXT_MAKERS = Set.of(ToolCallService.class.getName(), UiApiToolbox.Context.class.getName());
+
+   ///////////////////////////////////////////////////////////////////////////
+   // the classes that derive a narrower context for a read from one the      //
+   // service made: the service, the starter prompts and the knowledge index  //
+   ///////////////////////////////////////////////////////////////////////////
+   private static final Set<String> CONTEXT_NARROWERS = Set.of(ToolCallService.class.getName(), StarterPrompts.class.getName(), RagService.class.getName(), UiApiToolbox.Context.class.getName());
 
    private static JavaClasses classes;
 
@@ -225,9 +232,11 @@ class ToolCallArchitectureTest
     ** or a family, except
     ** - the runtime, which builds them and hands them to their families;
     ** - the value types a result or a proposed write is read from (a tool
-    **   context is made only by the service and by the assistant's own reads);
+    **   context is made only by the service; the starter prompts and the
+    **   knowledge index only derive a narrower one for a read from it);
     ** - UiApiToolbox.read, the assistant's own reads (four read tools, never a
-    **   change), for the starter prompts and the knowledge index;
+    **   change), for the starter prompts and the knowledge index, with a
+    **   context the service made for a person it checked;
     ** - UiApiToolbox.notAWriteTool, a refusal the service builds.
     *******************************************************************************/
    @Test
@@ -249,6 +258,27 @@ class ToolCallArchitectureTest
             }
          })
          .because("a tool is run by ToolCallService through the registry; a toolbox called directly would skip its checks and its log row")
+         .check(classes);
+   }
+
+
+
+   /*******************************************************************************
+    ** The context of a read the assistant makes for itself is the service's
+    ** too: only the starter prompts' caller (the assistant API) and the
+    ** knowledge index ask the service for one, and nothing in the assistant
+    ** calls a constructor of a context except the context itself.
+    *******************************************************************************/
+   @Test
+   void onlyTheServiceMakesTheContextOfAnOwnRead()
+   {
+      noClasses().that().resideInAPackage(BASE).and().doNotHaveFullyQualifiedName(UiApiToolbox.Context.class.getName())
+         .should().callConstructorWhere(target(owner(UiApiToolbox.Context.class.getName())))
+         .because("a context is made through the factory that takes the service's permit, or derived from one that was")
+         .check(classes);
+      noClasses().that().resideInAPackage(BASE).and().doNotHaveFullyQualifiedName(AssistantApi.class.getName()).and().doNotHaveFullyQualifiedName(RagService.class.getName())
+         .should().callMethod(ToolCallService.class, "readContext", SignedInPerson.class, Duration.class)
+         .because("the assistant's own reads are the starter prompts' and the knowledge index's, and nobody else's")
          .check(classes);
    }
 
@@ -280,9 +310,13 @@ class ToolCallArchitectureTest
       String owner  = call.getTargetOwner().getName();
       String name   = call.getTarget().getName();
       String origin = call.getOriginOwner().getName();
-      if(owner.equals(UiApiToolbox.Context.class.getName()) && ("<init>".equals(name) || "of".equals(name) || "forRead".equals(name)))
+      if(owner.equals(UiApiToolbox.Context.class.getName()) && ("<init>".equals(name) || "of".equals(name)))
       {
          return (CONTEXT_MAKERS.stream().anyMatch(maker -> origin.equals(maker) || origin.startsWith(maker + "$")));
+      }
+      if(owner.equals(UiApiToolbox.Context.class.getName()) && name.startsWith("forRead"))
+      {
+         return (CONTEXT_NARROWERS.stream().anyMatch(narrower -> origin.equals(narrower) || origin.startsWith(narrower + "$")));
       }
       if(VALUE_TYPES.contains(owner))
       {

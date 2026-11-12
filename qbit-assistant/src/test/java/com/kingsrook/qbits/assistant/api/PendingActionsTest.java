@@ -169,9 +169,23 @@ class PendingActionsTest extends BaseAssistantTest
       assertThat(gone.result().getOutcome()).isEqualTo(AiToolOutcome.NOT_FOUND);
       assertThat(gone.extras().getPendingActionId()).isNull();
 
-      ToolCallOutcome denied = propose(ANALYST, UiApiToolbox.DELETE_RECORD, input("table", "blog_post", "id", "1"));
+      ///////////////////////////////////////////////////////////////////////
+      // the author may change posts, pages and media, and may not read   //
+      // the daily stats: the UI API's own refusal, and no card            //
+      ///////////////////////////////////////////////////////////////////////
+      ToolCallOutcome denied = propose(AssistantTestFixture.AUTHOR, UiApiToolbox.DELETE_RECORD, input("table", "analytics_daily_stat", "id", "1"));
       assertThat(denied.result().getOutcome()).isIn(AiToolOutcome.DENIED, AiToolOutcome.NOT_FOUND);
+      assertThat(denied.result().getPermissionCheck()).startsWith("uiApi:");
       assertThat(denied.extras().getPendingActionId()).isNull();
+
+      ///////////////////////////////////////////////////////////////////////
+      // the analyst may change nothing: no write tool is offered to them, //
+      // and the call is refused before the record is asked for            //
+      ///////////////////////////////////////////////////////////////////////
+      ToolCallOutcome notOffered = propose(ANALYST, UiApiToolbox.DELETE_RECORD, input("table", "blog_post", "id", "1"));
+      assertThat(notOffered.result().getOutcome()).isEqualTo(AiToolOutcome.INVALID_INPUT);
+      assertThat(notOffered.result().getSummary()).isEqualTo("Unknown tool");
+      assertThat(notOffered.extras()).isNull();
       assertThat(actions(ADMIN)).as("no pending action of anybody's").isEmpty();
    }
 

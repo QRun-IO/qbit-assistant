@@ -185,8 +185,11 @@ public class AnalysisTools
 
 
    /*******************************************************************************
-    ** Whether save_analysis is offered: the extension, the saved-analysis table,
-    ** and an administrator who allowed the assistant to write to it.
+    ** Whether save_analysis can be offered at all: the extension, the
+    ** saved-analysis table, and data access that allows writes to it (the
+    ** default; an administrator's row or a pin in code can take it away). Which
+    ** person is offered it also depends on whether they may save an analysis
+    ** themselves (UiApiToolbox.definitions).
     *******************************************************************************/
    public boolean savingOffered()
    {
@@ -799,8 +802,7 @@ public class AnalysisTools
       DataAccessService.Decision decision = dataAccess.forTable(tableName);
       if(qInstance.getTable(tableName) == null || !decision.mode().allowsWrite())
       {
-         UiApiToolbox.deny(outcome.getResult(), "dataAccess:" + decision.mode(), "The assistant may not " + what + " here (data access " + decision.mode() + " on " + tableLabel(tableName) + ", " + decision.source()
-            + "). An administrator sets it to READ_WRITE.");
+         UiApiToolbox.deny(outcome.getResult(), "dataAccess:" + decision.mode(), "The assistant may not " + what + " here (assistant access " + decision.mode() + " on " + tableLabel(tableName) + ": " + decision.source() + ").");
          return (false);
       }
       return (true);

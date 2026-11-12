@@ -27,6 +27,7 @@ import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.SignedInPerson;
 import com.kingsrook.qbits.assistant.api.AssistantApi;
 import com.kingsrook.qbits.assistant.api.AssistantApiException;
+import com.kingsrook.qbits.assistant.engine.BudgetService;
 import com.kingsrook.qbits.assistant.engine.MessageParts;
 import com.kingsrook.qbits.assistant.engine.ProviderService;
 import com.kingsrook.qbits.assistant.engine.RunningTurn;
@@ -148,7 +149,13 @@ public class ScheduledTaskRunner
       }
       catch(AssistantApiException e)
       {
-         run.withStatus(blocked(e.getCode()) ? "BLOCKED" : "FAILED").withError("Turn could not start: " + e.getCode());
+         ///////////////////////////////////////////////////////////////////////
+         // a turn refused because no spending limit is in force says so in   //
+         // full (a fixed sentence, no data): the administrator who reads the //
+         // run must know a budget has to be set or switched on               //
+         ///////////////////////////////////////////////////////////////////////
+         boolean noLimit = BudgetService.NO_LIMIT_MESSAGE.equals(e.getMessage());
+         run.withStatus(blocked(e.getCode()) ? "BLOCKED" : "FAILED").withError("Turn could not start: " + (noLimit ? BudgetService.NO_LIMIT_MESSAGE : e.getCode()));
       }
       catch(InterruptedException e)
       {

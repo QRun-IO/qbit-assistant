@@ -140,6 +140,8 @@ public class AssistantStore
    private static final List<String> DECIDED_STATUSES = List.of(AssistantPendingAction.STATUS_EXECUTED, AssistantPendingAction.STATUS_FAILED,
       AssistantPendingAction.STATUS_REJECTED, AssistantPendingAction.STATUS_EXPIRED);
 
+   public static final String EXPIRED_SUMMARY = "Expired before it was confirmed; nothing changed.";
+
    static final String TRUSTED_REASON = "Assistant store: the assistant's own tables, behind the assistant API's access check; owner record locks still apply.";
 
 
@@ -534,14 +536,20 @@ public class AssistantStore
     ** and the monitor between threads of one (it also covers a backend that
     ** does not enforce the unique key itself). The action must still be
     ** PENDING when the claim is made; its status is then set to the one given
-    ** (RUNNING for a confirmation, REJECTED for a cancellation).
+    ** (RUNNING for a confirmation, REJECTED for a cancellation, EXPIRED for an
+    ** action that lapsed: see {@link #expirePendingAction}).
     **
     ** Once the claim is in, the action is decided, whatever happens next: when
     ** the status cannot be written the claim stands, the caller is told so by
     ** {@link DecidedButNotMarked}, and no later request can decide the action
     ** again.
+    **
+    ** Final: a subclass of the store (this repository's tests have some, to
+    ** make a read or a write fail) cannot replace the decision. What it can
+    ** override are the reads and writes the decision is made of, and whatever
+    ** those do, the unique key of the claim row still admits one claim.
     *******************************************************************************/
-   public boolean decidePendingAction(String userId, Integer id, String status, String resultSummary, Instant now) throws QException
+   public final boolean decidePendingAction(String userId, Integer id, String status, String resultSummary, Instant now) throws QException
    {
       synchronized(DECISION_LOCK)
       {
@@ -591,12 +599,17 @@ public class AssistantStore
 
 
    /*******************************************************************************
-    ** Mark a pending action that lapsed before it was decided.
+    ** Mark one of the user's own pending actions that lapsed before it was
+    ** decided. Expiry is a decision like the other two: it goes through
+    ** {@link #decidePendingAction} (a claim with the decision EXPIRED), so it
+    ** is made only for an action that is still PENDING and that nobody has
+    ** claimed. True when this call expired it; false when it was already
+    ** decided (confirmed and running or done, cancelled, expired), in which
+    ** case nothing is written and the action stays what it is.
     *******************************************************************************/
-   public void expirePendingAction(Integer id) throws QException
+   public final boolean expirePendingAction(String userId, Integer id, Instant now) throws QException
    {
-      updateFields(AssistantPendingAction.TABLE_NAME, new QRecord().withValue("id", id).withValue("status", AssistantPendingAction.STATUS_EXPIRED)
-         .withValue("resultSummary", "Expired before it was confirmed; nothing changed."));
+      return (decidePendingAction(userId, id, AssistantPendingAction.STATUS_EXPIRED, EXPIRED_SUMMARY, now));
    }
 
 
@@ -642,6 +655,49 @@ public class AssistantStore
 
 
    /*******************************************************************************
+    ** Pending actions that were claimed for a confirmation before a time and
+    ** are still RUNNING: the change was started and its end was never recorded
+    ** (the server stopped in the middle). Whoever they belong to, oldest first,
+    ** after an id.
+    *******************************************************************************/
+   public List<AssistantPendingAction> listPendingActionsRunningSince(Instant claimedBefore, Integer afterId, int limit) throws QException
+   {
+      return (query(AssistantPendingAction.TABLE_NAME, new QQueryFilter()
+         .withCriteria("status", QCriteriaOperator.EQUALS, AssistantPendingAction.STATUS_RUNNING)
+         .withCriteria("id", QCriteriaOperator.GREATER_THAN, afterId == null ? 0 : afterId)
+         .withSubFilters(List.of(new QQueryFilter().withBooleanOperator(QQueryFilter.BooleanOperator.OR)
+            .withCriteria("decidedAt", QCriteriaOperator.LESS_THAN, claimedBefore)
+            .withSubFilters(List.of(new QQueryFilter()
+               .withCriteria("decidedAt", QCriteriaOperator.IS_BLANK)
+               .withCriteria("createDate", QCriteriaOperator.LESS_THAN, claimedBefore)))))
+         .withOrderBy(new QFilterOrderBy("id", true)).withLimit(limit), AssistantPendingAction.class));
+   }
+
+
+
+   /*******************************************************************************
+    ** End a pending action that was left RUNNING as FAILED, when it still is
+    ** RUNNING and was claimed before the time given: true when this call did.
+    ** Its claim stays, so it can never be confirmed again.
+    *******************************************************************************/
+   public final boolean failAbandonedPendingAction(Integer id, Instant claimedBefore, String resultSummary) throws QException
+   {
+      synchronized(DECISION_LOCK)
+      {
+         AssistantPendingAction action  = first(query(AssistantPendingAction.TABLE_NAME, new QQueryFilter().withCriteria("id", QCriteriaOperator.EQUALS, id), AssistantPendingAction.class));
+         Instant                claimed = action == null ? null : (action.getDecidedAt() != null ? action.getDecidedAt() : action.getCreateDate());
+         if(action == null || !AssistantPendingAction.STATUS_RUNNING.equals(action.getStatus()) || claimed == null || !claimed.isBefore(claimedBefore))
+         {
+            return (false);
+         }
+         updateFields(AssistantPendingAction.TABLE_NAME, new QRecord().withValue("id", id).withValue("status", AssistantPendingAction.STATUS_FAILED).withValue("resultSummary", resultSummary));
+         return (true);
+      }
+   }
+
+
+
+   /*******************************************************************************
     ** A pending action was decided by this caller (its claim row is in), and
     ** its status could not be written. Nobody else can decide it.
     *******************************************************************************/
@@ -662,7 +718,9 @@ public class AssistantStore
     ** Delete pending actions created before a time that are decided, or were
     ** never decided and have lapsed, with their claims; returns how many. It
     ** does not matter whether an action belongs to a conversation. One that is
-    ** still RUNNING is kept: it shows a change whose end was never recorded.
+    ** still RUNNING is kept here: the retention process first ends the ones
+    ** left RUNNING long ago as FAILED (engine.ToolCallService
+    ** .failAbandonedActions), and those then go like any other decided action.
     *******************************************************************************/
    public int deletePendingActionsBefore(Instant cutoff, Instant now, int limit) throws QException
    {

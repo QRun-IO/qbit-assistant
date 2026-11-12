@@ -32,15 +32,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.kingsrook.qbits.assistant.SignedInPerson;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
-import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
-import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
-import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
-import com.kingsrook.qqq.backend.core.exceptions.QException;
 import com.kingsrook.qqq.backend.core.logging.QLogger;
-import com.kingsrook.qqq.backend.core.model.session.QSession;
 import com.kingsrook.qqq.backend.core.utils.StringUtils;
 
 
@@ -79,9 +73,8 @@ public class StarterPrompts
 
    private static final ObjectMapper MAPPER = new ObjectMapper();
 
-   private final UiApiToolbox               toolbox;
-   private final Clock                      clock;
-   private final UiApiGateway gateway;
+   private final UiApiToolbox toolbox;
+   private final Clock        clock;
 
 
 
@@ -118,37 +111,8 @@ public class StarterPrompts
     *******************************************************************************/
    public StarterPrompts(UiApiToolbox toolbox, Clock clock)
    {
-      this(toolbox, clock, null);
-   }
-
-
-
-   /*******************************************************************************
-    ** With the gateway the person's reads go through: the runtime hands over
-    ** its own, which it has no public getter for.
-    *******************************************************************************/
-   public StarterPrompts(UiApiToolbox toolbox, Clock clock, UiApiGateway gateway)
-   {
       this.toolbox = toolbox;
       this.clock = clock;
-      this.gateway = gateway;
-   }
-
-
-
-   /*******************************************************************************
-    ** The prompts for a signed-in person, read through the gateway this was
-    ** made with, with that person's own session and credentials. Never throws.
-    *******************************************************************************/
-   public List<String> forUser(SignedInPerson person, PolicyService.ToolPolicy policy, List<String> configured, boolean historyOffered)
-   {
-      if(person == null || gateway == null)
-      {
-         return (List.of());
-      }
-      QSession session = person.session();
-      return (forUser(UiApiToolbox.Context.forRead(session.getUuid(), session.getValue(QSession.VALUE_KEY_USER_TIMEZONE), gateway, policy, person.credentials(), null),
-         person.userId(), configured, historyOffered));
    }
 
 
@@ -157,7 +121,10 @@ public class StarterPrompts
     ** The prompts for this user: the configured lines they may see, then
     ** generated ones up to {@link #MAX_PROMPTS} in all. Never throws.
     **
-    ** @param context where the calls run: the user's session and the policy
+    ** @param context where the calls run, made by the tool-call service for the
+    **        person (ToolCallService.readContext: their session and credentials,
+    **        after the checks of assistant access and the kill switch, with the
+    **        policy the service read)
     ** @param userId the daily selection seed; with none, there are no generated prompts
     ** @param configured the profile's starter lines, tags included
     ** @param historyOffered whether the change-history tool is available
@@ -229,30 +196,7 @@ public class StarterPrompts
     *******************************************************************************/
    private static UiApiToolbox.Context limited(UiApiToolbox.Context context)
    {
-      UiApiGateway inner = context.gateway();
-      UiApiGateway gateway = new UiApiGateway()
-      {
-         /*******************************************************************************
-          **
-          *******************************************************************************/
-         @Override
-         public boolean isInvocable(String method, String pathTemplate)
-         {
-            return (inner.isInvocable(method, pathTemplate));
-         }
-
-
-
-         /*******************************************************************************
-          **
-          *******************************************************************************/
-         @Override
-         public UiApiResult invoke(UiApiCall call) throws QException
-         {
-            return (inner.invoke(call.withTimeout(CALL_TIMEOUT)));
-         }
-      };
-      return (UiApiToolbox.Context.forRead(context.sessionUUID(), context.userTimezone(), gateway, context.policy(), context.credentials(), null));
+      return (context.forRead(CALL_TIMEOUT));
    }
 
 

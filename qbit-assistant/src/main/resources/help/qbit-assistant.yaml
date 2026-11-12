@@ -909,7 +909,7 @@ entries:
   content: |
     Each row sets the assistant's access to one table or action. The setting can only restrict the assistant: it always acts with the signed-in user's own permissions and record locks, so a row can never give anyone more than they already have.
 
-    Without a row, a table defaults to **Read**, and an action defaults to **None**. Tables that are marked as never to be shown to an AI stay **None** whatever you enter. There can be one row per table or action. Changes take effect within about 30 seconds.
+    Without a row, the assistant follows the signed-in user: it may read what they may read and propose the changes they may make themselves, and every change waits for that user to confirm it. Add a row only to restrict it: **Read** makes a table read-only for the assistant, **None** hides it. A row never gives the assistant more than the application allows: where the application's code keeps a table read-only or hidden, a row cannot change that. Tables that are marked as never to be shown to an AI, and the assistant's own tables, stay **None** whatever you enter. There can be one row per table or action. Changes take effect within about 30 seconds.
 
     See the **Data access** card on the **Overview** to check what the assistant can do for you on a given table.
 - key: table:assistant_data_access;section:access
@@ -929,7 +929,7 @@ entries:
 - key: table:assistant_data_access;field:mode
   summary: 'What the assistant may do: {{values:assistant_data_access_mode}}.'
   content: |
-    **None**: the assistant never sees it. **Read**: it may look up and count records. **Read and write**: it may also propose creating, changing or deleting records, and may run an action; by default each change still waits for the user to confirm it in the panel. Default for a new rule is {{default:assistant_data_access.mode}}.
+    **None**: the assistant never sees it. **Read**: it may look up and count records and never proposes a change. **Read and write**: no restriction, which is what a table or action has without a row: the assistant may propose what the signed-in user may do themselves, and each change waits for that user to confirm it in the panel. Default for a new rule is {{default:assistant_data_access.mode}}.
 - key: table:assistant_data_access;field:notes
   summary: Optional note about the rule, up to {{maxLength:assistant_data_access.notes}} characters.
 - key: table:assistant_profile;slot:help
@@ -1196,7 +1196,11 @@ entries:
 - key: table:assistant_budget;slot:help
   summary: Spending or token limits for a day or a month, for the whole site, a user, a role, a provider or a model.
   content: |
-    A budget watches how much the assistant has used in the current UTC day or month. As use grows it warns, then either switches to a cheaper model or stops new answers, depending on the settings:
+    A budget watches how much the assistant has used in the current UTC day or month. As use grows it warns, then either switches to a cheaper model or stops new answers, depending on the settings.
+
+    The assistant only answers while a spending limit is in force. If no budget that is turned on applies to a user (and the application declares no hard limit of its own), the assistant refuses that user's questions and says that an administrator must set or turn on a budget. Turning a budget back on restores the assistant with the next question. A budget that is turned off, or whose limit is zero, does not count.
+
+    How a budget acts as use grows:
 
     1. At **Warn at percent** the user sees a notice and an alert is raised.
     2. At 100 percent the action in **At limit** applies: **Downgrade** switches to another model for the rest of the period, **Stop** refuses new questions.
@@ -1215,6 +1219,8 @@ entries:
   summary: The warnings, downgrades and stops this budget has triggered.
 - key: table:assistant_budget;field:enabled
   summary: Turn off to stop applying the budget without deleting it. New budgets start turned on.
+  content: |
+    A budget that is turned off limits nothing. If that leaves a user with no spending limit at all, the assistant stops answering them until a budget is turned on again.
 - key: table:assistant_budget;field:name
   summary: A name for the budget; it is shown to users in warning and stop messages.
 - key: table:assistant_budget;field:metric
@@ -1410,8 +1416,8 @@ entries:
   summary: How far the assistant may go with a table or action, never beyond the user's own permissions.
   content: |
     - **None**: the assistant cannot see or use it.
-    - **Read**: it may look up and count records.
-    - **Read and write**: it may also propose changes, which the user confirms, and run actions.
+    - **Read**: it may look up and count records, and never proposes a change.
+    - **Read and write**: no restriction, which is what a table or action has without a rule. The assistant may propose what the user may do themselves, and the user confirms each change.
 - key: possibleValueSource:assistant_provider_type;slot:help
   summary: The kind of AI provider connection installed on this server, for example Anthropic or an OpenAI-compatible server.
   content: |
@@ -1601,13 +1607,6 @@ entries:
   summary: Delete the selected conversations with their messages. This cannot be undone.
   content: |
     Select conversations in **{{label:assistant_conversation}}** and choose **Delete conversations**. Each conversation is deleted with its messages, turns, tool calls, feedback and pending actions. A conversation whose answer is still in progress is skipped. Stop the answer first, then delete it.
-
-- key: process:assistantDataAccessAddDefaults;slot:help
-  summary: Add missing data access rules for application tables using their current effective access.
-  content: |
-    Use **Add rows for every table** from **{{label:assistant_data_access}}** to make the current table access rules visible as records. Review the proposed rows before continuing.
-
-    You add one rule for each application table that has no rule yet. Existing rules stay unchanged, and the assistant's own tables are skipped. The new rules preserve the access already in effect; review individual rules afterward if you want to change that access. Only assistant administrators can run this action.
 
 - key: possibleValueSource:assistant_scheduled_task;slot:help
   summary: Choose the saved task associated with this execution.

@@ -26,7 +26,7 @@ import java.util.Objects;
 import java.util.Set;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
-import com.kingsrook.qbits.assistant.engine.PolicyService;
+import com.kingsrook.qbits.assistant.SignedInPerson;
 import com.kingsrook.qbits.assistant.model.AssistantModel;
 import com.kingsrook.qbits.assistant.model.AssistantRagSource;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
@@ -143,13 +143,13 @@ public class RagService
 
    /*******************************************************************************
     ** Transient safe values from get_record, with the asking user's session.
+    ** The context is one the tool-call service made: of the search_knowledge
+    ** call this read is part of (which the service checked and logs), or of
+    ** the administrator's index run (ToolCallService.readContext).
     *******************************************************************************/
    public UiApiToolbox.Outcome read(UiApiToolbox.Context context, String table, String pk)
    {
-      PolicyService.ToolPolicy policy = context.policy();
-      UiApiToolbox.Context internal = UiApiToolbox.Context.forRead(context.sessionUUID(), context.userTimezone(), context.gateway(),
-         new PolicyService.ToolPolicy(Set.of(), policy == null ? 50 : policy.maxRowsPerCall(), policy == null || policy.redactPii()), context.credentials(), context.turnId());
-      return (reader.read(internal, "knowledge-read", UiApiToolbox.GET_RECORD, Map.of("table", table, "id", pk)));
+      return (reader.read(context.forReadWhateverTheToolSwitches(), "knowledge-read", UiApiToolbox.GET_RECORD, Map.of("table", table, "id", pk)));
    }
 
 
@@ -379,11 +379,24 @@ public class RagService
 
 
    /*******************************************************************************
-    ** Current caller context, never a stored or service session.
+    ** The context of the index run's reads: the administrator who started it,
+    ** never a stored or service session. Their session is confirmed by the
+    ** authentication module (SignedInPerson.ofSession) and the tool-call
+    ** service makes the context, after its checks of assistant access and the
+    ** kill switch, with the policy it reads itself.
     *******************************************************************************/
    UiApiToolbox.Context context() throws QException
    {
-      return (UiApiToolbox.Context.forRead(QContext.getQSession().getUuid(), QContext.getQSession().getValue("userTimezone"), gateway, runtime.getPolicyService().current(true).tools(), null, null));
+      SignedInPerson person;
+      try
+      {
+         person = SignedInPerson.ofSession(runtime.getQInstance(), QContext.getQSession());
+      }
+      catch(IllegalArgumentException e)
+      {
+         throw (new QException("Knowledge indexing runs as the signed-in administrator who started it; this session could not be confirmed as one."));
+      }
+      return (runtime.getToolCalls().readContext(person, null));
    }
 
 

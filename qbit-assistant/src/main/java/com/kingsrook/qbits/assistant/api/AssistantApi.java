@@ -220,7 +220,7 @@ public class AssistantApi
          limits.put("attachmentTypes", AttachmentService.typeLabels(reason == null && visionModel()));
       }
       result.put("limits", limits);
-      result.put("features", Map.of("writes", runtime.getDataAccessService().anyWritableTable(), "pendingActions", true, "attachments", attachments));
+      result.put("features", Map.of("writes", reason == null && offeredWrites(), "pendingActions", true, "attachments", attachments));
       ProfileService.Persona persona = runtime.getProfileService().persona(session, null);
       Map<String, Object>    profile = new LinkedHashMap<>();
       profile.put("displayName", persona.displayName());
@@ -237,6 +237,28 @@ public class AssistantApi
          result.put("budgets", ownBudgets());
       }
       return (result);
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether this person is offered a record write tool now: true only for a
+    ** person who may create, edit or delete records of some table themselves
+    ** (and whom the policy and the data access let the assistant propose it
+    ** for). It is the same question the tool-call service answers when the
+    ** model's tool list is made, so the panel is told what is true for this
+    ** person. Never throws: a person who cannot be confirmed is offered none.
+    *******************************************************************************/
+   private boolean offeredWrites()
+   {
+      try
+      {
+         return (runtime.getToolCalls().offersAny(person(), UiApiToolbox.WRITE_TOOLS));
+      }
+      catch(AssistantApiException | RuntimeException e)
+      {
+         return (false);
+      }
    }
 
 
@@ -290,6 +312,11 @@ public class AssistantApi
          try
          {
             person = SignedInPerson.ofSession(runtime.getQInstance(), session);
+            ///////////////////////////////////////////////////////////////////
+            // the person is the session the authentication module resolved, //
+            // not the object this API was given: it gets its owner key here //
+            ///////////////////////////////////////////////////////////////////
+            AssistantSecurity.ownerKey(person.session(), config);
          }
          catch(IllegalArgumentException e)
          {
@@ -311,8 +338,12 @@ public class AssistantApi
    {
       try
       {
-         PolicyService.EffectivePolicy policy = runtime.getPolicyService().current(false);
-         return (runtime.getStarterPrompts().forUser(person(), policy.tools(), persona.starterPrompts(), runtime.getToolCalls().offers(person(), UiApiToolbox.RECORD_HISTORY)));
+         ///////////////////////////////////////////////////////////////////////
+         // the reads behind the prompts are the assistant's own: the service //
+         // makes their context for this person, after its own checks         //
+         ///////////////////////////////////////////////////////////////////////
+         return (runtime.getStarterPrompts().forUser(runtime.getToolCalls().readContext(person(), null), userId, persona.starterPrompts(),
+            runtime.getToolCalls().offers(person(), UiApiToolbox.RECORD_HISTORY)));
       }
       catch(QException | AssistantApiException | RuntimeException e)
       {
@@ -559,6 +590,16 @@ public class AssistantApi
          throw (new AssistantApiException(429, "BUDGET", "The assistant has reached this provider's monthly cost cap. Ask an administrator."));
       }
 
+      ///////////////////////////////////////////////////////////////////////
+      // nobody is answered while no spending limit is in force for them:  //
+      // refused here, before anything is stored and before any model call, //
+      // until an administrator restores a limit (read fresh every time)    //
+      ///////////////////////////////////////////////////////////////////////
+      if(!runtime.getBudgetService().limitInForce(userId, active, policy.budgets()))
+      {
+         throw (new AssistantApiException(429, "BUDGET", BudgetService.NO_LIMIT_MESSAGE));
+      }
+
       PolicyService.BudgetStatus budget = runtime.getPolicyService().checkBudget(policy, userId, 0, 0);
       if(budget.hardExceeded())
       {
@@ -645,7 +686,7 @@ public class AssistantApi
          turn.setAssistantMessageId(assistantMessage.getId());
 
          RunningTurn runningTurn = new RunningTurn(turn.getId(), userId);
-         TurnEngine  engine      = new TurnEngine(runtime, session, userId, conversation, userMessage, assistantMessage, turn, text, pageContext, policy, runningTurn,
+         TurnEngine  engine      = new TurnEngine(runtime, turnPerson.session(), userId, conversation, userMessage, assistantMessage, turn, text, pageContext, policy, runningTurn,
             budget.softExceeded() ? budget.message() : null).withPerson(turnPerson).withTranscript(transcript);
          runtime.register(runningTurn);
          if(!runningTurn.isFinalized())
@@ -1054,7 +1095,7 @@ public class AssistantApi
       List<Map<String, Object>> list = new ArrayList<>();
       for(AssistantPendingAction action : store.listOwnPendingActions(userId, wanted, conversationId, MAX_LISTED_ACTIONS))
       {
-         expireIfDue(action);
+         action = expireIfDue(action);
          if(wanted == null || wanted.equals(action.getStatus()))
          {
             list.add(describe(action));
@@ -1208,17 +1249,15 @@ public class AssistantApi
 
 
    /*******************************************************************************
-    ** Mark a pending action past its expiry as EXPIRED.
+    ** The action as it is now, expired first when its time has passed. Expiry
+    ** is decided by the tool-call service, through the same single decision as
+    ** a confirmation or a cancellation: an action another request has just
+    ** confirmed is never marked EXPIRED, and comes back as what it really is.
     *******************************************************************************/
    private AssistantPendingAction expireIfDue(AssistantPendingAction action) throws QException
    {
-      if(AssistantPendingAction.STATUS_PENDING.equals(action.getStatus()) && action.getExpiresAt() != null && action.getExpiresAt().isBefore(runtime.getClock().instant()))
-      {
-         store.expirePendingAction(action.getId());
-         action.setStatus(AssistantPendingAction.STATUS_EXPIRED);
-         action.setResultSummary("Expired before it was confirmed; nothing changed.");
-      }
-      return (action);
+      AssistantPendingAction current = runtime.getToolCalls().expiredIfDue(userId, action);
+      return (current == null ? action : current);
    }
 
 

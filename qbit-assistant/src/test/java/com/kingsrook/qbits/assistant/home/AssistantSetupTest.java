@@ -21,29 +21,23 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
-import com.kingsrook.qbits.assistant.access.DataAccessMode;
 import com.kingsrook.qbits.assistant.model.AssistantBudget;
-import com.kingsrook.qbits.assistant.model.AssistantDataAccess;
 import com.kingsrook.qbits.assistant.model.AssistantModelPrice;
 import com.kingsrook.qbits.assistant.model.AssistantProfile;
 import com.kingsrook.qbits.assistant.model.AssistantProfileSkill;
 import com.kingsrook.qbits.assistant.model.AssistantProvider;
 import com.kingsrook.qbits.assistant.model.AssistantSkill;
 import com.kingsrook.qbits.assistant.persistence.AssistantStore;
-import com.kingsrook.qbits.assistant.processes.DataAccessDefaultsProcess;
 import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
 import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
-import com.kingsrook.qqq.backend.core.actions.processes.RunProcessAction;
 import com.kingsrook.qqq.backend.core.context.QContext;
-import com.kingsrook.qqq.backend.core.model.actions.processes.RunProcessInput;
-import com.kingsrook.qqq.backend.core.model.actions.tables.query.QQueryFilter;
 import com.kingsrook.qqq.backend.core.model.data.QRecord;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
 /*******************************************************************************
- ** The home's Setup card and the "Add rows for every table" action.
+ ** The home's Setup card.
  *******************************************************************************/
 class AssistantSetupTest extends BaseAssistantTest
 {
@@ -62,7 +56,9 @@ class AssistantSetupTest extends BaseAssistantTest
       assertThat(items.get("Budgets").nextStep()).contains("monthly instance budget");
       assertThat(items.get("Profiles").state()).isEqualTo(AssistantSetupStatus.State.DEFAULT);
       assertThat(items.get("Data access").state()).isEqualTo(AssistantSetupStatus.State.DEFAULT);
-      assertThat(items.get("Data access").nextStep()).contains("Add rows for every table");
+      assertThat(items.get("Data access").detail()).contains("propose the changes that person may make themselves");
+      assertThat(items.get("Data access").nextStep()).contains("only to restrict");
+      assertThat(qInstance.getProcess("assistantDataAccessAddDefaults")).as("the action that wrote the defaults out as rows is retired").isNull();
       assertThat(items.get("Knowledge sources").state()).isEqualTo(AssistantSetupStatus.State.OPTIONAL);
 
       AssistantStore   store   = adminStore();
@@ -114,56 +110,6 @@ class AssistantSetupTest extends BaseAssistantTest
          .withLocation(location).withEnabled(true);
       AssistantHomeData.ProviderHealth health = new AssistantHomeData.ProviderHealth(row, type, "Set", true, List.of(), true, 0L, null, null, location, 0L);
       return (AssistantSetupStatus.load(config.getRuntime(), List.of(health)).stream().filter(i -> i.label().equals("Model prices")).findFirst().orElseThrow());
-   }
-
-
-
-   /*******************************************************************************
-    ** The action writes the defaults out as rows (READ, or NONE for sensitive
-    ** tables), keeps existing rows, adds nothing the second time, and the
-    ** written rows are what DataAccessService then reads.
-    *******************************************************************************/
-   @Test
-   void addRowsForEveryTable() throws Exception
-   {
-      AssistantStore store = adminStore();
-      store.insert(new AssistantDataAccess().withObjectType(AssistantDataAccess.TYPE_TABLE).withObjectName("media")
-         .withMode(DataAccessMode.READ_WRITE.name()));
-
-      runAction();
-      List<AssistantDataAccess> rows = adminStore().query(AssistantDataAccess.TABLE_NAME, new QQueryFilter(), AssistantDataAccess.class);
-      long appTables = qInstance.getTables().keySet().stream().filter(t -> !t.startsWith("assistant_")).count();
-      assertThat(rows).hasSize((int) appTables);
-      assertThat(rows).noneMatch(r -> r.getObjectName().startsWith("assistant_"));
-      assertThat(rows).filteredOn(r -> r.getObjectName().equals("media")).singleElement()
-         .extracting(AssistantDataAccess::getMode).isEqualTo("READ_WRITE");
-      for(AssistantDataAccess row : rows)
-      {
-         if(!"media".equals(row.getObjectName()))
-         {
-            assertThat(row.getNotes()).isEqualTo(DataAccessDefaultsProcess.NOTE);
-            assertThat(config.getRuntime().getDataAccessService().forTable(row.getObjectName()).source()).as(row.getObjectName()).isEqualTo("setting");
-            assertThat(config.getRuntime().getDataAccessService().forTable(row.getObjectName()).mode().name()).isEqualTo(row.getMode());
-         }
-      }
-      assertThat(rows).anyMatch(r -> "READ".equals(r.getMode()));
-
-      runAction();
-      assertThat(adminStore().query(AssistantDataAccess.TABLE_NAME, new QQueryFilter(), AssistantDataAccess.class)).hasSize(rows.size());
-   }
-
-
-
-   /*******************************************************************************
-    **
-    *******************************************************************************/
-   private void runAction() throws Exception
-   {
-      adminStore();
-      RunProcessInput input = new RunProcessInput();
-      input.setProcessName(DataAccessDefaultsProcess.NAME);
-      input.setFrontendStepBehavior(RunProcessInput.FrontendStepBehavior.SKIP);
-      new RunProcessAction().execute(input);
    }
 
 

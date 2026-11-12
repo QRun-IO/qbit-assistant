@@ -119,7 +119,8 @@ public class BulkLoadTools
 
 
    /*******************************************************************************
-    ** The definitions the policy allows (writes only when anyWritable).
+    ** The definitions the policy allows (the save and run tools only when
+    ** anyWritable: the person may change some table themselves).
     *******************************************************************************/
    public List<ModelToolDefinition> definitions(PolicyService.ToolPolicy policy, boolean anyWritable)
    {
@@ -266,7 +267,7 @@ public class BulkLoadTools
          DataAccessService.Decision decision = dataAccess.forTable(SAVE.equals(toolName) ? PROFILE_TABLE : tableName);
          if(!decision.mode().allowsWrite())
          {
-            deny(result, "dataAccess:" + decision.mode(), "The assistant may not write here (data access " + decision.mode() + ", " + decision.source() + ").");
+            deny(result, "dataAccess:" + decision.mode(), "The assistant may not change this table (assistant access " + decision.mode() + ": " + decision.source() + ").");
             return (UiApiToolbox.Outcome.of(result, null, null, null));
          }
          if(SAVE.equals(toolName))
@@ -444,7 +445,7 @@ public class BulkLoadTools
       DataAccessService.Decision decision = dataAccess.forTable(SAVE.equals(toolName) ? PROFILE_TABLE : tableName);
       if(!decision.mode().allowsWrite())
       {
-         deny(result, "dataAccess:" + decision.mode(), "The assistant may only read here (data access " + decision.mode() + ", " + decision.source() + "). Writes need READ_WRITE.");
+         deny(result, "dataAccess:" + decision.mode(), "The assistant may only read here (assistant access " + decision.mode() + ": " + decision.source() + "). It cannot propose changes there.");
          return (null);
       }
 
