@@ -582,6 +582,22 @@ public class UiApiToolbox
 
 
    /*******************************************************************************
+    ** The refusal of a confirmation whose tool proposes no write: what
+    ** executeConfirmedWrite answers for such a name (the tool registry gives it
+    ** for a tool, or a name, that has no confirmed write of its own).
+    *******************************************************************************/
+   public static Outcome notAWriteTool(String toolCallId, String toolName, String tableName)
+   {
+      String       message = "Not a write tool: " + toolName;
+      AiToolResult result  = new AiToolResult().withToolCallId(toolCallId).withToolName(toolName).withTableName(tableName)
+         .withOutcome(AiToolOutcome.INVALID_INPUT).withSummary(shortText(message)).withModelContent(message);
+      result.setDurationMs(0L);
+      return (new Outcome(result));
+   }
+
+
+
+   /*******************************************************************************
     ** Run a confirmed save_analysis (from a pending action) with the confirming
     ** user's session: the saved analysis and, when one was proposed, its
     ** schedule, emailed to that user.

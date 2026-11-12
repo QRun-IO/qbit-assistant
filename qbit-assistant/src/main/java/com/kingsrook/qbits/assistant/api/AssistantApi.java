@@ -51,19 +51,16 @@ import com.kingsrook.qbits.assistant.model.AssistantConversation;
 import com.kingsrook.qbits.assistant.model.AssistantFeedback;
 import com.kingsrook.qbits.assistant.model.AssistantMessage;
 import com.kingsrook.qbits.assistant.model.AssistantPendingAction;
-import com.kingsrook.qbits.assistant.model.AssistantToolCall;
 import com.kingsrook.qbits.assistant.model.AssistantTurn;
 import com.kingsrook.qbits.assistant.model.AssistantTurnEvent;
 import com.kingsrook.qbits.assistant.persistence.AssistantStore;
 import com.kingsrook.qbits.assistant.persistence.TranscriptRedactor;
 import com.kingsrook.qbits.assistant.spi.ModelCapabilities;
-import com.kingsrook.qbits.assistant.tools.AnalysisTools;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
-import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadTools;
+import com.kingsrook.qbits.assistant.tools.registry.ConfirmedToolCall;
 import com.kingsrook.qqq.backend.core.actions.ai.AiRecordRef;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolResult;
-import com.kingsrook.qqq.backend.core.actions.ai.output.AiRedactor;
 import com.kingsrook.qqq.backend.core.actions.permissions.PermissionsHelper;
 import com.kingsrook.qqq.backend.core.actions.permissions.TablePermissionSubType;
 import com.kingsrook.qqq.backend.core.context.QContext;
@@ -1025,23 +1022,12 @@ public class AssistantApi
       }
       PolicyService.EffectivePolicy policy = runtime.getPolicyService().current(true);
       UiApiToolbox.Context context = new UiApiToolbox.Context(session.getUuid(), session.getValue(QSession.VALUE_KEY_USER_TIMEZONE), runtime.getUiApiGateway(), policy.tools(), null, credentials, action.getTurnId() == null ? null : String.valueOf(action.getTurnId()));
-      UiApiToolbox.Outcome outcome;
-      if(BulkLoadTools.WRITE_TOOLS.contains(action.getToolName()))
-      {
-         outcome = runtime.getBulkLoadTools().executeConfirmed(context, action.getToolCallId(), action.getToolName(), action.getTableName(), values);
-      }
-      else if(AnalysisTools.WRITE_TOOLS.contains(action.getToolName()))
-      {
-         ///////////////////////////////////////////////////////////////////////
-         // a saved analysis and its schedule: created as, and emailed to, the //
-         // user who confirms (this request's session)                         //
-         ///////////////////////////////////////////////////////////////////////
-         outcome = runtime.getToolbox().executeConfirmedAnalysis(context, action.getToolCallId(), action.getToolName(), values, userId);
-      }
-      else
-      {
-         outcome = runtime.getToolbox().executeConfirmedWrite(context, action.getToolCallId(), action.getToolName(), action.getTableName(), action.getRecordId(), values);
-      }
+      ///////////////////////////////////////////////////////////////////////
+      // the registry's tool runs its confirmed write, as the user who      //
+      // confirms (this request's session)                                  //
+      ///////////////////////////////////////////////////////////////////////
+      UiApiToolbox.Outcome outcome = runtime.getToolCalls().executeConfirmed(
+         new ConfirmedToolCall(context, action.getToolCallId(), action.getToolName(), action.getTableName(), action.getRecordId(), values, userId));
       AiToolResult result = outcome.getResult();
       boolean ok = result.getOutcome() == AiToolOutcome.OK;
 
@@ -1051,25 +1037,7 @@ public class AssistantApi
          .withValue("httpStatus", outcome.getHttpStatus())
          .withValue("resultSummary", truncate(result.getSummary(), 500)));
 
-      store.insert(new AssistantToolCall()
-         .withTurnId(action.getTurnId())
-         .withClientChannel("assistant" + (action.getTurnId() == null ? "" : "/" + action.getTurnId()))
-         .withConversationId(action.getConversationId())
-         .withUserId(userId)
-         .withToolCallId(action.getToolCallId())
-         .withToolName(action.getToolName())
-         .withInputJson(truncate(new AiRedactor(List.of()).redact(action.getParamsJson() == null ? "{}" : action.getParamsJson(), new HashSet<>()), 4000))
-         .withOutcome(result.getOutcome() == null ? AiToolOutcome.ERROR.name() : result.getOutcome().name())
-         .withPermissionCheck(result.getPermissionCheck())
-         .withTableName(action.getTableName())
-         .withRowCount(result.getRowCount())
-         .withDurationMs(result.getDurationMs())
-         .withResultSummary(truncate("Confirmed: " + result.getSummary(), 500))
-         .withResultJson(result.getModelContent())
-         .withUiApiOperation(outcome.getOperation())
-         .withHttpStatus(outcome.getHttpStatus())
-         .withAuditHref(outcome.getAuditHref())
-         .withPendingActionId(id));
+      runtime.getToolCalls().logConfirmed(action, userId, outcome);
 
       reportDecision(action, result, ok);
 

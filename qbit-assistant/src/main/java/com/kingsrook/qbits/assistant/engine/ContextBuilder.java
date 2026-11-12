@@ -25,7 +25,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantSecurity;
 import com.kingsrook.qbits.assistant.model.AssistantMessage;
@@ -35,11 +34,8 @@ import com.kingsrook.qbits.assistant.spi.ModelPart;
 import com.kingsrook.qbits.assistant.spi.ModelRequest;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
 import com.kingsrook.qbits.assistant.spi.SystemBlock;
-import com.kingsrook.qbits.assistant.tools.KnowledgeTool;
-import com.kingsrook.qbits.assistant.tools.PresentResultsTool;
-import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
-import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadTools;
-import com.kingsrook.qqq.backend.core.actions.ai.AiToolDefinition;
+import com.kingsrook.qbits.assistant.tools.registry.ToolOffer;
+import com.kingsrook.qbits.assistant.tools.registry.ToolRegistry;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolKernel;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.exceptions.QException;
@@ -76,10 +72,8 @@ public class ContextBuilder
 
    private final AssistantQBitConfig config;
    private final AiToolKernel        kernel;
-   private final UiApiToolbox        toolbox;
+   private final ToolRegistry        registry;
    private volatile String           appDigest;
-   private KnowledgeTool knowledgeTool;
-   private BulkLoadTools bulkLoadTools;
    private BudgetService budgets;
 
 
@@ -87,11 +81,11 @@ public class ContextBuilder
    /*******************************************************************************
     **
     *******************************************************************************/
-   public ContextBuilder(AssistantQBitConfig config, AiToolKernel kernel, UiApiToolbox toolbox)
+   public ContextBuilder(AssistantQBitConfig config, AiToolKernel kernel, ToolRegistry registry)
    {
       this.config = config;
       this.kernel = kernel;
-      this.toolbox = toolbox;
+      this.registry = registry;
    }
 
 
@@ -107,9 +101,10 @@ public class ContextBuilder
 
 
    /*******************************************************************************
-    ** The tools a policy allows, sorted by name (a stable cache prefix): the UI
-    ** API data tools (write tools only when some table allows writes) plus the
-    ** kernel's navigate and search_help.
+    ** The tools a policy allows, sorted by name (a stable cache prefix): every
+    ** tool of the registry that is offered now (the UI API data tools, with
+    ** write tools only when some table allows writes, the kernel's navigate and
+    ** search_help, and the rest).
     *******************************************************************************/
    public List<ModelToolDefinition> tools(PolicyService.ToolPolicy policy)
    {
@@ -119,51 +114,12 @@ public class ContextBuilder
 
 
    /*******************************************************************************
-    ** Attribute tool-discovery requests to the turn that needs them.
+    ** What the registry offers the person in context under the policy. Tool
+    ** discovery requests are attributed to the turn that needs them.
     *******************************************************************************/
    private List<ModelToolDefinition> tools(PolicyService.ToolPolicy policy, String turnId)
    {
-      Map<String, ModelToolDefinition> byName = new TreeMap<>();
-      for(ModelToolDefinition definition : toolbox.definitions(policy, toolbox.anyWritableTable()))
-      {
-         byName.put(definition.getName(), definition.withStrict(isStrict(definition.getName(), true)));
-      }
-      for(AiToolDefinition definition : kernel.getToolDefinitions())
-      {
-         if(KERNEL_TOOLS.contains(definition.getName()) && (policy == null || policy.allows(definition.getName())))
-         {
-            byName.put(definition.getName(), new ModelToolDefinition()
-               .withName(definition.getName())
-               .withDescription(definition.getDescription())
-               .withInputSchema(definition.getInputSchema())
-               .withStrict(isStrict(definition.getName(), !Boolean.FALSE.equals(definition.getStrict()))));
-         }
-      }
-      if(knowledgeTool != null && knowledgeTool.offered(policy, QContext.getQSession(), turnId))
-      {
-         byName.put(KnowledgeTool.NAME, knowledgeTool.definition());
-      }
-      byName.put(PresentResultsTool.NAME, PresentResultsTool.definition(isStrict(PresentResultsTool.NAME, true)));
-      if(bulkLoadTools != null && bulkLoadTools.offered())
-      {
-         for(ModelToolDefinition definition : bulkLoadTools.definitions(policy, toolbox.anyWritableTable()))
-         {
-            byName.put(definition.getName(), definition);
-         }
-      }
-      return (new ArrayList<>(byName.values()));
-   }
-
-
-
-   /*******************************************************************************
-    ** Strict only when the host names the tool in strictToolNames: the provider
-    ** compiles every strict schema of a request into one grammar, which it
-    ** refuses when it grows too large.
-    *******************************************************************************/
-   boolean isStrict(String toolName, boolean strictCapable)
-   {
-      return (strictCapable && config.getStrictToolNames() != null && config.getStrictToolNames().contains(toolName));
+      return (registry.definitions(new ToolOffer(policy, QContext.getQSession(), turnId)));
    }
 
 
@@ -519,25 +475,5 @@ public class ContextBuilder
    }
 
 
-
-   /*******************************************************************************
-    ** Additive optional tool hook; UI API toolbox stays independently maintained.
-    *******************************************************************************/
-   public ContextBuilder withKnowledgeTool(KnowledgeTool knowledgeTool)
-   {
-      this.knowledgeTool = knowledgeTool;
-      return (this);
-   }
-
-
-
-   /*******************************************************************************
-    ** Fluent setter for the bulk-load tools.
-    *******************************************************************************/
-   public ContextBuilder withBulkLoadTools(BulkLoadTools bulkLoadTools)
-   {
-      this.bulkLoadTools = bulkLoadTools;
-      return (this);
-   }
 
 }
