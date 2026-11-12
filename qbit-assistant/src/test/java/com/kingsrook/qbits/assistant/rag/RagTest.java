@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import com.kingsrook.qbits.assistant.RuntimeInternals;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.engine.PolicyService;
 import com.kingsrook.qbits.assistant.engine.TurnClassification;
@@ -319,7 +320,7 @@ class RagTest extends BaseAssistantTest
       assertThat(vectors.chunks(source.getId())).allSatisfy(v -> assertThat(v.contentHash()).matches("[a-f0-9]{64}"));
       assertThat(ChunkVector.class.getRecordComponents()).extracting(java.lang.reflect.RecordComponent::getName)
          .containsExactly("source", "table", "pk", "field", "chunkIndex", "contentHash", "embedding");
-      assertThat(config.getRuntime().getUiApiGateway().invoke(new UiApiCall("DELETE", "/table/{tableName}/{primaryKey}")
+      assertThat(RuntimeInternals.gateway(config.getRuntime()).invoke(new UiApiCall("DELETE", "/table/{tableName}/{primaryKey}")
          .withPathParam("tableName", "blog_post").withPathParam("primaryKey", "1").withSessionUUID(AssistantTestFixture.ADMIN)).status()).isEqualTo(200);
       RagService.Result changed = rag.index(source);
       assertThat(changed.errors()).as(changed.reason()).isZero();
@@ -341,7 +342,7 @@ class RagTest extends BaseAssistantTest
       UiApiTestServer.serve(qInstance, config);
       UiApiTestServer.SCHEDULED_REQUESTS.clear();
       config.getRuntime().getContextBuilder().build(QContext.getQSession(), "model", null, List.of(), "question", Map.of(), PolicyService.ToolPolicy.defaults(), null, "42");
-      UiApiToolbox.Context context = new UiApiToolbox.Context("invalid-session", null, config.getRuntime().getUiApiGateway(),
+      UiApiToolbox.Context context = Toolboxes.context("invalid-session", null, RuntimeInternals.gateway(config.getRuntime()),
          PolicyService.ToolPolicy.defaults(), null, UiApiCredentials.ofSessionUUID(AssistantTestFixture.EDITOR), "42");
       assertThat(config.getRuntime().getRagService().read(context, "blog_post", "1").getResult().getOutcome()).isEqualTo(AiToolOutcome.OK);
       assertThat(UiApiTestServer.SCHEDULED_REQUESTS).hasSizeGreaterThanOrEqualTo(2).allSatisfy(request ->
@@ -370,7 +371,7 @@ class RagTest extends BaseAssistantTest
       assertThat(denied.getRecordRefs()).isEmpty();
       assertThat(denied.getModelContent()).doesNotContain("blog_post", "Drain", "/app/");
       assertThat(Toolboxes.knowledge(config.getRuntime()).offered(PolicyService.ToolPolicy.defaults(), QContext.getQSession())).isFalse();
-      assertThat(config.getRuntime().getUiApiGateway().invoke(new UiApiCall("GET", "/table/{tableName}/{primaryKey}")
+      assertThat(RuntimeInternals.gateway(config.getRuntime()).invoke(new UiApiCall("GET", "/table/{tableName}/{primaryKey}")
          .withPathParam("tableName", "blog_post").withPathParam("primaryKey", "1").withSessionUUID(AssistantTestFixture.ANALYST)).status()).isEqualTo(403);
    }
 
@@ -546,7 +547,7 @@ class RagTest extends BaseAssistantTest
       qInstance.getAuthentication().withCustomizer(new com.kingsrook.qqq.backend.core.model.metadata.code.QCodeReference(LockedSessions.class));
       var table = qInstance.getTable("blog_post");
       table.withRecordSecurityLock(new com.kingsrook.qqq.backend.core.model.metadata.security.RecordSecurityLock().withFieldName("slug").withSecurityKeyType("rag_owner"));
-      assertThat(config.getRuntime().getUiApiGateway().invoke(new UiApiCall("PATCH", "/table/{tableName}/{primaryKey}")
+      assertThat(RuntimeInternals.gateway(config.getRuntime()).invoke(new UiApiCall("PATCH", "/table/{tableName}/{primaryKey}")
          .withPathParam("tableName", "blog_post").withPathParam("primaryKey", "1").withSessionUUID(AssistantTestFixture.ADMIN)
          .withJsonBody(Map.of("slug", AssistantTestFixture.EDITOR))).status()).isEqualTo(200);
       RagService.Result indexed = config.getRuntime().getRagService().index(source);
@@ -557,7 +558,7 @@ class RagTest extends BaseAssistantTest
       AiToolResult other = search(AssistantTestFixture.OTHER_EDITOR, DataClassification.PUBLIC);
       assertThat(other.getRowCount()).isZero();
       assertThat(other.getSummary()).doesNotEndWith("filtered 0");
-      Integer status = config.getRuntime().getUiApiGateway().invoke(new UiApiCall("GET", "/table/{tableName}/{primaryKey}")
+      Integer status = RuntimeInternals.gateway(config.getRuntime()).invoke(new UiApiCall("GET", "/table/{tableName}/{primaryKey}")
          .withPathParam("tableName", "blog_post").withPathParam("primaryKey", "1").withSessionUUID(AssistantTestFixture.OTHER_EDITOR)).status();
       assertThat(status).isIn(403, 404);
    }
@@ -575,7 +576,7 @@ class RagTest extends BaseAssistantTest
       source.setChunkChars(100);
       source.setChunkOverlapChars(20);
       config.getRuntime().getStore().update(source);
-      var gateway = config.getRuntime().getUiApiGateway();
+      var gateway = RuntimeInternals.gateway(config.getRuntime());
       var update = new UiApiCall("PATCH", "/table/{tableName}/{primaryKey}").withPathParam("tableName", "blog_post").withPathParam("primaryKey", "1").withSessionUUID(AssistantTestFixture.ADMIN);
       assertThat(gateway.invoke(update.withJsonBody(Map.of("content", "Knowledge ".repeat(40)))).status()).isEqualTo(200);
       RagService.Result first = config.getRuntime().getRagService().index(source);
@@ -618,7 +619,7 @@ class RagTest extends BaseAssistantTest
       assertThat(clearReview.getProcessSummary(clearOutput, false)).hasSize(1);
       var policy = new PolicyService.ToolPolicy(Set.of("search_help"), 50, true);
       assertThat(Toolboxes.knowledge(config.getRuntime()).offered(policy, QContext.getQSession())).isFalse();
-      var context = new UiApiToolbox.Context(AssistantTestFixture.ADMIN, null, config.getRuntime().getUiApiGateway(), policy, null);
+      var context = Toolboxes.context(AssistantTestFixture.ADMIN, null, RuntimeInternals.gateway(config.getRuntime()), policy, null);
       assertThat(Toolboxes.search(config.getRuntime(), context, "denied", Map.of("query", "x"), DataClassification.PUBLIC, null, null).getOutcome()).isEqualTo(AiToolOutcome.DENIED);
       assertThat(Toolboxes.search(config.getRuntime(), config.getRuntime().getRagService().context(), "invalid", Map.of(), DataClassification.PUBLIC, null, null).getOutcome()).isEqualTo(AiToolOutcome.INVALID_INPUT);
       config.getBudgets().withUserDailyTokensHard(1L);

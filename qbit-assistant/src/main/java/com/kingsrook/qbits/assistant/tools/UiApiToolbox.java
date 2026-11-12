@@ -18,20 +18,27 @@ package com.kingsrook.qbits.assistant.tools;
 
 
 import java.io.Serializable;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import com.kingsrook.qbits.assistant.persistence.TranscriptRedactor;
 import com.kingsrook.qbits.assistant.access.DataAccessMode;
 import com.kingsrook.qbits.assistant.access.DataAccessService;
 import com.kingsrook.qbits.assistant.engine.PolicyService;
+import com.kingsrook.qbits.assistant.engine.ToolCallService;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
+import com.kingsrook.qbits.assistant.tools.registry.ActionKinds;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
 import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
@@ -144,6 +151,9 @@ public class UiApiToolbox
 
    public static final int DEFAULT_LIMIT = 20;
 
+   public static final String CHECK_STALE   = "pending:stale";
+   public static final String STALE_MESSAGE = "This record changed after the change was proposed. Nothing was changed.";
+
    private final QInstance         qInstance;
    private final DataAccessService dataAccess;
    private final AiExposurePolicy  exposurePolicy;
@@ -170,14 +180,46 @@ public class UiApiToolbox
 
    /*******************************************************************************
     ** Where a tool call runs: the user's session, the gateway, the policy, and
-    ** what to do with a write that needs confirmation.
+    ** what to do with a change that needs confirmation.
+    **
+    ** There is no public constructor. The context of a tool call (the only one
+    ** that has somewhere to keep a proposed change) is made by
+    ** engine.ToolCallService with its permit ({@link #of}); the context of a
+    ** read the assistant makes for itself ({@link #forRead}) has nowhere to
+    ** keep one, and no tool is run with it.
     *******************************************************************************/
-   public record Context(String sessionUUID, String userTimezone, UiApiGateway gateway, PolicyService.ToolPolicy policy, PendingActions pendingActions, UiApiCredentials credentials, String turnId)
+   public static final class Context
    {
+      private final String                   sessionUUID;
+      private final String                   userTimezone;
+      private final UiApiGateway             gateway;
+      private final PolicyService.ToolPolicy policy;
+      private final PendingActions           pendingActions;
+      private final UiApiCredentials         credentials;
+      private final String                   turnId;
+
+
+
+      /*******************************************************************************
+       ** For this package only (and its tests).
+       *******************************************************************************/
+      Context(String sessionUUID, String userTimezone, UiApiGateway gateway, PolicyService.ToolPolicy policy, PendingActions pendingActions, UiApiCredentials credentials, String turnId)
+      {
+         this.sessionUUID = sessionUUID;
+         this.userTimezone = userTimezone;
+         this.gateway = gateway;
+         this.policy = policy;
+         this.pendingActions = pendingActions;
+         this.credentials = credentials;
+         this.turnId = turnId;
+      }
+
+
+
       /*******************************************************************************
        ** With the session UUID only (no request credentials captured).
        *******************************************************************************/
-      public Context(String sessionUUID, String userTimezone, UiApiGateway gateway, PolicyService.ToolPolicy policy, PendingActions pendingActions)
+      Context(String sessionUUID, String userTimezone, UiApiGateway gateway, PolicyService.ToolPolicy policy, PendingActions pendingActions)
       {
          this(sessionUUID, userTimezone, gateway, policy, pendingActions, null, null);
       }
@@ -187,9 +229,33 @@ public class UiApiToolbox
       /*******************************************************************************
        ** With the request credentials, outside a turn.
        *******************************************************************************/
-      public Context(String sessionUUID, String userTimezone, UiApiGateway gateway, PolicyService.ToolPolicy policy, PendingActions pendingActions, UiApiCredentials credentials)
+      Context(String sessionUUID, String userTimezone, UiApiGateway gateway, PolicyService.ToolPolicy policy, PendingActions pendingActions, UiApiCredentials credentials)
       {
          this(sessionUUID, userTimezone, gateway, policy, pendingActions, credentials, null);
+      }
+
+
+
+      /*******************************************************************************
+       ** The context of a tool call, made by the tool-call service. Without the
+       ** service's permit it is refused.
+       *******************************************************************************/
+      public static Context of(ToolCallService.Permit permit, String sessionUUID, String userTimezone, UiApiGateway gateway, PolicyService.ToolPolicy policy, PendingActions pendingActions,
+         UiApiCredentials credentials, String turnId)
+      {
+         Objects.requireNonNull(permit, "Only the tool-call service makes the context of a tool call.");
+         return (new Context(sessionUUID, userTimezone, gateway, policy, pendingActions, credentials, turnId));
+      }
+
+
+
+      /*******************************************************************************
+       ** The context of a read the assistant makes for itself (see
+       ** {@link UiApiToolbox#read}): it has nowhere to keep a proposed change.
+       *******************************************************************************/
+      public static Context forRead(String sessionUUID, String userTimezone, UiApiGateway gateway, PolicyService.ToolPolicy policy, UiApiCredentials credentials, String turnId)
+      {
+         return (new Context(sessionUUID, userTimezone, gateway, policy, null, credentials, turnId));
       }
 
 
@@ -203,12 +269,83 @@ public class UiApiToolbox
       {
          return (call.withSessionUUID(sessionUUID).withCredentials(credentials).withUserTimezone(userTimezone).withClientDetail(turnId));
       }
+
+
+
+      /*******************************************************************************
+       ** The person's session id.
+       *******************************************************************************/
+      public String sessionUUID()
+      {
+         return (sessionUUID);
+      }
+
+
+
+      /*******************************************************************************
+       ** The person's time zone, when the session knows it.
+       *******************************************************************************/
+      public String userTimezone()
+      {
+         return (userTimezone);
+      }
+
+
+
+      /*******************************************************************************
+       ** The UI API, to be called as the person.
+       *******************************************************************************/
+      public UiApiGateway gateway()
+      {
+         return (gateway);
+      }
+
+
+
+      /*******************************************************************************
+       ** The administrator's tool settings in force.
+       *******************************************************************************/
+      public PolicyService.ToolPolicy policy()
+      {
+         return (policy);
+      }
+
+
+
+      /*******************************************************************************
+       ** Where a proposed change is kept; null in a context made for a read.
+       *******************************************************************************/
+      public PendingActions pendingActions()
+      {
+         return (pendingActions);
+      }
+
+
+
+      /*******************************************************************************
+       ** The credentials of the person's request; null when the session's own id
+       ** is the credential. Never log them.
+       *******************************************************************************/
+      public UiApiCredentials credentials()
+      {
+         return (credentials);
+      }
+
+
+
+      /*******************************************************************************
+       ** The turn the call belongs to; null outside a turn.
+       *******************************************************************************/
+      public String turnId()
+      {
+         return (turnId);
+      }
    }
 
 
 
    /*******************************************************************************
-    ** Records a proposed write; returns its id (or throws).
+    ** Records a proposed change; returns its id (or throws).
     *******************************************************************************/
    @FunctionalInterface
    public interface PendingActions
@@ -222,10 +359,33 @@ public class UiApiToolbox
 
 
    /*******************************************************************************
-    ** A write waiting for confirmation.
+    ** A change waiting for confirmation.
+    **
+    ** @param toolCallId    the proposing tool call's id
+    ** @param toolName      the proposing tool
+    ** @param operation     the UI API operation the change will run
+    ** @param tableName     the table it changes
+    ** @param recordId      the record it changes; null for a new one
+    ** @param values        what is written
+    ** @param summary       the change in words
+    ** @param kind          what is proposed (see ActionKinds); null means the
+    **                      tool's name
+    ** @param before        what the card shows of the record as it is now,
+    **                      after the exposure rules; null when there is none
+    ** @param recordVersion a digest of the record as the person can read it
+    **                      now, never its values; null when there is no record
     *******************************************************************************/
-   public record ProposedWrite(String toolCallId, String toolName, String operation, String tableName, String recordId, Map<String, Object> values, String summary)
+   public record ProposedWrite(String toolCallId, String toolName, String operation, String tableName, String recordId, Map<String, Object> values, String summary, String kind,
+      Map<String, Object> before, String recordVersion)
    {
+      /*******************************************************************************
+       ** A change to something that is not one existing record: its kind is the
+       ** tool's name.
+       *******************************************************************************/
+      public ProposedWrite(String toolCallId, String toolName, String operation, String tableName, String recordId, Map<String, Object> values, String summary)
+      {
+         this(toolCallId, toolName, operation, tableName, recordId, values, summary, null, null, null);
+      }
    }
 
 
@@ -567,8 +727,13 @@ public class UiApiToolbox
     ** Run a confirmed write (from a pending action) with the confirming user's
     ** session. Only this package calls it (the tool family, for the service's
     ** confirm).
+    **
+    ** An update or a delete runs only on the record the person was shown: the
+    ** record is read again as the confirming person, and when it is gone, may
+    ** no longer be read, or is not as it was when the change was proposed, the
+    ** change is refused and the record is left as it is.
     *******************************************************************************/
-   Outcome executeConfirmedWrite(Context context, String toolCallId, String toolName, String tableName, String recordId, Map<String, Object> values)
+   Outcome executeConfirmedWrite(Context context, String toolCallId, String toolName, String tableName, String recordId, Map<String, Object> values, String recordVersion)
    {
       AiToolResult result  = new AiToolResult().withToolCallId(toolCallId).withToolName(toolName).withTableName(tableName);
       Outcome      outcome = new Outcome(result);
@@ -585,6 +750,10 @@ public class UiApiToolbox
          if(!decision.mode().allowsWrite())
          {
             deny(result, "dataAccess:" + decision.mode(), "The assistant may not write to " + tableName + " (data access " + decision.mode() + ", " + decision.source() + ").");
+            return (outcome);
+         }
+         if(!CREATE_RECORD.equals(toolName) && !unchangedSinceProposed(context, outcome, tableName, recordId, recordVersion))
+         {
             return (outcome);
          }
          runWrite(context, outcome, toolName, tableName, recordId, values);
@@ -1358,44 +1527,136 @@ public class UiApiToolbox
       }
 
       ///////////////////////////////////////////////////////////////////////
+      // an update or a delete is proposed for the record as the person can //
+      // read it now. A record they cannot read is refused here, with the   //
+      // operation's own answer, and no card is made. What the card shows   //
+      // of the record goes through the exposure rules of get_record; the   //
+      // version kept for the confirmation is a digest, never the values    //
+      ///////////////////////////////////////////////////////////////////////
+      Map<String, Object> before      = null;
+      String              version     = null;
+      String              recordLabel = null;
+      if(recordId != null)
+      {
+         String              proposing = outcome.operation;
+         Map<String, Object> record    = readForWrite(context, outcome, tableName, recordId);
+         if(record == null)
+         {
+            return;
+         }
+         outcome.operation = proposing;
+         outcome.httpStatus = null;
+         Set<String> redactions = new LinkedHashSet<>();
+         before = visibleValues(table, record, DELETE_RECORD.equals(toolName) ? null : values.keySet(), context, redactions);
+         recordLabel = sanitize(record.get("recordLabel") instanceof String l ? l : recordId, context, redactions);
+         outcome.result.getRedactions().addAll(redactions);
+         version = recordVersion(tableName, recordId, record);
+      }
+
+      ///////////////////////////////////////////////////////////////////////
       // a change is always proposed: the person confirms it on a card, and //
       // nothing (no policy, no caller) can make it run without that        //
       ///////////////////////////////////////////////////////////////////////
+      String kind = switch(toolName)
+      {
+         case CREATE_RECORD -> ActionKinds.RECORD_CREATE;
+         case UPDATE_RECORD -> ActionKinds.RECORD_UPDATE;
+         default -> ActionKinds.RECORD_DELETE;
+      };
       String summary = describeWrite(toolName, table, recordId, values);
       Integer actionId = context.pendingActions() == null ? null
-         : context.pendingActions().propose(new ProposedWrite(outcome.result.getToolCallId(), toolName, outcome.operation, tableName, recordId, values, summary));
+         : context.pendingActions().propose(new ProposedWrite(outcome.result.getToolCallId(), toolName, outcome.operation, tableName, recordId, values, summary, kind, before, version));
       if(actionId == null)
       {
          throw (new QException("The write could not be proposed."));
       }
       outcome.pendingActionId = actionId;
 
-      List<Map<String, Object>> changes = new ArrayList<>();
-      values.forEach((name, value) ->
-      {
-         QFieldMetaData field = table.getFields().get(name);
-         Map<String, Object> change = new LinkedHashMap<>();
-         change.put("field", name);
-         change.put("label", field == null || field.getLabel() == null ? name : field.getLabel());
-         change.put("value", value == null ? null : String.valueOf(value));
-         changes.add(change);
-      });
       Map<String, Object> render = new LinkedHashMap<>();
       render.put("type", "pending_action");
       render.put("actionId", actionId);
       render.put("toolName", toolName);
+      render.put("actionKind", kind);
       render.put("tableName", tableName);
       render.put("tableLabel", label(table));
       render.put("recordId", recordId);
       render.put("summary", summary);
-      render.put("changes", changes);
+      render.put("changes", ActionKinds.changes(table, values, before));
       if(recordId != null)
       {
+         render.put("recordLabel", recordLabel);
          render.put("href", AiLinkBuilder.recordHref(tableName, recordId));
+      }
+      if(DELETE_RECORD.equals(toolName))
+      {
+         render.put("before", ActionKinds.fieldLines(table, before));
       }
       outcome.result.withOutcome(AiToolOutcome.OK).withTableName(tableName).withRender(render).withSummary("Waiting for confirmation: " + summary)
          .withPermissionCheck("pending:" + actionId)
          .withModelContent("Proposed, not done yet: " + summary + ". The user must confirm it in the panel; nothing has changed. Tell the user what will change and ask them to confirm. Do not call the tool again for this change.");
+   }
+
+
+
+   /*******************************************************************************
+    ** GET the record a change is about, as the person: the record, or null
+    ** when the UI API refused (the outcome then says what it answered).
+    *******************************************************************************/
+   private Map<String, Object> readForWrite(Context context, Outcome outcome, String tableName, String recordId) throws QException
+   {
+      UiApiResult response = call(context, outcome, new UiApiCall("GET", "/table/{tableName}/{primaryKey}").withPathParam("tableName", tableName).withPathParam("primaryKey", recordId));
+      return (response.isSuccess() ? asMap(asMap(response.json()).get("record")) : null);
+   }
+
+
+
+   /*******************************************************************************
+    ** The version of a record as one person can read it: a digest of its
+    ** stored values. It says whether a record is still what it was, and
+    ** nothing else: the values cannot be read back from it, since it covers
+    ** the whole record and not one field.
+    *******************************************************************************/
+   static String recordVersion(String tableName, String recordId, Map<String, Object> record) throws QException
+   {
+      try
+      {
+         String canonical = tableName + "\n" + recordId + "\n" + JsonUtils.toJson(new TreeMap<>(asMap(record.get("values"))));
+         return (HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8))));
+      }
+      catch(NoSuchAlgorithmException e)
+      {
+         throw (new QException("The record's version could not be worked out.", e));
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether the record of a confirmed update or delete is still as it was
+    ** when the change was proposed. When it is not (or is gone, or may no
+    ** longer be read, or the proposal kept no version) the outcome is the
+    ** refusal and nothing is written.
+    *******************************************************************************/
+   private boolean unchangedSinceProposed(Context context, Outcome outcome, String tableName, String recordId, String recordVersion) throws QException
+   {
+      String writing = outcome.operation;
+      if(recordVersion != null)
+      {
+         Map<String, Object> record = readForWrite(context, outcome, tableName, recordId);
+         if(record == null)
+         {
+            return (false);
+         }
+         outcome.operation = writing;
+         outcome.httpStatus = null;
+         if(recordVersion.equals(recordVersion(tableName, recordId, record)))
+         {
+            return (true);
+         }
+      }
+      outcome.result.withOutcome(AiToolOutcome.INVALID_INPUT).withPermissionCheck(CHECK_STALE).withSummary(STALE_MESSAGE)
+         .withModelContent(STALE_MESSAGE + " Read the record again and propose the change from its current values.");
+      return (false);
    }
 
 

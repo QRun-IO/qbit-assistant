@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import com.kingsrook.qbits.assistant.RuntimeInternals;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.SignedInPerson;
@@ -207,7 +208,7 @@ class ToolCallServiceTest extends BaseAssistantTest
    @Test
    void aToolHandedNoPolicyRefuses()
    {
-      UiApiToolbox.Context noPolicy = new UiApiToolbox.Context(EDITOR, "UTC", config.getRuntime().getUiApiGateway(), null, null);
+      UiApiToolbox.Context noPolicy = Toolboxes.context(EDITOR, "UTC", RuntimeInternals.gateway(config.getRuntime()), null, null);
       AssistantRuntime     runtime  = config.getRuntime();
       QContext.init(qInstance, AssistantTestFixture.ownerSession(EDITOR, config));
 
@@ -238,17 +239,17 @@ class ToolCallServiceTest extends BaseAssistantTest
       assertThat(Arrays.stream(SignedInPerson.class.getDeclaredMethods()).filter(method -> Modifier.isPublic(method.getModifiers()) && Modifier.isStatic(method.getModifiers())))
          .as("the only ways to get a person").allSatisfy(factory ->
          {
-            assertThat(factory.getParameterCount()).as(factory.getName() + " takes one thing: a session, or a request").isEqualTo(1);
-            assertThat(factory.getParameterTypes()).doesNotContain(UiApiCredentials.class);
+            assertThat(factory.getParameterTypes()).as(factory.getName() + " takes a request, or the instance and a session it then has resolved; never credentials")
+               .doesNotContain(UiApiCredentials.class).hasSizeLessThanOrEqualTo(2);
          });
 
       QSession       analyst = AssistantTestFixture.ownerSession(ANALYST, config);
-      SignedInPerson person  = SignedInPerson.ofSession(analyst);
+      SignedInPerson person  = SignedInPerson.ofSession(config.getRuntime().getQInstance(), analyst);
       assertThat(person.session()).isSameAs(analyst);
       assertThat(person.credentials()).as("the session's own id is the credential").isNull();
       assertThat(person.userId()).isEqualTo(ANALYST);
       assertThat(person.toString()).contains(ANALYST);
-      assertThatThrownBy(() -> SignedInPerson.ofSession(null)).isInstanceOf(IllegalArgumentException.class);
+      assertThatThrownBy(() -> SignedInPerson.ofSession(config.getRuntime().getQInstance(), null)).isInstanceOf(IllegalArgumentException.class);
       assertThatThrownBy(() -> SignedInPerson.ofRequest(null)).isInstanceOf(IllegalArgumentException.class);
 
       ToolCallOutcome outcome = service().execute(new ToolCall(person, "call-1", UiApiToolbox.LIST_TABLES, Map.of()), ToolCalls.scope());
@@ -395,7 +396,7 @@ class ToolCallServiceTest extends BaseAssistantTest
       Integer actionId = proposeAPost();
       UiApiTestServer.SCHEDULED_REQUESTS.clear();
 
-      ToolCallService.Confirmation confirmation = service().confirm(SignedInPerson.ofSession(AssistantTestFixture.sessionFor(ADMIN)), actionId);
+      ToolCallService.Confirmation confirmation = service().confirm(SignedInPerson.ofSession(config.getRuntime().getQInstance(), AssistantTestFixture.sessionFor(ADMIN)), actionId);
       assertThat(confirmation.outcome().getResult().getOutcome()).as(confirmation.outcome().getResult().getModelContent()).isEqualTo(AiToolOutcome.OK);
       assertThat(confirmation.action().getStatus()).isEqualTo(AssistantPendingAction.STATUS_EXECUTED);
       assertThat(requestsFor("blog_post")).as("the write, as the confirming person").isNotEmpty().allSatisfy(seen -> assertThat(seen).containsEntry("session", ADMIN));
@@ -431,7 +432,7 @@ class ToolCallServiceTest extends BaseAssistantTest
       Integer         actionId = proposed.extras().getPendingActionId();
       assertThat(actionId).isNotNull();
 
-      ToolCallService.Confirmation confirmation = service().confirm(SignedInPerson.ofSession(AssistantTestFixture.sessionFor(EDITOR)), actionId);
+      ToolCallService.Confirmation confirmation = service().confirm(SignedInPerson.ofSession(config.getRuntime().getQInstance(), AssistantTestFixture.sessionFor(EDITOR)), actionId);
       assertThat(confirmation.outcome().getResult().getOutcome()).isEqualTo(AiToolOutcome.ERROR);
       assertThat(confirmation.outcome().getResult().getModelContent()).doesNotContain("boom");
       assertThat(confirmation.action().getStatus()).isEqualTo(AssistantPendingAction.STATUS_FAILED);
@@ -457,7 +458,7 @@ class ToolCallServiceTest extends BaseAssistantTest
       {
          QContext.clear();
       }
-      ToolCallService.Confirmation second = service().confirm(SignedInPerson.ofSession(AssistantTestFixture.sessionFor(EDITOR)), unreadable);
+      ToolCallService.Confirmation second = service().confirm(SignedInPerson.ofSession(config.getRuntime().getQInstance(), AssistantTestFixture.sessionFor(EDITOR)), unreadable);
       assertThat(second.outcome().getResult().getOutcome()).isEqualTo(AiToolOutcome.ERROR);
       assertThat(pendingAction(EDITOR, unreadable).getStatus()).isEqualTo(AssistantPendingAction.STATUS_FAILED);
       assertThat(everyToolCall()).filteredOn(row -> unreadable.equals(row.getPendingActionId()) && "ERROR".equals(row.getOutcome())).hasSize(1);
@@ -666,7 +667,7 @@ class ToolCallServiceTest extends BaseAssistantTest
     *******************************************************************************/
    private void assertConfirmationRefused(String person, Integer actionId, ToolCallService.ConfirmationRefused.Reason reason)
    {
-      assertThatThrownBy(() -> service().confirm(SignedInPerson.ofSession(AssistantTestFixture.sessionFor(person)), actionId))
+      assertThatThrownBy(() -> service().confirm(SignedInPerson.ofSession(config.getRuntime().getQInstance(), AssistantTestFixture.sessionFor(person)), actionId))
          .isInstanceOfSatisfying(ToolCallService.ConfirmationRefused.class, e -> assertThat(e.getReason()).isEqualTo(reason));
    }
 

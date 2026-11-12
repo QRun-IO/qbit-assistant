@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.AssistantSecurity;
@@ -58,18 +59,19 @@ import com.kingsrook.qbits.assistant.persistence.AssistantStore;
 import com.kingsrook.qbits.assistant.persistence.TranscriptRedactor;
 import com.kingsrook.qbits.assistant.spi.ModelCapabilities;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
-import com.kingsrook.qbits.assistant.tools.registry.AssistantTool;
-import com.kingsrook.qbits.assistant.tools.registry.ToolOffer;
+import com.kingsrook.qbits.assistant.tools.registry.ActionKinds;
 import com.kingsrook.qqq.backend.core.actions.ai.AiRecordRef;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolResult;
 import com.kingsrook.qqq.backend.core.actions.permissions.PermissionsHelper;
 import com.kingsrook.qqq.backend.core.actions.permissions.TablePermissionSubType;
+import com.kingsrook.qqq.backend.core.actions.ai.output.AiLinkBuilder;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.exceptions.QException;
 import com.kingsrook.qqq.backend.core.logging.QLogger;
 import com.kingsrook.qqq.backend.core.model.actions.tables.query.QueryInput;
 import com.kingsrook.qqq.backend.core.model.data.QRecord;
+import com.kingsrook.qqq.backend.core.model.metadata.tables.QTableMetaData;
 import com.kingsrook.qqq.backend.core.model.session.QSession;
 import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 import com.kingsrook.qqq.backend.core.utils.StringUtils;
@@ -94,6 +96,10 @@ public class AssistantApi
    /////////////////////////////////////////////////////////////////////////////
    public static final String NOT_CONFIGURED = "NOT_CONFIGURED";
 
+   public static final int          MAX_LISTED_ACTIONS = 200;
+   public static final List<String> ACTION_STATUSES    = List.of(AssistantPendingAction.STATUS_PENDING, AssistantPendingAction.STATUS_RUNNING, AssistantPendingAction.STATUS_EXECUTED,
+      AssistantPendingAction.STATUS_FAILED, AssistantPendingAction.STATUS_REJECTED, AssistantPendingAction.STATUS_EXPIRED);
+
    public static final String NO_MODEL_PROVIDER_MESSAGE = "No model provider is configured on this server. An administrator adds an enabled provider on "
       + "Assistant > Providers (for example type Anthropic, whose API key variable ANTHROPIC_API_KEY must be set in the server environment, or a local "
       + "OpenAI-compatible server such as Ollama).";
@@ -106,19 +112,25 @@ public class AssistantApi
    private final AssistantStore      store;
    private final QSession            session;
    private final String              userId;
-   private final SignedInPerson      person;
+   private SignedInPerson            person;
 
 
 
    /*******************************************************************************
     ** Binds the API to a session with no HTTP request behind it (a process, a
-    ** scheduled run, a test) and gives the session its own owner key (so the
-    ** record locks admit the user's own rows). The tools call the UI API with
-    ** that session's own id.
+    ** table customizer, a test) and gives the session its own owner key (so the
+    ** record locks admit the user's own rows): enough for the user's own
+    ** conversations.
+    **
+    ** Such an API has no signed-in person until it needs one. What acts as the
+    ** person through the UI API (a turn, a confirmation or cancellation, the
+    ** starter prompts, the access explanation) first has the authentication
+    ** module resolve the session's own id (SignedInPerson.ofSession), and is
+    ** refused when that is not the user the session names.
     *******************************************************************************/
    public AssistantApi(AssistantRuntime runtime, QSession session)
    {
-      this(runtime, session, session == null ? null : SignedInPerson.ofSession(session));
+      this(runtime, session, null);
    }
 
 
@@ -264,6 +276,33 @@ public class AssistantApi
 
 
    /*******************************************************************************
+    ** The signed-in person this API acts as through the UI API. An API bound to
+    ** a session alone resolves the session's own id first, once.
+    *******************************************************************************/
+   private SignedInPerson person() throws AssistantApiException
+   {
+      if(person == null)
+      {
+         if(session == null)
+         {
+            throw (new AssistantApiException(403, "NOT_ALLOWED", NO_PERMISSION_MESSAGE));
+         }
+         try
+         {
+            person = SignedInPerson.ofSession(runtime.getQInstance(), session);
+         }
+         catch(IllegalArgumentException e)
+         {
+            LOG.warn("An assistant request's session could not be confirmed as its user; refusing to act as that user", logPair("reason", e.getMessage()));
+            throw (new AssistantApiException(403, "NOT_ALLOWED", "This session could not be confirmed as a signed-in user."));
+         }
+      }
+      return (person);
+   }
+
+
+
+   /*******************************************************************************
     ** The example prompts for this user (see StarterPrompts): built from the
     ** tables the user may read, plus the configured ones they may see. Never
     ** throws.
@@ -273,12 +312,9 @@ public class AssistantApi
       try
       {
          PolicyService.EffectivePolicy policy = runtime.getPolicyService().current(false);
-         UiApiToolbox.Context context = new UiApiToolbox.Context(session.getUuid(), session.getValue(QSession.VALUE_KEY_USER_TIMEZONE), runtime.getUiApiGateway(), policy.tools(), null, person.credentials());
-         AssistantTool history        = runtime.getToolRegistry().find(UiApiToolbox.RECORD_HISTORY);
-         boolean       historyOffered = history != null && history.definition(new ToolOffer(policy.tools(), session, null)) != null;
-         return (runtime.getStarterPrompts().forUser(context, userId, persona.starterPrompts(), historyOffered));
+         return (runtime.getStarterPrompts().forUser(person(), policy.tools(), persona.starterPrompts(), runtime.getToolCalls().offers(person(), UiApiToolbox.RECORD_HISTORY)));
       }
-      catch(QException | RuntimeException e)
+      catch(QException | AssistantApiException | RuntimeException e)
       {
          return (List.of());
       }
@@ -476,6 +512,11 @@ public class AssistantApi
    public RunningTurn startTurn(Integer conversationId, Map<String, Object> body) throws QException, AssistantApiException
    {
       requireAccess();
+      ///////////////////////////////////////////////////////////////////////
+      // a turn runs tools as the signed-in person: without one (a session //
+      // that is not its user's) nothing is stored and no turn starts      //
+      ///////////////////////////////////////////////////////////////////////
+      SignedInPerson turnPerson = person();
       if(runtime.isShuttingDown())
       {
          throw (new AssistantApiException(503, "SHUTTING_DOWN", "The server is restarting. Try again in a moment."));
@@ -605,7 +646,7 @@ public class AssistantApi
 
          RunningTurn runningTurn = new RunningTurn(turn.getId(), userId);
          TurnEngine  engine      = new TurnEngine(runtime, session, userId, conversation, userMessage, assistantMessage, turn, text, pageContext, policy, runningTurn,
-            budget.softExceeded() ? budget.message() : null).withPerson(person).withTranscript(transcript);
+            budget.softExceeded() ? budget.message() : null).withPerson(turnPerson).withTranscript(transcript);
          runtime.register(runningTurn);
          if(!runningTurn.isFinalized())
          {
@@ -991,7 +1032,35 @@ public class AssistantApi
    public Map<String, Object> getAction(Integer id) throws QException, AssistantApiException
    {
       requireAccess();
-      return (toJson(expireIfDue(requireAction(id))));
+      return (describe(expireIfDue(requireAction(id))));
+   }
+
+
+
+   /*******************************************************************************
+    ** GET /actions?status=&conversationId=: the user's own pending actions,
+    ** newest first, of one status (PENDING for what still waits for them) and
+    ** of one conversation when asked. Expiry is evaluated as they are read: an
+    ** action past its time is marked, and reported, as EXPIRED.
+    *******************************************************************************/
+   public Map<String, Object> listActions(String status, Integer conversationId) throws QException, AssistantApiException
+   {
+      requireAccess();
+      String wanted = StringUtils.hasContent(status) ? status.trim().toUpperCase(Locale.ROOT) : null;
+      if(wanted != null && !ACTION_STATUSES.contains(wanted))
+      {
+         throw (new AssistantApiException(400, "Unknown status. Use one of " + String.join(", ", ACTION_STATUSES) + "."));
+      }
+      List<Map<String, Object>> list = new ArrayList<>();
+      for(AssistantPendingAction action : store.listOwnPendingActions(userId, wanted, conversationId, MAX_LISTED_ACTIONS))
+      {
+         expireIfDue(action);
+         if(wanted == null || wanted.equals(action.getStatus()))
+         {
+            list.add(describe(action));
+         }
+      }
+      return (Map.of("actions", list));
    }
 
 
@@ -1009,7 +1078,7 @@ public class AssistantApi
       ToolCallService.Confirmation confirmation;
       try
       {
-         confirmation = runtime.getToolCalls().confirm(person, id);
+         confirmation = runtime.getToolCalls().confirm(person(), id);
       }
       catch(ToolCallService.ConfirmationRefused e)
       {
@@ -1027,7 +1096,7 @@ public class AssistantApi
       AiToolResult           result  = outcome.getResult();
       reportDecision(action, result, result.getOutcome() == AiToolOutcome.OK);
 
-      Map<String, Object> rs = toJson(action);
+      Map<String, Object> rs = describe(action);
       rs.put("outcome", result.getOutcome() == null ? null : result.getOutcome().name());
       rs.put("message", result.getModelContent());
       if(outcome.getAuditHref() != null)
@@ -1106,14 +1175,19 @@ public class AssistantApi
    public Map<String, Object> rejectAction(Integer id) throws QException, AssistantApiException
    {
       requireAccess();
-      AssistantPendingAction action = expireIfDue(requireAction(id));
-      if(!AssistantPendingAction.STATUS_PENDING.equals(action.getStatus()))
+      try
       {
-         throw (new AssistantApiException(409, "This action is already " + action.getStatus().toLowerCase() + "."));
+         return (describe(runtime.getToolCalls().cancel(person(), id)));
       }
-      store.updateFields(AssistantPendingAction.TABLE_NAME, new QRecord().withValue("id", id).withValue("status", AssistantPendingAction.STATUS_REJECTED)
-         .withValue("decidedAt", runtime.getClock().instant()).withValue("resultSummary", "Cancelled by the user; nothing changed."));
-      return (toJson(store.getPendingAction(userId, id)));
+      catch(ToolCallService.ConfirmationRefused e)
+      {
+         throw (switch(e.getReason())
+         {
+            case NOT_FOUND -> new AssistantApiException(404, e.getMessage());
+            case NO_ACCESS, NOT_ALLOWED -> new AssistantApiException(403, "NOT_ALLOWED", e.getMessage());
+            default -> new AssistantApiException(409, e.getMessage());
+         });
+      }
    }
 
 
@@ -1140,8 +1214,7 @@ public class AssistantApi
    {
       if(AssistantPendingAction.STATUS_PENDING.equals(action.getStatus()) && action.getExpiresAt() != null && action.getExpiresAt().isBefore(runtime.getClock().instant()))
       {
-         store.updateFields(AssistantPendingAction.TABLE_NAME, new QRecord().withValue("id", action.getId()).withValue("status", AssistantPendingAction.STATUS_EXPIRED)
-            .withValue("resultSummary", "Expired before it was confirmed; nothing changed."));
+         store.expirePendingAction(action.getId());
          action.setStatus(AssistantPendingAction.STATUS_EXPIRED);
          action.setResultSummary("Expired before it was confirmed; nothing changed.");
       }
@@ -1159,13 +1232,88 @@ public class AssistantApi
       map.put("id", action.getId());
       map.put("status", action.getStatus());
       map.put("toolName", action.getToolName());
+      map.put("actionKind", actionKind(action));
+      map.put("conversationId", action.getConversationId());
       map.put("tableName", action.getTableName());
       map.put("recordId", action.getRecordId());
       map.put("summary", action.getSummary());
       map.put("httpStatus", action.getHttpStatus());
       map.put("resultSummary", action.getResultSummary());
+      map.put("createdAt", action.getCreateDate() == null ? null : action.getCreateDate().toString());
       map.put("expiresAt", action.getExpiresAt() == null ? null : action.getExpiresAt().toString());
+      map.put("decidedAt", action.getDecidedAt() == null ? null : action.getDecidedAt().toString());
       return (map);
+   }
+
+
+
+   /*******************************************************************************
+    ** What a pending action proposes. One stored before kinds were kept is a
+    ** record change by its tool's name, or else the tool's name.
+    *******************************************************************************/
+   static String actionKind(AssistantPendingAction action)
+   {
+      if(StringUtils.hasContent(action.getActionKind()))
+      {
+         return (action.getActionKind());
+      }
+      return (switch(String.valueOf(action.getToolName()))
+      {
+         case UiApiToolbox.CREATE_RECORD -> ActionKinds.RECORD_CREATE;
+         case UiApiToolbox.UPDATE_RECORD -> ActionKinds.RECORD_UPDATE;
+         case UiApiToolbox.DELETE_RECORD -> ActionKinds.RECORD_DELETE;
+         default -> action.getToolName();
+      });
+   }
+
+
+
+   /*******************************************************************************
+    ** A pending action as its owner's card needs it: its state, and for a
+    ** change to one record the table's label, a link to the record, and one
+    ** line per field (an update: the value before and after; a create: the
+    ** value; a delete: what the record held). The values before are what was
+    ** stored with the proposal, after the exposure rules of get_record.
+    *******************************************************************************/
+   private Map<String, Object> describe(AssistantPendingAction action)
+   {
+      Map<String, Object> map  = toJson(action);
+      String              kind = actionKind(action);
+      if(!ActionKinds.isRecordWrite(kind) || action.getTableName() == null)
+      {
+         return (map);
+      }
+      QTableMetaData table = runtime.getQInstance().getTable(action.getTableName());
+      map.put("tableLabel", table == null || table.getLabel() == null ? action.getTableName() : table.getLabel());
+      if(action.getRecordId() != null)
+      {
+         map.put("recordHref", AiLinkBuilder.recordHref(action.getTableName(), action.getRecordId()));
+      }
+      Map<String, Object> values = storedObject(action.getParamsJson());
+      Map<String, Object> before = action.getBeforeJson() == null ? null : storedObject(action.getBeforeJson());
+      map.put("changes", ActionKinds.changes(table, values == null ? Map.of() : values, ActionKinds.RECORD_UPDATE.equals(kind) ? before : null));
+      if(ActionKinds.RECORD_DELETE.equals(kind))
+      {
+         map.put("before", ActionKinds.fieldLines(table, before));
+      }
+      return (map);
+   }
+
+
+
+   /*******************************************************************************
+    ** A stored JSON object, or null when it cannot be read.
+    *******************************************************************************/
+   private static Map<String, Object> storedObject(String json)
+   {
+      try
+      {
+         return (json == null ? null : JsonUtils.toObject(json, new TypeReference<LinkedHashMap<String, Object>>() {}));
+      }
+      catch(Exception e)
+      {
+         return (null);
+      }
    }
 
 
@@ -1194,7 +1342,7 @@ public class AssistantApi
          requireTurn(turnId);
       }
       List<Map<String, Object>> tables = new ArrayList<>();
-      for(AccessExplainer.TableAccess access : runtime.getAccessExplainer().explain(runtime.getUiApiGateway(), session.getUuid(), person.credentials(), runtime.getPolicyService().current(false).tools(), table, prompt, turnId == null ? null : String.valueOf(turnId)))
+      for(AccessExplainer.TableAccess access : runtime.getAccessExplainer().explain(session.getUuid(), person().credentials(), runtime.getPolicyService().current(false).tools(), table, prompt, turnId == null ? null : String.valueOf(turnId)))
       {
          if(!access.uiVisible() && access.mode() == DataAccessMode.NONE)
          {

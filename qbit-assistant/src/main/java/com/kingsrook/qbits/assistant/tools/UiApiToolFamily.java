@@ -218,7 +218,7 @@ public class UiApiToolFamily implements ToolFamily
          {
             return (toolbox.executeConfirmedAnalysis(call.context(), call.toolCallId(), call.toolName(), call.values(), call.userId()));
          }
-         return (toolbox.executeConfirmedWrite(call.context(), call.toolCallId(), call.toolName(), call.tableName(), call.recordId(), call.values()));
+         return (toolbox.executeConfirmedWrite(call.context(), call.toolCallId(), call.toolName(), call.tableName(), call.recordId(), call.values(), call.recordVersion()));
       }
    }
 }

@@ -22,9 +22,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import com.kingsrook.qbits.assistant.RuntimeInternals;
 import com.kingsrook.qbits.assistant.access.DataAccessMode;
 import com.kingsrook.qbits.assistant.api.AssistantApi;
 import com.kingsrook.qbits.assistant.engine.PolicyService;
@@ -94,7 +96,7 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
       UiApiTestServer.serve(qInstance, config);
       for(String table : List.of("auditTable", "audit", "auditDetail"))
       {
-         UiApiResult result = config.getRuntime().getUiApiGateway().invoke(new UiApiCall("POST", "/table/{tableName}/query")
+         UiApiResult result = RuntimeInternals.gateway(config.getRuntime()).invoke(new UiApiCall("POST", "/table/{tableName}/query")
             .withPathParam("tableName", table).withJsonBody(Map.of()).withSessionUUID(AssistantTestFixture.EDITOR));
          assertThat(result.status()).isEqualTo(403);
       }
@@ -184,10 +186,10 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
       QContext.init(qInstance, AssistantTestFixture.ownerSession(user, config));
       try
       {
-         return (Toolboxes.execute(config.getRuntime(), new UiApiToolbox.Context(user, null, config.getRuntime().getUiApiGateway(), policy == null ? PolicyService.ToolPolicy.defaults() : policy,
+         return (Toolboxes.execute(config.getRuntime(), Toolboxes.context(user, null, RuntimeInternals.gateway(config.getRuntime()), policy == null ? PolicyService.ToolPolicy.defaults() : policy,
             write -> config.getRuntime().getStore().insert(new AssistantPendingAction().withUserId(user).withToolName(write.toolName()).withTableName(write.tableName())
                .withRecordId(write.recordId()).withUiApiOperation(write.operation()).withParamsJson(com.kingsrook.qqq.backend.core.utils.JsonUtils.toJson(write.values()))
-               .withSummary(write.summary()).withStatus(AssistantPendingAction.STATUS_PENDING)
+               .withSummary(write.summary()).withStatus(AssistantPendingAction.STATUS_PENDING).withActionKind(write.kind()).withRecordVersion(write.recordVersion())
                .withExpiresAt(java.time.Instant.now().plusSeconds(600))).getId()), "call-1", toolName, in));
       }
       finally
@@ -226,6 +228,21 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
    private Map<String, Object> proposedThenConfirmed(String user, String toolName, Map<String, Object> in) throws Exception
    {
       UiApiToolbox.Outcome proposed = tool(user, null, toolName, in);
+      if(!UiApiToolbox.CREATE_RECORD.equals(toolName) && proposed.getResult().getOutcome() != AiToolOutcome.OK)
+      {
+         ///////////////////////////////////////////////////////////////////////
+         // an update or a delete is proposed for the record as the person   //
+         // can read it: one they cannot read is refused when it is proposed, //
+         // with the answer of the UI API's own read, and there is no card    //
+         ///////////////////////////////////////////////////////////////////////
+         assertThat(proposed.getPendingActionId()).as("a refused proposal makes no card").isNull();
+         assertThat(proposed.getOperation()).as("refused by the read of the record").isEqualTo("GET /table/{tableName}/{primaryKey}");
+         Map<String, Object> refused = new LinkedHashMap<>();
+         refused.put("httpStatus", proposed.getHttpStatus());
+         refused.put("outcome", proposed.getResult().getOutcome().name());
+         refused.put("message", proposed.getResult().getModelContent());
+         return (refused);
+      }
       assertThat(proposed.getResult().getOutcome()).as(toolName + " proposes").isEqualTo(AiToolOutcome.OK);
       assertThat(proposed.getPendingActionId()).as(toolName + " proposes").isNotNull();
       assertThat(proposed.getHttpStatus()).as("nothing runs before confirmation").isNull();
@@ -411,13 +428,13 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
    void testOnlySpecdOperationsWithASession()
    {
       UiApiTestServer.serve(qInstance, config);
-      assertThatThrownBy(() -> config.getRuntime().getUiApiGateway().invoke(new UiApiCall("POST", "/assistant/conversations").withSessionUUID(AssistantTestFixture.ADMIN)))
+      assertThatThrownBy(() -> RuntimeInternals.gateway(config.getRuntime()).invoke(new UiApiCall("POST", "/assistant/conversations").withSessionUUID(AssistantTestFixture.ADMIN)))
          .hasMessageContaining("Not a spec'd");
-      assertThatThrownBy(() -> config.getRuntime().getUiApiGateway().invoke(new UiApiCall("GET", "/metaData")))
+      assertThatThrownBy(() -> RuntimeInternals.gateway(config.getRuntime()).invoke(new UiApiCall("GET", "/metaData")))
          .hasMessageContaining("session");
       for(String[] operation : UiApiToolbox.OPERATIONS.values())
       {
-         assertThat(config.getRuntime().getUiApiGateway().isInvocable(operation[0], operation[1])).as(operation[0] + " " + operation[1]).isTrue();
+         assertThat(RuntimeInternals.gateway(config.getRuntime()).isInvocable(operation[0], operation[1])).as(operation[0] + " " + operation[1]).isTrue();
       }
    }
 
@@ -436,7 +453,7 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
       assertThat(UiApiToolbox.OPERATIONS.keySet()).doesNotContainAnyElementsOf(UiApiToolbox.EXTENSION_OPERATIONS.keySet());
       for(String[] operation : UiApiToolbox.EXTENSION_OPERATIONS.values())
       {
-         assertThat(config.getRuntime().getUiApiGateway().isInvocable(operation[0], operation[1])).as(operation[0] + " " + operation[1]).isFalse();
+         assertThat(RuntimeInternals.gateway(config.getRuntime()).isInvocable(operation[0], operation[1])).as(operation[0] + " " + operation[1]).isFalse();
       }
       UiApiToolbox.Outcome outcome = tool(AssistantTestFixture.ADMIN, null, AnalysisTools.ANALYZE_RECORDS, input("table", "blog_post", "groupBy", List.of(Map.of("field", "status")), "filter", filter("AND")));
       assertThat(outcome.getResult().getOutcome()).isEqualTo(AiToolOutcome.DENIED);

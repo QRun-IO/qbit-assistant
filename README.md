@@ -280,13 +280,15 @@ The nav lists the home and the main tables: **Providers**, **Conversations**, **
 | `maxTurnSeconds` | 300 | Wall-clock limit for one answer. |
 | `budgets` | none | `userDaily{Tokens,CostMicros}{Soft,Hard}` and `instanceMonthly{Tokens,CostMicros}{Soft,Hard}`. A soft limit adds a warning. A hard limit refuses new turns (429) and stops a running turn after its current step. Tokens counted are uncached input, cache writes and output. Cost is in micro-USD. |
 | `maxTurnsPerUserPerMinute` / `maxConcurrentTurnsPerUser` | 10 / 1 | Rate limits. |
-| `conversationRetentionDays` / `toolResultRetentionDays` / `approvalRetentionDays` | 90 / 30 / 365 | Used by `assistantRetention`. |
+| `conversationRetentionDays` / `toolResultRetentionDays` / `approvalRetentionDays` | 90 / 30 / 365 | Used by `assistantRetention`. `approvalRetentionDays` is how long a pending action (a proposed change and what became of it) is kept after it was decided or lapsed, whether or not it belongs to a conversation; one in a conversation also goes when its conversation does. |
+| `pendingActionTtlSeconds` | 900 | How long a proposed change waits for the user's confirmation before it lapses. |
+| `policyCacheSeconds` | 30 | How long the settings rows are cached. **Tool calls and confirmations do not use this cache for the policy row**: the kill switch, the allowed tools, the row cap and the redaction switch are read fresh on every tool call and every confirmation, so switching a tool off takes effect on the next call. The cache still applies to what a turn reads when it starts (model, budgets from the policy row) and to the data access rows, profiles and providers: a table narrowed in `assistant_data_access` is narrowed at once on the server that saved the row and within this many seconds on the others. Without a policy row the defaults declared in code apply (every registered tool allowed, still narrowed by data access and the user's own permissions); a row only narrows them. |
 | `retentionSchedulerName` | none | Runs `assistantRetention` daily on that scheduler. |
 | `ownerSecurityKeyType` | `assistant_user_id` | Key type of the owner record locks. |
 | `pricing` | Anthropic list prices, 2026-10 | USD per million tokens per model, used for cost and budgets. |
 | `allowedWidgetNames` | none | Dashboard widgets `render_widget` may render. The kernel denies every widget not on this list. This config list is the **only** way to allow a widget: QQQ widget meta-data has no supplemental hook, so there is no per-widget "assistant-safe" flag. Allow only widgets that render the same data for every user who can see them. |
 | `hiddenWidgetNames` | none | Widgets that are never rendered, even when allowed. |
-| `customRedactionPatterns` | none | Extra regular expressions the kernel redacts from tool results. |
+| `customRedactionPatterns` | none | Extra regular expressions redacted from tool results and from the input kept in the tool-call log. |
 | `killSwitchPollMillis` | 2000 | How often a running turn re-checks the kill switch while it waits on the model. |
 | `providerTypes` | none | `withProviderType(...)`: the types the Providers screen offers (`AnthropicProviderType`). |
 | `toolFamilies` | none | `withToolFamily(...)`: a tool family (`tools.registry.ToolFamily`) of the host or of another QBit. Its tools join the assistant's own in the tool registry when the QBit is produced, so call it before that: a call after the QBit is produced throws `IllegalStateException` (it used to be ignored). This is the only way a tool gets in from outside the QBit: a family class that is only on the classpath is never registered. The runtime refuses to start when two tools share a name, and logs the registered tool names once. |
@@ -353,6 +355,20 @@ Conversation data belongs to its user. Every user-owned table has a record lock 
 AssistantSecurity.applySessionKeys(qSession, assistantConfig);
 ```
 
+## What a host's code can call
+
+Every tool call goes through `engine.ToolCallService`, and a host cannot run a tool or a change around it: the ways to do so do not compile from outside the assistant's packages.
+
+| A host or another QBit can | With |
+|---|---|
+| Register its own tools | `AssistantQBitConfig.withToolFamily(ToolFamily)`, before the QBit is produced; implement `tools.registry.AssistantTool` (`execute(ToolCallRequest)`, and `executeConfirmed(ConfirmedToolCall)` for a tool that proposes). |
+| Run one tool call for a signed-in person, logged | `runtime.getToolCalls().executeAndLog(new ToolCall(person, id, name, input), conversationId, hipaaRoute)` |
+| Ask whether a person is offered a tool now | `runtime.getToolCalls().offers(person, toolName)` |
+| Confirm or cancel a person's pending action | `runtime.getToolCalls().confirm(person, id)` / `cancel(person, id)` (inside this repository only `AssistantApi` does; the routes are `POST /actions/{id}/confirm` and `/reject`). |
+| Name the signed-in person | `SignedInPerson.ofRequest(context)` in a route after session setup (it forwards only the credential the session was resolved from), or `SignedInPerson.ofSession(qInstance, session)` where there is no HTTP request: the authentication module resolves the session's own id, and the person is made only when that is the user the session names. |
+
+What is not available outside the assistant's packages: the tool registry, the UI API gateway and the tool families of the runtime (no public getter); running a call without its log row or writing a row without a call (`execute`, `log` and `withdraw` are package-private); constructing a `ToolCallRequest`, a `ConfirmedToolCall` or a tool `Context` (no public constructor; their `of(...)` factories need the service's permit, which only the service has, and refuse without it). A tool is handed its request by the service, so a tool that runs knows the checks ran first. This is a compile-time guarantee for code in other packages; it does not stop code that declares itself inside the assistant's own packages or uses reflection.
+
 ## Data policy
 
 What reaches the model provider:
@@ -378,6 +394,7 @@ Stored in your database:
 - turn accounting: tokens, cache reads and writes, and cost
 - streamed events, kept for replay
 - feedback
+- pending actions: the proposed values, what the card showed of the record before (after the exposure rules), a version digest of the record, and the outcome. Kept for `approvalRetentionDays`.
 - daily usage.
 
 Logs never contain message content.
@@ -395,6 +412,10 @@ Base path `/qqq/v1/assistant`. Every request is authenticated through the app's 
 | GET | `/turns/{id}/events?after={seq}` | Replay a turn's events after a sequence number, then follow it live. |
 | POST | `/turns/{id}/cancel` | Stop an answer. |
 | POST | `/messages/{id}/feedback` | Rate an answer: `{rating: 1 or -1, reason?, comment?}`. |
+| GET | `/actions` | Your own pending actions, newest first (`?status=PENDING` for the ones still waiting for you, `?conversationId=`). |
+| GET | `/actions/{id}` | One of your pending actions: its state and what its card shows. |
+| POST | `/actions/{id}/confirm` | Confirm it: the stored change runs once, with your session. |
+| POST | `/actions/{id}/reject` | Cancel it: nothing runs. |
 
 The stream sends these events, each with a `seq`:
 - `message.start`, `text.delta`
@@ -406,6 +427,17 @@ The stream sends these events, each with a `seq`:
 - `ping` every 15 seconds.
 
 The stream ends after `message.end`. Thinking is never streamed.
+
+### Confirmation cards (pending actions)
+
+A tool that changes something never changes it: it stores a pending action and the panel shows a card. Nothing runs until the user confirms the card, and no setting switches that off.
+
+- **What the card shows.** `actionKind` says what is proposed: `record_create`, `record_update`, `record_delete`, or the name of the proposing tool (`save_analysis`, the bulk-load tools, a host's own). For a record change the card has the table and the record, and one line per field: an update shows the value before and after, a create the value, a delete what the record holds. The values before go through the same exposure rules as `get_record` (a hidden field is absent, a masked field is masked). `toolName` stays one of the three record tools for a record change, so a panel that only knows those still draws a working card.
+- **What was approved is what is written.** An update or a delete is proposed for the record as the user can read it at that moment; a record they cannot read is refused then, with the UI API's own answer, and no card is made. The proposal keeps a version of the record (a digest of the whole record, never its values). On confirmation the record is read again as the confirming user: if it is gone, may no longer be read, or changed in any field, the change is refused ("This record changed after the change was proposed. Nothing was changed.") and the record is left as it is. The UI API has no conditional write, so a change made in the instant between that read and the write is not detected.
+- **One decision.** A pending action is confirmed or cancelled once, by exactly one request, however many arrive together and on however many servers: the decision is a row in `assistant_pending_action_claim`, whose `pending_action_id` is unique. Keep that unique key.
+- **Expiry.** A proposal lapses after `pendingActionTtlSeconds`; expiry is evaluated when it is read and when it is decided.
+- **A call that was cut short.** When a tool call runs out of time, is stopped or fails, the user is shown no card; what it proposed is withdrawn (marked `EXPIRED` and claimed) and what it would propose later is refused.
+- **Retention.** `assistantRetention` deletes pending actions older than `approvalRetentionDays` that were decided or lapsed. One still `RUNNING` is kept: its end was never recorded.
 
 ### SSE behind a proxy (Traefik, nginx)
 
@@ -425,6 +457,8 @@ All of these are standard, visible QQQ tables in the Assistant app. The model ne
 | `assistant_turn_event` | Stream events, for replay. |
 | `assistant_tool_call` | The audit of every tool call. |
 | `assistant_feedback` | Feedback on answers. |
+| `assistant_pending_action` | Proposed changes waiting for the user, and what became of them. |
+| `assistant_pending_action_claim` | The one decision of a pending action (unique per action). |
 | `assistant_policy` | The kill switch and overrides. |
 | `assistant_usage_daily` | Usage rollups: per user per day, plus an instance row whose `userId` is null. |
 | `assistant_provider` | Provider settings: type, model, key variable (never the key), limits, last connection test. |

@@ -13,8 +13,16 @@ components:
             type: "object"
           type: "array"
       type: "object"
+    AssistantActionListResponseV1:
+      description: "The user's own pending actions, newest first."
+      properties:
+        actions:
+          items:
+            $ref: "#/components/schemas/AssistantActionV1"
+          type: "array"
+      type: "object"
     AssistantActionV1:
-      description: "A write the assistant proposed and its state."
+      description: "A change the assistant proposed and its state."
       properties:
         id:
           type: "integer"
@@ -40,6 +48,49 @@ components:
         expiresAt:
           nullable: true
           type: "string"
+        actionKind:
+          description: "What is proposed: record_create, record_update, record_delete,\
+            \ or the proposing tool's name. A client draws its plain card for a kind\
+            \ it does not know."
+          nullable: true
+          type: "string"
+        conversationId:
+          description: "The conversation the change was proposed in, if any."
+          nullable: true
+          type: "integer"
+        createdAt:
+          description: "ISO-8601."
+          nullable: true
+          type: "string"
+        decidedAt:
+          description: "ISO-8601."
+          nullable: true
+          type: "string"
+        tableLabel:
+          description: "A record change: the table's label."
+          nullable: true
+          type: "string"
+        recordHref:
+          description: "A record change to an existing record: its /app link."
+          nullable: true
+          type: "string"
+        changes:
+          items:
+            additionalProperties: true
+            description: "A record create or update, one per field written: field,\
+              \ label, value (after) and, for an update, before (the value when the\
+              \ change was proposed, as the user may see it)."
+            type: "object"
+          nullable: true
+          type: "array"
+        before:
+          items:
+            additionalProperties: true
+            description: "A record delete, one per field the user may see: field,\
+              \ label, value (when the delete was proposed)."
+            type: "object"
+          nullable: true
+          type: "array"
         outcome:
           description: "After a confirm: the tool outcome."
           nullable: true
@@ -490,7 +541,7 @@ info:
   description: "QQQ Assistant: conversations, streamed turns, feedback, pending actions\
     \ and data access explanations"
   title: "QQQ Middleware API extension: assistant"
-  version: "1.8.0"
+  version: "1.9.0"
 openapi: "3.0.3"
 paths:
   /qqq/v1/assistant/config:
@@ -1359,6 +1410,86 @@ paths:
         - "profile"
         - "email"
       summary: "Thumbs up or down on an assistant message"
+      tags:
+      - "assistant"
+  /qqq/v1/assistant/actions:
+    get:
+      description: "The user's own pending actions"
+      operationId: "getAssistantActions"
+      parameters:
+      - description: "Only actions of this status: PENDING for the ones still waiting\
+          \ for the user. Every status by default."
+        in: "query"
+        name: "status"
+        required: false
+        schema:
+          type: "string"
+      - description: "Only the actions proposed in this conversation."
+        in: "query"
+        name: "conversationId"
+        required: false
+        schema:
+          type: "integer"
+      responses:
+        400:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BasicErrorResponseV1"
+          description: "Invalid input"
+        403:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BasicErrorResponseV1"
+          description: "No access to the assistant"
+        404:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BasicErrorResponseV1"
+          description: "Not found (or not the user's own)"
+        503:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BasicErrorResponseV1"
+          description: "Disabled, not configured, or the kill switch is on"
+        200:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AssistantActionListResponseV1"
+          description: "Successful Response"
+        409:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BasicErrorResponseV1"
+          description: "Already finished or decided"
+        429:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BasicErrorResponseV1"
+          description: "Budget or rate limit"
+        401:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BasicErrorResponseV1"
+          description: "Not authenticated, or the session or token is invalid or expired\
+            \ (code UNAUTHENTICATED). Sign in again, or refresh the token."
+      security:
+      - sessionUuidCookie:
+        - "N/A"
+      - bearerAuth:
+        - "N/A"
+      - oauth2:
+        - "openid"
+        - "profile"
+        - "email"
+      summary: "The user's own pending actions"
       tags:
       - "assistant"
   /qqq/v1/assistant/actions/{id}:

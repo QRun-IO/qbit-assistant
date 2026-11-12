@@ -421,13 +421,12 @@ public class BudgetService
             // Shared accounting contains no conversation or request data.
          }
       }
-      BigDecimal used = BigDecimal.ZERO;
-      for(AssistantUsage usage : store.query(shared ? AssistantBudgetUsage.TABLE_NAME : AssistantUsage.TABLE_NAME, filter, AssistantUsage.class))
-      {
-         used = used.add("COST_USD".equals(budget.getMetric()) ? BigDecimal.valueOf(nz(usage.getCostMicros()), 6)
-            : BigDecimal.valueOf(nz(usage.getInputTokens())).add(BigDecimal.valueOf(nz(usage.getOutputTokens())))
-               .add(BigDecimal.valueOf(nz(usage.getCacheReadTokens()))).add(BigDecimal.valueOf(nz(usage.getCacheWriteTokens()))));
-      }
+      ///////////////////////////////////////////////////////////////////////
+      // one aggregate query, whatever the number of usage rows: this runs //
+      // before every model call and every tool call                       //
+      ///////////////////////////////////////////////////////////////////////
+      AssistantStore.UsageTotals totals = store.sumUsage(shared ? AssistantBudgetUsage.TABLE_NAME : AssistantUsage.TABLE_NAME, filter);
+      BigDecimal used = "COST_USD".equals(budget.getMetric()) ? BigDecimal.valueOf(totals.costMicros(), 6) : BigDecimal.valueOf(totals.tokens());
       BigDecimal limit = budget.getLimitValue();
       boolean unlimited = false;
       List<AssistantBudgetOverride> overrides = new ArrayList<>();

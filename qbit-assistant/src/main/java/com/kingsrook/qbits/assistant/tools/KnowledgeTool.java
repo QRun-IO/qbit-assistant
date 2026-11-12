@@ -101,7 +101,7 @@ public class KnowledgeTool
          {
             return (false);
          }
-         return (runtime.getAccessExplainer().explain(runtime.getUiApiGateway(), session.getUuid(), null, policy, null, null, turnId).stream()
+         return (runtime.getAccessExplainer().explain(session.getUuid(), null, policy, null, null, turnId).stream()
             .anyMatch(t -> tables.contains(t.table()) && t.uiRead() && t.mode().allowsRead()));
       }
       catch(QException e)

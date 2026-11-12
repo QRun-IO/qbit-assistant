@@ -32,6 +32,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.kingsrook.qbits.assistant.SignedInPerson;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
@@ -39,6 +40,7 @@ import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
 import com.kingsrook.qqq.backend.core.exceptions.QException;
 import com.kingsrook.qqq.backend.core.logging.QLogger;
+import com.kingsrook.qqq.backend.core.model.session.QSession;
 import com.kingsrook.qqq.backend.core.utils.StringUtils;
 
 
@@ -79,6 +81,7 @@ public class StarterPrompts
 
    private final UiApiToolbox               toolbox;
    private final Clock                      clock;
+   private final UiApiGateway gateway;
 
 
 
@@ -115,8 +118,37 @@ public class StarterPrompts
     *******************************************************************************/
    public StarterPrompts(UiApiToolbox toolbox, Clock clock)
    {
+      this(toolbox, clock, null);
+   }
+
+
+
+   /*******************************************************************************
+    ** With the gateway the person's reads go through: the runtime hands over
+    ** its own, which it has no public getter for.
+    *******************************************************************************/
+   public StarterPrompts(UiApiToolbox toolbox, Clock clock, UiApiGateway gateway)
+   {
       this.toolbox = toolbox;
       this.clock = clock;
+      this.gateway = gateway;
+   }
+
+
+
+   /*******************************************************************************
+    ** The prompts for a signed-in person, read through the gateway this was
+    ** made with, with that person's own session and credentials. Never throws.
+    *******************************************************************************/
+   public List<String> forUser(SignedInPerson person, PolicyService.ToolPolicy policy, List<String> configured, boolean historyOffered)
+   {
+      if(person == null || gateway == null)
+      {
+         return (List.of());
+      }
+      QSession session = person.session();
+      return (forUser(UiApiToolbox.Context.forRead(session.getUuid(), session.getValue(QSession.VALUE_KEY_USER_TIMEZONE), gateway, policy, person.credentials(), null),
+         person.userId(), configured, historyOffered));
    }
 
 
@@ -220,7 +252,7 @@ public class StarterPrompts
             return (inner.invoke(call.withTimeout(CALL_TIMEOUT)));
          }
       };
-      return (new UiApiToolbox.Context(context.sessionUUID(), context.userTimezone(), gateway, context.policy(), null, context.credentials(), null));
+      return (UiApiToolbox.Context.forRead(context.sessionUUID(), context.userTimezone(), gateway, context.policy(), context.credentials(), null));
    }
 
 

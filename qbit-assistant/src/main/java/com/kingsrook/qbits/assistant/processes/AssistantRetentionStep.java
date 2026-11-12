@@ -45,7 +45,10 @@ import static com.kingsrook.qqq.backend.core.logging.LogUtils.logPair;
  **   (the audit row stays);
  ** - finalizes abandoned runs (still RUNNING past the hard stream limit, e.g.
  **   after a pod restart nobody looked at) as interrupted;
- ** - deletes client error reports older than toolResultRetentionDays.
+ ** - deletes client error reports older than toolResultRetentionDays;
+ ** - deletes pending actions older than approvalRetentionDays that were
+ **   decided or have lapsed, whether or not they belong to a conversation
+ **   (one in a conversation also goes when its conversation does).
  ** It works on the rows the running session can see: run on a schedule (the
  ** scheduler's session) or by an admin holding the owner all-access key.
  *******************************************************************************/
@@ -74,6 +77,7 @@ public class AssistantRetentionStep implements BackendStep
       output.addValue("messagesStripped", result.messagesStripped());
       output.addValue("turnsFinalized", result.turnsFinalized());
       output.addValue("clientErrorsDeleted", result.clientErrorsDeleted());
+      output.addValue("pendingActionsDeleted", result.pendingActionsDeleted());
    }
 
 
@@ -81,7 +85,7 @@ public class AssistantRetentionStep implements BackendStep
    /*******************************************************************************
     ** What was purged.
     *******************************************************************************/
-   public record Result(int conversationsDeleted, int toolResultsCleared, int turnEventsDeleted, int messagesStripped, int turnsFinalized, int clientErrorsDeleted)
+   public record Result(int conversationsDeleted, int toolResultsCleared, int turnEventsDeleted, int messagesStripped, int turnsFinalized, int clientErrorsDeleted, int pendingActionsDeleted)
    {
    }
 
@@ -179,10 +183,27 @@ public class AssistantRetentionStep implements BackendStep
          }
       }
 
+      ///////////////////////////////////////////////////////////////////////
+      // the record of what was proposed and what became of it is kept for //
+      // approvalRetentionDays, then removed: a proposal made outside a    //
+      // conversation has nothing else that would ever remove it           //
+      ///////////////////////////////////////////////////////////////////////
+      Instant approvalCutoff        = now.minus(Duration.ofDays(config.getApprovalRetentionDays()));
+      int     pendingActionsDeleted = 0;
+      while(true)
+      {
+         int count = store.deletePendingActionsBefore(approvalCutoff, now, BATCH);
+         pendingActionsDeleted += count;
+         if(count < BATCH)
+         {
+            break;
+         }
+      }
+
       LOG.info("Assistant retention ran", logPair("conversationsDeleted", deleted), logPair("toolResultsCleared", cleared),
          logPair("turnEventsDeleted", eventsDeleted), logPair("messagesStripped", messagesStripped), logPair("turnsFinalized", turnsFinalized),
-         logPair("clientErrorsDeleted", clientErrorsDeleted));
-      return (new Result(deleted, cleared, eventsDeleted, messagesStripped, turnsFinalized, clientErrorsDeleted));
+         logPair("clientErrorsDeleted", clientErrorsDeleted), logPair("pendingActionsDeleted", pendingActionsDeleted));
+      return (new Result(deleted, cleared, eventsDeleted, messagesStripped, turnsFinalized, clientErrorsDeleted, pendingActionsDeleted));
    }
 
 }

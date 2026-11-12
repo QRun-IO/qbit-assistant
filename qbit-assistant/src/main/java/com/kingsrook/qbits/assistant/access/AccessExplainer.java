@@ -53,6 +53,7 @@ public class AccessExplainer
 
    private final QInstance         qInstance;
    private final DataAccessService dataAccess;
+   private final UiApiGateway      gateway;
 
 
 
@@ -61,8 +62,34 @@ public class AccessExplainer
     *******************************************************************************/
    public AccessExplainer(QInstance qInstance, DataAccessService dataAccess)
    {
+      this(qInstance, dataAccess, null);
+   }
+
+
+
+   /*******************************************************************************
+    ** With the gateway the explanations are asked through: the runtime hands
+    ** over its own, which it has no public getter for.
+    *******************************************************************************/
+   public AccessExplainer(QInstance qInstance, DataAccessService dataAccess, UiApiGateway gateway)
+   {
       this.qInstance = qInstance;
       this.dataAccess = dataAccess;
+      this.gateway = gateway;
+   }
+
+
+
+   /*******************************************************************************
+    ** Explain through the explainer's own gateway, as the person of a session.
+    *******************************************************************************/
+   public List<TableAccess> explain(String sessionUUID, UiApiCredentials credentials, PolicyService.ToolPolicy policy, String tableName, String prompt, String turnId) throws QException
+   {
+      if(gateway == null)
+      {
+         throw (new QException("This access explainer was made without a UI API gateway."));
+      }
+      return (explain(gateway, sessionUUID, credentials, policy, tableName, prompt, turnId));
    }
 
 

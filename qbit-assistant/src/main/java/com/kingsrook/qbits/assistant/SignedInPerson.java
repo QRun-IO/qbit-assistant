@@ -17,26 +17,38 @@
 package com.kingsrook.qbits.assistant;
 
 
+import java.util.Map;
 import com.kingsrook.qqq.backend.core.context.QContext;
+import com.kingsrook.qqq.backend.core.model.metadata.QAuthenticationType;
+import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
 import com.kingsrook.qqq.backend.core.model.session.QSession;
+import com.kingsrook.qqq.backend.core.modules.authentication.QAuthenticationModuleDispatcher;
+import com.kingsrook.qqq.backend.core.utils.StringUtils;
 import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
 import io.javalin.http.Context;
 
 
 /*******************************************************************************
- ** The signed-in person a request is made for: their own session and the
- ** credentials the tools forward to the UI API, bound together when the
- ** request's session is set up and never changed afterwards. A tool call, a
- ** turn and a confirmation are all made for one of these, so none of them can
- ** be handed one person's session with another person's credentials.
+ ** The signed-in person a request is made for: their own session and the one
+ ** credential the tools forward to the UI API, bound together when the person
+ ** is made and never changed afterwards. A tool call, a turn and a
+ ** confirmation are all made for one of these, so what the assistant checks
+ ** (who the person is, what they may do) and what the UI API then acts as are
+ ** the same person.
  **
  ** There are two ways to get one, and no public constructor:
  ** - {@link #ofRequest(Context)}, for a route: the session the route's session
- **   setup put on this thread, with the credentials of that same HTTP request.
+ **   setup put on this thread, with the one credential of that HTTP request
+ **   the session was resolved from (not every credential the request carried).
  **   Only the assistant's route classes may call it (ArchUnit).
- ** - {@link #ofSession(QSession)}, for code that has a session and no HTTP
- **   request (a process, a scheduled run): no forwarded credentials at all, so
- **   the UI API is called with that session's own id and nothing else.
+ ** - {@link #ofSession(QInstance, QSession)}, for code that has a session and
+ **   no HTTP request (a process, a scheduled run): the credential is the
+ **   session's own id. The instance's authentication module resolves that id,
+ **   exactly as it will when the UI API is called with it, and the person is
+ **   made only when it resolves to the user the session names. A session that
+ **   was put together by hand, with one user and another user's id, is
+ **   refused: there is no way to make a person from a session that was not
+ **   checked.
  **
  ** The credentials are never logged; toString leaves them out.
  *******************************************************************************/
@@ -64,9 +76,10 @@ public final class SignedInPerson
 
    /*******************************************************************************
     ** The person of the HTTP request being served on this thread: the session
-    ** the route's session setup resolved for it (QContext), and that request's
-    ** own credentials exactly as they came in. Both come from the one request,
-    ** so they are the same person's; neither is a value the caller chose.
+    ** the route's session setup resolved for it (QContext), and the credential
+    ** of that request the session was resolved from. Both come from the one
+    ** request, so they are the same person's; neither is a value the caller
+    ** chose.
     *******************************************************************************/
    public static SignedInPerson ofRequest(Context request)
    {
@@ -74,17 +87,90 @@ public final class SignedInPerson
       {
          throw (new IllegalArgumentException("A request is needed to take its credentials."));
       }
-      return (new SignedInPerson(QContext.getQSession(), UiApiCredentials.fromContext(request)));
+      return (new SignedInPerson(QContext.getQSession(), resolvedFrom(UiApiCredentials.fromContext(request))));
    }
 
 
 
    /*******************************************************************************
-    ** A person known by their session alone, with no HTTP request to take
-    ** credentials from: the UI API is called with this session's own id.
+    ** Of the credentials a request carries, the one its session was resolved
+    ** from: session setup takes the first it finds of an in-process session
+    ** token, the sessionId cookie, the sessionUUID cookie, the x-api-key header
+    ** and the Authorization header, and ignores the rest. Only that one is
+    ** forwarded, so the UI API resolves the same session and a second
+    ** credential on the request (which may be another person's) goes nowhere.
     *******************************************************************************/
-   public static SignedInPerson ofSession(QSession session)
+   static UiApiCredentials resolvedFrom(UiApiCredentials all)
    {
+      if(all == null)
+      {
+         return (null);
+      }
+      if(StringUtils.hasContent(all.inProcessSessionToken()))
+      {
+         return (new UiApiCredentials(null, null, null, null, all.inProcessSessionToken()));
+      }
+      if(StringUtils.hasContent(all.sessionId()))
+      {
+         return (new UiApiCredentials(null, all.sessionId(), null, null));
+      }
+      if(StringUtils.hasContent(all.sessionUUID()))
+      {
+         return (new UiApiCredentials(all.sessionUUID(), null, null, null));
+      }
+      if(all.apiKey() != null)
+      {
+         return (new UiApiCredentials(null, null, null, all.apiKey()));
+      }
+      if(all.authorization() != null)
+      {
+         return (new UiApiCredentials(null, null, all.authorization(), null));
+      }
+      return (new UiApiCredentials(null, null, null, null));
+   }
+
+
+
+   /*******************************************************************************
+    ** A person known by their session alone, with no HTTP request to take a
+    ** credential from: the UI API will be called with this session's own id, so
+    ** that id is resolved here first, by the instance's authentication module,
+    ** and must be the session of the user this session names. Refused
+    ** (IllegalArgumentException) when it is not, or cannot be resolved.
+    *******************************************************************************/
+   public static SignedInPerson ofSession(QInstance qInstance, QSession session)
+   {
+      if(qInstance == null || session == null || !StringUtils.hasContent(session.getUuid()))
+      {
+         throw (new IllegalArgumentException("A signed-in person needs an instance and a session with an id."));
+      }
+      String   claimed = AssistantSecurity.userId(session);
+      QSession resolved;
+      boolean  entered = QContext.getQInstance() == null;
+      try
+      {
+         if(entered)
+         {
+            QContext.init(qInstance, session);
+         }
+         String key = QAuthenticationType.MOCK.equals(qInstance.getAuthentication().getType()) ? "sessionId" : "sessionUUID";
+         resolved = new QAuthenticationModuleDispatcher().getQModule(qInstance.getAuthentication()).createSession(qInstance, Map.of(key, session.getUuid()));
+      }
+      catch(Exception e)
+      {
+         throw (new IllegalArgumentException("The session's id could not be resolved by the authentication module."));
+      }
+      finally
+      {
+         if(entered)
+         {
+            QContext.clear();
+         }
+      }
+      if(claimed == null || resolved == null || !claimed.equals(AssistantSecurity.userId(resolved)) || !session.getUuid().equals(resolved.getUuid()))
+      {
+         throw (new IllegalArgumentException("The session's id does not resolve to the user the session names."));
+      }
       return (new SignedInPerson(session, null));
    }
 
@@ -101,8 +187,8 @@ public final class SignedInPerson
 
 
    /*******************************************************************************
-    ** The credentials of the person's request, to forward to the UI API; null
-    ** when the session's own id is the credential. Never log them.
+    ** The one credential of the person's request to forward to the UI API;
+    ** null when the session's own id is the credential. Never log it.
     *******************************************************************************/
    public UiApiCredentials credentials()
    {

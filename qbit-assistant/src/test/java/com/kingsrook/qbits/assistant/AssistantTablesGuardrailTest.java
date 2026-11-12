@@ -70,6 +70,7 @@ class AssistantTablesGuardrailTest extends BaseAssistantTest
       Map.entry("assistant_turn_event", "runtime: every answer's event stream"),
       Map.entry("assistant_tool_call", "runtime: every tool call"),
       Map.entry("assistant_pending_action", "runtime: a proposed change"),
+      Map.entry("assistant_pending_action_claim", "runtime: a proposed change is confirmed or cancelled"),
       Map.entry("assistant_feedback", "user content: a rating"),
       Map.entry("assistant_client_error", "runtime: the panel reports an error it hit"),
       Map.entry("assistant_usage", "runtime: every model call"),

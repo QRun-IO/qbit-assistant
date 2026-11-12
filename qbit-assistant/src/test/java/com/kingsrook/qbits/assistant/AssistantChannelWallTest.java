@@ -112,8 +112,8 @@ class AssistantChannelWallTest extends BaseAssistantTest
       UiApiResult uiMetadata = ui(base, "GET", "/metaData", null);
       assertThat(uiMetadata.status()).isEqualTo(200);
       QContext.init(qInstance, AssistantTestFixture.ownerSession(AssistantTestFixture.ADMIN, config));
-      UiApiToolbox.Outcome listed = Toolboxes.execute(config.getRuntime(), new UiApiToolbox.Context(AssistantTestFixture.ADMIN, null,
-         config.getRuntime().getUiApiGateway(), PolicyService.ToolPolicy.defaults(), null, null, "42"), "list", UiApiToolbox.LIST_TABLES, Map.of());
+      UiApiToolbox.Outcome listed = Toolboxes.execute(config.getRuntime(), Toolboxes.context(AssistantTestFixture.ADMIN, null,
+         RuntimeInternals.gateway(config.getRuntime()), PolicyService.ToolPolicy.defaults(), null, null, "42"), "list", UiApiToolbox.LIST_TABLES, Map.of());
       for(String table : qInstance.getTables().keySet().stream().filter(name -> name.startsWith("assistant")).toList())
       {
          assertThat(((Map<?, ?>) metadata.json().get("tables")).containsKey(table)).isFalse();
@@ -147,7 +147,7 @@ class AssistantChannelWallTest extends BaseAssistantTest
     *******************************************************************************/
    private UiApiResult invoke(UiApiCall call) throws Exception
    {
-      return (config.getRuntime().getUiApiGateway().invoke(call.withSessionUUID(AssistantTestFixture.ADMIN).withClientDetail("42").withHeader("X-QQQ-Client", "next-ui")));
+      return (RuntimeInternals.gateway(config.getRuntime()).invoke(call.withSessionUUID(AssistantTestFixture.ADMIN).withClientDetail("42").withHeader("X-QQQ-Client", "next-ui")));
    }
 
 

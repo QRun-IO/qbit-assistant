@@ -119,7 +119,7 @@ public class ScheduledTaskRunner
       {
          session = login.login(runtime, task);
          QContext.init(runtime.getQInstance(), session);
-         AssistantApi api = new AssistantApi(runtime, SignedInPerson.ofSession(session));
+         AssistantApi api = new AssistantApi(runtime, SignedInPerson.ofSession(runtime.getQInstance(), session));
          Integer conversationId = ((Number) api.createConversation(Map.of("title", task.getName())).get("id")).intValue();
          run.setConversationId(conversationId);
          store.updateFields(AssistantConversation.TABLE_NAME, new QRecord().withValue("id", conversationId)

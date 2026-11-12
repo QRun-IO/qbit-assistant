@@ -52,8 +52,10 @@ import com.kingsrook.qqq.backend.core.utils.JsonUtils;
  *******************************************************************************/
 public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
 {
+   public static final String STATUS_PREPARING = "PREPARING";
+
    private static final ThreadLocal<TranscriptRedactor> CURRENT = new ThreadLocal<>();
-   private static final Set<String> PAYLOAD_FIELDS = Set.of("partsJson", "inputJson", "resultJson", "redactionsJson", "dataJson", "paramsJson",
+   private static final Set<String> PAYLOAD_FIELDS = Set.of("partsJson", "inputJson", "resultJson", "redactionsJson", "dataJson", "paramsJson", "beforeJson",
       "summary", "resultSummary", "reason", "title", "contextJson", "errorMessage", "errorText", "error", "requestId", "comment", "providerRequestId", "providerRequestIds", "auditHref", "toolCallId", "stopReason");
    private final ClassificationSource classifications;
    private final QInstance instance;
@@ -339,7 +341,7 @@ public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
       }
       if(!flushing && copy.getValues().containsKey("paramsJson") && !AssistantPendingAction.STATUS_REJECTED.equals(copy.getValueString("status")))
       {
-         copy.setValue("status", "PREPARING");
+         copy.setValue("status", STATUS_PREPARING);
       }
       return (copy);
    }
@@ -400,6 +402,22 @@ public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
          {
             content.setValue(field, original.getValue(field));
          }
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** A staged proposal was withdrawn: its values are never stored, and the
+    ** flush does not make it confirmable.
+    *******************************************************************************/
+   public synchronized void withdrawn(String table, Serializable id)
+   {
+      QRecord content = pending.get(List.of(table, String.valueOf(id)));
+      if(content != null)
+      {
+         content.getValues().remove("paramsJson");
+         content.getValues().remove("beforeJson");
       }
    }
 

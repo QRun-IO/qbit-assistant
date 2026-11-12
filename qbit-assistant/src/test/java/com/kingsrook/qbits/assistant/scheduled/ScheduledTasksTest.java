@@ -37,6 +37,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.stream.Stream;
+import com.kingsrook.qbits.assistant.RuntimeInternals;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.AssistantSecurity;
@@ -589,7 +590,7 @@ class ScheduledTasksTest extends BaseAssistantTest
    {
       qInstance.getTable("blog_post").withRecordSecurityLock(new RecordSecurityLock()
          .withFieldName("slug").withSecurityKeyType(config.getOwnerSecurityKeyType()));
-      assertThat(runtime.getUiApiGateway().invoke(new UiApiCall("PATCH", "/table/{tableName}/{primaryKey}")
+      assertThat(RuntimeInternals.gateway(runtime).invoke(new UiApiCall("PATCH", "/table/{tableName}/{primaryKey}")
          .withPathParam("tableName", "blog_post").withPathParam("primaryKey", "1").withSessionUUID(AssistantTestFixture.ADMIN)
          .withJsonBody(Map.of("slug", AssistantTestFixture.EDITOR))).status()).isEqualTo(200);
       provider.thenToolUse("query_records", input("table", "blog_post", "filter", filter("AND"))).thenText("Your one post");

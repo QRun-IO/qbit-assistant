@@ -39,6 +39,7 @@ import com.kingsrook.qbits.assistant.model.AssistantMessage;
 import com.kingsrook.qbits.assistant.model.AssistantModel;
 import com.kingsrook.qbits.assistant.model.AssistantModelPrice;
 import com.kingsrook.qbits.assistant.model.AssistantPendingAction;
+import com.kingsrook.qbits.assistant.model.AssistantPendingActionClaim;
 import com.kingsrook.qbits.assistant.model.AssistantPolicy;
 import com.kingsrook.qbits.assistant.model.AssistantProfile;
 import com.kingsrook.qbits.assistant.model.AssistantProfileSkill;
@@ -229,6 +230,11 @@ public final class AssistantRecordScreens
          case AssistantSkill.TABLE_NAME -> skill(table);
          case AssistantProfileSkill.TABLE_NAME -> profileSkill(table);
          case AssistantPendingAction.TABLE_NAME -> pendingAction(table);
+         case AssistantPendingActionClaim.TABLE_NAME ->
+         {
+            link(table, "pendingActionId", AssistantPendingAction.TABLE_NAME, "Pending action");
+            sections(table);
+         }
          case AssistantDataAudit.TABLE_NAME -> sections(table);
          default ->
          {
@@ -649,14 +655,17 @@ public final class AssistantRecordScreens
    private static void pendingAction(QTableMetaData table)
    {
       json(table, "paramsJson");
+      json(table, "beforeJson");
       link(table, "turnId", AssistantTurn.TABLE_NAME, "Turn");
       table.getField("paramsJson").withLabel("Values");
+      table.getField("beforeJson").withLabel("Values before");
+      table.getField("actionKind").withLabel("Kind");
       table.getField("uiApiOperation").withLabel("UI API operation");
       table.getField("httpStatus").withLabel("HTTP status");
       sections(table,
-         section("action", "Pending Action", "pending_actions", Tier.T1, "id", "summary", "status", "toolName", "tableName", "recordId", "userId", "conversationId", "turnId"),
+         section("action", "Pending Action", "pending_actions", Tier.T1, "id", "summary", "status", "actionKind", "toolName", "tableName", "recordId", "userId", "conversationId", "turnId"),
          section("decision", "Decision and result", "fact_check", Tier.T2, "expiresAt", "decidedAt", "uiApiOperation", "httpStatus", "resultSummary"),
-         section("payload", "Values", "data_object", Tier.T3, "paramsJson", "toolCallId"));
+         section("payload", "Values", "data_object", Tier.T3, "paramsJson", "beforeJson", "recordVersion", "toolCallId"));
    }
 
 

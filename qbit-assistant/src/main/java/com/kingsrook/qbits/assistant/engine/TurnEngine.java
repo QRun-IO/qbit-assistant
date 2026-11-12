@@ -210,7 +210,6 @@ public class TurnEngine implements Runnable
       this.policy = policy;
       this.running = running;
       this.softBudgetNotice = softBudgetNotice;
-      this.person = SignedInPerson.ofSession(session);
       this.startedAt = turn.getStartedAt() == null ? runtime.getClock().instant() : turn.getStartedAt();
       this.deadline = startedAt.plusSeconds(config.getMaxTurnSeconds());
       running.setStartedAt(startedAt);
@@ -221,9 +220,11 @@ public class TurnEngine implements Runnable
 
    /*******************************************************************************
     ** The signed-in person the turn runs for, as the route's session setup
-    ** bound them: this turn's session with the credentials of the request that
-    ** started it, which the tools forward to the UI API. Without it the turn
-    ** runs with the session alone. A person of another session is refused.
+    ** bound them: this turn's session with the credential of the request that
+    ** started it, which the tools forward to the UI API. The engine never makes
+    ** a person from a session itself: a turn without one runs no tool (the
+    ** tool-call service refuses a call that names nobody). A person of another
+    ** session is refused.
     *******************************************************************************/
    public TurnEngine withPerson(SignedInPerson person)
    {
@@ -1299,7 +1300,13 @@ public class TurnEngine implements Runnable
          AiToolResult         rowResult = cutShort && real != null && AiToolOutcome.OK.equals(real.getOutcome()) ? real : result;
          UiApiToolbox.Outcome rowExtras = cutShort ? realExtras : extras;
 
-         ModelPart part = null;
+         ///////////////////////////////////////////////////////////////////////
+         // whether the call's own outcome is what the person is shown: not   //
+         // when it ran out of time, was stopped, failed, or could not be     //
+         // processed. A change it proposed has no card then                  //
+         ///////////////////////////////////////////////////////////////////////
+         boolean   taken = result == real && !failed[i] && interrupted == null;
+         ModelPart part  = null;
          try
          {
             if(interrupted == null)
@@ -1309,6 +1316,7 @@ public class TurnEngine implements Runnable
          }
          catch(RuntimeException e)
          {
+            taken = false;
             ////////////////////////////////////////////////////////////////////
             // a result that could not be classified or shown is not sent to  //
             // the model; the call still has its row, and so have the next    //
@@ -1323,6 +1331,14 @@ public class TurnEngine implements Runnable
             // the person from the call and checks the turn is theirs. It does //
             // not throw, and reports a row it could not write                 //
             //////////////////////////////////////////////////////////////////////
+            if(!taken)
+            {
+               ////////////////////////////////////////////////////////////////
+               // no card is shown for this call: what it proposed is        //
+               // withdrawn, and what it has not yet proposed never will be  //
+               ////////////////////////////////////////////////////////////////
+               runtime.getToolCalls().withdraw(calls[i], toolScope);
+            }
             runtime.getToolCalls().log(calls[i], toolScope, new ToolCallOutcome(rowResult, rowExtras));
          }
          if(part != null)

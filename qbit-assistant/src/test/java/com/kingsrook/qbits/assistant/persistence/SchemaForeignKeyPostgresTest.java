@@ -99,6 +99,7 @@ class SchemaForeignKeyPostgresTest extends BaseAssistantTest
       rule("assistant_client_error", "turn_id", "assistant_turn", "n");
       rule("assistant_pending_action", "conversation_id", "assistant_conversation", "c");
       rule("assistant_pending_action", "turn_id", "assistant_turn", "n");
+      rule("assistant_pending_action_claim", "pending_action_id", "assistant_pending_action", "c");
       rule("assistant_data_audit", "conversation_id", "assistant_conversation", "n");
       rule("assistant_data_audit", "turn_id", "assistant_turn", "n");
       rule("assistant_data_audit", "provider_id", "assistant_provider", "a");

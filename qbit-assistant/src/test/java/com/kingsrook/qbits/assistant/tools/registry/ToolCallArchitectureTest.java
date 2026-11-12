@@ -17,6 +17,8 @@
 package com.kingsrook.qbits.assistant.tools.registry;
 
 
+import java.lang.reflect.Modifier;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
@@ -39,6 +41,7 @@ import com.tngtech.archunit.core.importer.ImportOption;
 import io.javalin.http.Context;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import static org.assertj.core.api.Assertions.assertThat;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 
 
@@ -70,10 +73,10 @@ class ToolCallArchitectureTest
 
    ///////////////////////////////////////////////////////////////////////////
    // the only classes that make a tool context: the service, for a tool     //
-   // call; the API and the starter prompts, and the knowledge index, for    //
-   // the assistant's own reads                                              //
+   // call; the starter prompts and the knowledge index, for the             //
+   // assistant's own reads (and the context's own factories)                //
    ///////////////////////////////////////////////////////////////////////////
-   private static final Set<String> CONTEXT_MAKERS = Set.of(ToolCallService.class.getName(), AssistantApi.class.getName(), StarterPrompts.class.getName(), RagService.class.getName());
+   private static final Set<String> CONTEXT_MAKERS = Set.of(ToolCallService.class.getName(), StarterPrompts.class.getName(), RagService.class.getName(), UiApiToolbox.Context.class.getName());
 
    private static JavaClasses classes;
 
@@ -148,9 +151,39 @@ class ToolCallArchitectureTest
    @Test
    void onlyTheServiceMakesWhatAToolRunsWith()
    {
+      ///////////////////////////////////////////////////////////////////////
+      // the compiler holds this for code outside this repository: neither  //
+      // type, nor a tool's context, has a public constructor               //
+      ///////////////////////////////////////////////////////////////////////
+      for(Class<?> type : List.of(ToolCallRequest.class, ConfirmedToolCall.class, UiApiToolbox.Context.class))
+      {
+         assertThat(type.getConstructors()).as(type.getSimpleName() + " has no public constructor").isEmpty();
+         assertThat(Modifier.isFinal(type.getModifiers())).as(type.getSimpleName() + " is final").isTrue();
+      }
+      assertThat(ToolCallService.Permit.class.getDeclaredConstructors()).as("only the service makes its permit").allMatch(constructor -> Modifier.isPrivate(constructor.getModifiers()));
+
+      ///////////////////////////////////////////////////////////////////////
+      // and inside it, only the service uses the factories that take its  //
+      // permit; the constructors are called by nothing but those factories //
+      ///////////////////////////////////////////////////////////////////////
       noClasses().that().resideInAPackage(BASE).and().doNotHaveFullyQualifiedName(ToolCallService.class.getName())
+         .should().callMethodWhere(target(owner(ToolCallRequest.class.getName()).or(owner(ConfirmedToolCall.class.getName())).or(owner(UiApiToolbox.Context.class.getName())))
+            .and(new DescribedPredicate<JavaCall<?>>("the factory that takes the service's permit")
+            {
+               /*******************************************************************************
+                **
+                *******************************************************************************/
+               @Override
+               public boolean test(JavaCall<?> call)
+               {
+                  return ("of".equals(call.getTarget().getName()));
+               }
+            }))
+         .because("a tool's request, its context and a confirmed write are built by ToolCallService, never by its caller")
+         .check(classes);
+      noClasses().that().resideInAPackage(BASE).and().doNotHaveFullyQualifiedName(ToolCallRequest.class.getName()).and().doNotHaveFullyQualifiedName(ConfirmedToolCall.class.getName())
          .should().callConstructorWhere(target(owner(ToolCallRequest.class.getName()).or(owner(ConfirmedToolCall.class.getName()))))
-         .because("a tool's request and a confirmed write are built by ToolCallService, never by its caller")
+         .because("a tool's request and a confirmed write are built through the factories that take the service's permit")
          .check(classes);
    }
 
@@ -247,7 +280,7 @@ class ToolCallArchitectureTest
       String owner  = call.getTargetOwner().getName();
       String name   = call.getTarget().getName();
       String origin = call.getOriginOwner().getName();
-      if(owner.equals(UiApiToolbox.Context.class.getName()) && "<init>".equals(name))
+      if(owner.equals(UiApiToolbox.Context.class.getName()) && ("<init>".equals(name) || "of".equals(name) || "forRead".equals(name)))
       {
          return (CONTEXT_MAKERS.stream().anyMatch(maker -> origin.equals(maker) || origin.startsWith(maker + "$")));
       }
