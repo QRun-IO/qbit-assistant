@@ -682,6 +682,36 @@ class RoutingFallbackTest extends BaseAssistantTest
 
 
    /*******************************************************************************
+    ** The classifier is a model call like any other: with no spending limit in
+    ** force for it (here the only limits are budgets of the two answering
+    ** models), it is not asked, and the heuristic chooses the route.
+    *******************************************************************************/
+   @Test
+   void classifierIsNotAskedWithNoSpendingLimitInForce() throws Exception
+   {
+      AssistantModel a = model("a", "CLOUD", true);
+      AssistantModel b = model("b", "CLOUD", true);
+      AssistantModel c = model("c", "CLOUD", true);
+      profile("CLASSIFIER", a, b, c);
+      AssistantTestFixture.withoutSpendingLimit(config);
+      for(AssistantModel answering : List.of(a, b))
+      {
+         store().insert(new AssistantBudget().withName("Limit of model " + answering.getModelId()).withScopeType("MODEL").withScopeValue(String.valueOf(answering.getId()))
+            .withPeriod("DAY").withMetric("TOKENS").withLimitValue(BigDecimal.valueOf(1_000_000)).withAtLimitAction("STOP"));
+      }
+      script("c").thenText("SIMPLE");
+      script("a").thenText("Answer");
+      script("b").thenText("Answer");
+      TurnRunner.Outcome result = runner.run(USER, "explain this");
+      assertThat(result.text()).isEqualTo("Answer");
+      assertThat(script("c").getRequests()).as("no model is called for a person with no spending limit in force for it").isEmpty();
+      assertThat(turn(result).getRouteSource()).isEqualTo("HEURISTIC");
+      assertThat(store().query(AssistantUsage.TABLE_NAME, new QQueryFilter(), AssistantUsage.class)).extracting(AssistantUsage::getPurpose).containsExactly("TURN");
+   }
+
+
+
+   /*******************************************************************************
     ** Classifier tokens count before the answer call can dispatch.
     *******************************************************************************/
    @Test

@@ -1041,10 +1041,11 @@ public class TurnEngine implements Runnable
             }
             boolean overdue = AssistantPendingAction.STATUS_PENDING.equals(action.getStatus()) && action.getExpiresAt() != null && action.getExpiresAt().isBefore(now);
             String  what    = action.getSummary() == null ? "the proposed action" : action.getSummary();
+            String  result  = ToolLabels.forModel(action.getToolName(), action.getResultSummary());
             String  line    = switch(overdue ? AssistantPendingAction.STATUS_EXPIRED : action.getStatus())
             {
-               case AssistantPendingAction.STATUS_EXECUTED -> "The user confirmed it and it was done: " + what + (action.getResultSummary() == null ? "" : " (" + action.getResultSummary() + ")");
-               case AssistantPendingAction.STATUS_FAILED -> "The user confirmed it but it failed: " + what + (action.getResultSummary() == null ? "" : " (" + action.getResultSummary() + ")");
+               case AssistantPendingAction.STATUS_EXECUTED -> "The user confirmed it and it was done: " + what + (result == null ? "" : " (" + result + ")");
+               case AssistantPendingAction.STATUS_FAILED -> "The user confirmed it but it failed: " + what + (result == null ? "" : " (" + result + ")");
                case AssistantPendingAction.STATUS_REJECTED -> "The user cancelled it; nothing changed: " + what;
                case AssistantPendingAction.STATUS_EXPIRED -> "It expired before the user confirmed it; nothing changed: " + what;
                default -> null;

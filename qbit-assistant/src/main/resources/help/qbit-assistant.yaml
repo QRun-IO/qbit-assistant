@@ -926,10 +926,14 @@ entries:
   summary: Whether the rule is for a Table or an Action.
   content: |
     The default is {{default:assistant_data_access.objectType}}. Choose **Process** when the name is an action the assistant could run. Use the type that matches the name you enter.
+
+    Without a rule, the assistant can run an action for a user who may run it themselves, and only after that user confirmed the run on a card that shows the action, every input and the records it runs over. A rule for an action can only take that away: set it to **None** and the assistant never lists, describes or runs the action. An action on a table the assistant may only read is not run through it either.
 - key: table:assistant_data_access;field:mode
   summary: 'What the assistant may do: {{values:assistant_data_access_mode}}.'
   content: |
     **None**: the assistant never sees it. **Read**: it may look up and count records and never proposes a change. **Read and write**: no restriction, which is what a table or action has without a row: the assistant may propose what the signed-in user may do themselves, and each change waits for that user to confirm it in the panel. Default for a new rule is {{default:assistant_data_access.mode}}.
+
+    For an action there is nothing to read: **Read** stops the assistant from running it, as **None** does.
 - key: table:assistant_data_access;field:notes
   summary: Optional note about the rule, up to {{maxLength:assistant_data_access.notes}} characters.
 - key: table:assistant_profile;slot:help
@@ -1108,7 +1112,7 @@ entries:
 - key: table:assistant_pending_action;field:actionKind
   summary: What kind of change is proposed, which decides how its confirmation card is drawn.
   content: |
-    record_create, record_update or record_delete for a change to one record; otherwise the name of the tool that proposed it (for example save_analysis).
+    record_create, record_update or record_delete for a change to one record; process_run for a run of an action; otherwise the name of the tool that proposed it (for example save_analysis).
 - key: table:assistant_pending_action;field:beforeJson
   summary: What the record held when the change was proposed, as the confirmation card showed it.
   content: |

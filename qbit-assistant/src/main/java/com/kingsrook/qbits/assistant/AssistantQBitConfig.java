@@ -19,10 +19,13 @@ package com.kingsrook.qbits.assistant;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -136,6 +139,15 @@ public class AssistantQBitConfig implements QBitConfig
    private DataAccessMode              defaultProcessAccess = DataAccessMode.READ_WRITE;
    private Map<String, DataAccessMode> tableAccess          = new LinkedHashMap<>();
    private Map<String, DataAccessMode> processAccess        = new LinkedHashMap<>();
+
+   //////////////////////////////////////////////////////////////////////////
+   // the processes this host reviewed for the assistant to run, by name.  //
+   // null: no list was registered, and the assistant runs only a table's  //
+   // own bulk edit and bulk delete. A listed process is still subject to  //
+   // every rule of tools.process.ProcessRunnability and to the person's   //
+   // own permission: the list names, it grants nothing                    //
+   //////////////////////////////////////////////////////////////////////////
+   private Set<String> reviewedProcesses;
    private String                ownerSecurityKeyType       = DEFAULT_OWNER_KEY_TYPE;
    private String                shortcut                   = DEFAULT_SHORTCUT;
    private Set<String> allowedScheduledCredentialEnvNames = new LinkedHashSet<>();
@@ -318,6 +330,10 @@ public class AssistantQBitConfig implements QBitConfig
       if(tableAccess == null || processAccess == null || tableAccess.containsValue(null) || processAccess.containsValue(null))
       {
          errors.add("tableAccess and processAccess must name a mode (NONE, READ or READ_WRITE) for every object they pin");
+      }
+      if(reviewedProcesses != null && reviewedProcesses.stream().anyMatch(name -> name == null || name.isBlank()))
+      {
+         errors.add("reviewedProcesses must name a process on every entry");
       }
 
       if(maxRowsToModel != null && maxRowsToModel > 500)
@@ -1774,7 +1790,10 @@ public class AssistantQBitConfig implements QBitConfig
    /*******************************************************************************
     ** What the assistant may do with a process when nothing narrows it:
     ** READ_WRITE means it may propose a run the signed-in person may start
-    ** themselves; NONE that it never sees the process.
+    ** themselves; NONE that it never sees the process. It is a ceiling, not a
+    ** list: which processes run under it is said by
+    ** {@link #withReviewedProcesses} (with no list, only a table's own bulk
+    ** edit and bulk delete).
     *******************************************************************************/
    public AssistantQBitConfig withDefaultProcessAccess(DataAccessMode defaultProcessAccess)
    {
@@ -1846,6 +1865,95 @@ public class AssistantQBitConfig implements QBitConfig
    {
       this.processAccess.put(processName, mode);
       return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for reviewedProcesses: the processes this host reviewed for the
+    ** assistant to run; null when it registered no list.
+    *******************************************************************************/
+   public Set<String> getReviewedProcesses()
+   {
+      return (this.reviewedProcesses);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for reviewedProcesses (null: no list)
+    *******************************************************************************/
+   public void setReviewedProcesses(Set<String> reviewedProcesses)
+   {
+      this.reviewedProcesses = reviewedProcesses == null ? null : new LinkedHashSet<>(reviewedProcesses);
+   }
+
+
+
+   /*******************************************************************************
+    ** Register the processes this host reviewed for the assistant to run, by
+    ** name (added to what was registered before).
+    **
+    ** With no list registered the assistant runs only a table's own bulk edit
+    ** and bulk delete, which act on records of a table the person may already
+    ** change through it. With a list it runs exactly the listed processes and
+    ** those two, for a person who may run them themselves, after that person
+    ** confirmed the run. A listed process is still never run when a rule of
+    ** tools.process.ProcessRunnability keeps the assistant from it (denied to
+    ** the assistant channel, data access, hidden, a screen it cannot present),
+    ** and an administrator's row can still take it away. An empty list is a
+    ** list: nothing beyond the two.
+    *******************************************************************************/
+   public AssistantQBitConfig withReviewedProcesses(Collection<String> processNames)
+   {
+      if(this.reviewedProcesses == null)
+      {
+         this.reviewedProcesses = new LinkedHashSet<>();
+      }
+      if(processNames != null)
+      {
+         this.reviewedProcesses.addAll(processNames);
+      }
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Register the reviewed processes from a file on the classpath: one process
+    ** name per line; blank lines and lines that start with # are ignored. It is
+    ** the file tools.process.RunnableProcessReview asserts in the host's build,
+    ** so what was reviewed and what runs are one list in version control.
+    **
+    ** @throws IllegalArgumentException when the resource is missing or cannot
+    **                                  be read: a host that names a list starts
+    **                                  with that list or not at all
+    *******************************************************************************/
+   public AssistantQBitConfig withReviewedProcessesResource(String classpathResource)
+   {
+      ClassLoader loader = Thread.currentThread().getContextClassLoader() == null ? AssistantQBitConfig.class.getClassLoader() : Thread.currentThread().getContextClassLoader();
+      String      name   = classpathResource == null ? "" : (classpathResource.startsWith("/") ? classpathResource.substring(1) : classpathResource);
+      try(InputStream stream = loader.getResourceAsStream(name))
+      {
+         if(stream == null)
+         {
+            throw (new IllegalArgumentException("The reviewed process list is not on the classpath: " + classpathResource));
+         }
+         List<String> names = new ArrayList<>();
+         for(String line : new String(stream.readAllBytes(), StandardCharsets.UTF_8).split("\\R"))
+         {
+            String one = line.strip();
+            if(!one.isEmpty() && !one.startsWith("#"))
+            {
+               names.add(one);
+            }
+         }
+         return (withReviewedProcesses(names));
+      }
+      catch(IOException e)
+      {
+         throw (new IllegalArgumentException("The reviewed process list could not be read: " + classpathResource, e));
+      }
    }
 
 

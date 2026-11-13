@@ -603,11 +603,11 @@ public class UiApiToolbox
       Map<String, Object> values = new LinkedHashMap<>();
       values.put("type", "object");
       values.put("description", "Field name to new value. Use raw values (ids for fields with possible values).");
-      byName.put(CREATE_RECORD, tool(CREATE_RECORD, "Create a record. The user confirms it in the panel before anything is saved, unless the administrator turned confirmation off.",
+      byName.put(CREATE_RECORD, tool(CREATE_RECORD, "Create a record. The user confirms it in the panel before anything is saved.",
          schema(Map.of("table", AiJsonSchema.string("Table name from list_tables"), "values", values), List.of("table", "values"))));
-      byName.put(UPDATE_RECORD, tool(UPDATE_RECORD, "Change fields of a record. The user confirms it in the panel before anything is saved, unless the administrator turned confirmation off.",
+      byName.put(UPDATE_RECORD, tool(UPDATE_RECORD, "Change fields of a record. The user confirms it in the panel before anything is saved.",
          schema(Map.of("table", AiJsonSchema.string("Table name from list_tables"), "id", AiJsonSchema.string("The record's primary key value."), "values", values), List.of("table", "id", "values"))));
-      byName.put(DELETE_RECORD, tool(DELETE_RECORD, "Delete a record. The user confirms it in the panel before anything is deleted, unless the administrator turned confirmation off.",
+      byName.put(DELETE_RECORD, tool(DELETE_RECORD, "Delete a record. The user confirms it in the panel before anything is deleted.",
          AiJsonSchema.object(AiJsonSchema.properties("table", AiJsonSchema.string("Table name from list_tables"), "id", AiJsonSchema.string("The record's primary key value.")), List.of("table", "id"))));
 
       if(!historyAllowed())

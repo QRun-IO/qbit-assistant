@@ -64,7 +64,7 @@ import io.javalin.http.HttpStatus;
 public final class AssistantSpecs
 {
    public static final String EXTENSION_NAME    = "assistant";
-   public static final String EXTENSION_VERSION = "1.9.0";
+   public static final String EXTENSION_VERSION = "1.10.0";
    public static final String PREFIX            = "/assistant";
 
 
@@ -253,12 +253,13 @@ public final class AssistantSpecs
          "id", integer(null), "status", string("PENDING, RUNNING, EXECUTED, FAILED, REJECTED or EXPIRED."), "toolName", string(null), "tableName", string(null),
          "recordId", string(null).withNullable(true), "summary", string(null), "httpStatus", integer("The UI API status of the write.").withNullable(true),
          "resultSummary", string(null).withNullable(true), "expiresAt", string(null).withNullable(true),
-         "actionKind", string("What is proposed: record_create, record_update, record_delete, or the proposing tool's name. A client draws its plain card for a kind it does not know.").withNullable(true),
+         "actionKind", string("What is proposed: record_create, record_update, record_delete, process_run, or the proposing tool's name. A client draws its plain card for a kind it does not know.").withNullable(true),
          "conversationId", integer("The conversation the change was proposed in, if any.").withNullable(true),
          "createdAt", string("ISO-8601.").withNullable(true), "decidedAt", string("ISO-8601.").withNullable(true),
          "tableLabel", string("A record change: the table's label.").withNullable(true),
          "recordHref", string("A record change to an existing record: its /app link.").withNullable(true),
-         "changes", array(freeObject("A record create or update, one per field written: field, label, value (after) and, for an update, before (the value when the change was proposed, as the user may see it)."), null).withNullable(true),
+         "changes", array(freeObject("A record create or update, one per field written: field, label, value (after) and, for an update, before (the value when the change was proposed, as the user may see it). A process run (process_run), one per line of its card: field, label, value (the process, each input, the records it runs over, how it runs, where it stops for the user)."), null).withNullable(true),
+         "processName", string("A process run: the process.").withNullable(true), "processLabel", string("A process run: the process's label.").withNullable(true),
          "before", array(freeObject("A record delete, one per field the user may see: field, label, value (when the delete was proposed)."), null).withNullable(true),
          "outcome", string("After a confirm: the tool outcome.").withNullable(true), "message", string("After a confirm: what happened.").withNullable(true),
          "href", string("After a confirm: the written record's /app link.").withNullable(true)));

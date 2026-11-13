@@ -130,6 +130,61 @@ class DataAccessFollowUserChangelogTest
 
 
    /*******************************************************************************
+    ** UPGRADE.md tells an administrator to look, before the upgrade, at the
+    ** rows the changeset will remove (a table left read-only with the retired
+    ** action becomes writable through the assistant when its row goes). The
+    ** query it gives has the changeset's own predicate, and finds exactly the
+    ** rows the changeset then removes.
+    *******************************************************************************/
+   @Test
+   void theQueryInTheUpgradeNotesFindsExactlyTheRowsTheChangesetRemoves() throws Exception
+   {
+      String notes = Files.readString(Path.of("..", "UPGRADE.md"), StandardCharsets.UTF_8).replace("\r\n", "\n");
+      int    start = notes.indexOf("SELECT object_name");
+      assertThat(start).as("UPGRADE.md gives the query").isPositive();
+      String select = notes.substring(start, notes.indexOf("```", start)).strip();
+      assertThat(notes.substring(0, start)).as("under a bold warning to run it before upgrading").contains("**Before upgrading");
+
+      String changelog;
+      try(InputStream stream = DataAccessFollowUserChangelogTest.class.getResourceAsStream(CHANGELOG))
+      {
+         changelog = new String(stream.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n");
+      }
+      String delete = changelog.substring(changelog.indexOf("DELETE FROM assistant_data_access"));
+      String predicate = delete.substring(delete.indexOf("WHERE"), delete.indexOf(";")).replaceAll("\\s+", " ").strip();
+      assertThat(select.replaceAll("\\s+", " ")).as("the same predicate as the changeset").contains(predicate);
+
+      try(Connection connection = schema(true))
+      {
+         row(connection, "TABLE", "written_same_instant", "READ", NOTE, WRITTEN, WRITTEN);
+         row(connection, "TABLE", "written_microseconds_apart", "READ", NOTE, WRITTEN, WRITTEN.plusNanos(41_000));
+         row(connection, "TABLE", "written_none_for_a_sensitive_table", "NONE", NOTE, WRITTEN, WRITTEN);
+         row(connection, "TABLE", "written_then_saved_again", "READ", NOTE, WRITTEN, WRITTEN.plusSeconds(90));
+         row(connection, "TABLE", "written_then_annotated", "READ", NOTE + " Reviewed by the data owner.", WRITTEN, WRITTEN.plusSeconds(7200));
+         row(connection, "TABLE", "by_hand_read", "READ", null, WRITTEN, WRITTEN);
+         row(connection, "PROCESS", "a_process_with_the_same_note", "READ", NOTE, WRITTEN, WRITTEN);
+         row(connection, "TABLE", "no_dates_at_all", "READ", NOTE, null, null);
+
+         List<String> shown = new ArrayList<>();
+         try(Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(select.replaceAll(";\\s*$", "")))
+         {
+            while(result.next())
+            {
+               shown.add(result.getString("object_name"));
+            }
+         }
+         List<String> before = names(connection);
+         runChangelog(connection);
+         List<String> removed = new ArrayList<>(before);
+         removed.removeAll(names(connection));
+         assertThat(removed).as("the changeset removed something").containsExactly("written_microseconds_apart", "written_same_instant");
+         assertThat(shown).as("the query showed exactly those rows, before").containsExactlyElementsOf(removed);
+      }
+   }
+
+
+
+   /*******************************************************************************
     ** A host that has not created the table yet: marked ran, nothing fails.
     *******************************************************************************/
    @Test

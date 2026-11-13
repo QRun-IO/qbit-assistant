@@ -259,7 +259,7 @@ public class ContextBuilder
          }
          else if("ASSISTANT".equals(message.getRole()))
          {
-            String text = parts.toolSummaries() + parts.text();
+            String text = parts.toolSummaries() + parts.modelText();
             append(messages, ModelMessage.Role.ASSISTANT, StringUtils.hasContent(text) ? text : "(no answer)");
          }
       }

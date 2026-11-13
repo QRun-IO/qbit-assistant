@@ -78,7 +78,7 @@ public class MessageParts
       {
          return (this);
       }
-      if(!parts.isEmpty() && "text".equals(parts.get(parts.size() - 1).get("type")))
+      if(!parts.isEmpty() && "text".equals(parts.get(parts.size() - 1).get("type")) && parts.get(parts.size() - 1).get("source") == null)
       {
          Map<String, Object> last = parts.get(parts.size() - 1);
          last.put("text", last.get("text") + text);
@@ -87,6 +87,25 @@ public class MessageParts
       {
          parts.add(part("text", "text", text));
       }
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Append text that repeats what the application said for a tool (the
+    ** outcome of a confirmed process run). A person reads it like any text; a
+    ** model reads it as data ({@link #modelText}). Always a part of its own.
+    *******************************************************************************/
+   public synchronized MessageParts addToolText(String toolName, String text)
+   {
+      if(text == null || text.isEmpty())
+      {
+         return (this);
+      }
+      Map<String, Object> part = part("text", "text", text);
+      part.put("source", toolName);
+      parts.add(part);
       return (this);
    }
 
@@ -203,8 +222,34 @@ public class MessageParts
 
 
    /*******************************************************************************
+    ** The text of a message as a model reads it in a later request: like
+    ** {@link #text}, with text that repeats what the application said for a
+    ** tool ({@link #addToolText}) inside the data envelope.
+    *******************************************************************************/
+   public synchronized String modelText()
+   {
+      StringBuilder builder = new StringBuilder();
+      for(Map<String, Object> part : parts)
+      {
+         if("text".equals(part.get("type")) && part.get("text") != null)
+         {
+            builder.append(part.get("source") == null ? part.get("text") : ToolLabels.forModel(String.valueOf(part.get("source")), String.valueOf(part.get("text"))));
+         }
+         else if("presentation".equals(part.get("type")))
+         {
+            builder.append("\n").append(part.get("markdown")).append("\n");
+         }
+      }
+      return (builder.toString());
+   }
+
+
+
+   /*******************************************************************************
     ** One line per tool step ("[looked up: Queried Blog Posts · 4 rows]"), for
-    ** the model's view of earlier turns (whose tool results are cleared).
+    ** the model's view of earlier turns (whose tool results are cleared). The
+    ** summary of a step that can repeat text of the application is told as
+    ** data ({@link ToolLabels#forModel}).
     *******************************************************************************/
    public synchronized String toolSummaries()
    {
@@ -213,7 +258,8 @@ public class MessageParts
       {
          if("tool".equals(part.get("type")))
          {
-            builder.append("[earlier step ").append(part.get("name")).append(": ").append(part.get("summary")).append(" (").append(part.get("outcome")).append(")]\n");
+            Object summary = part.get("summary") == null ? null : ToolLabels.forModel(String.valueOf(part.get("name")), String.valueOf(part.get("summary")));
+            builder.append("[earlier step ").append(part.get("name")).append(": ").append(summary).append(" (").append(part.get("outcome")).append(")]\n");
          }
       }
       return (builder.toString());
