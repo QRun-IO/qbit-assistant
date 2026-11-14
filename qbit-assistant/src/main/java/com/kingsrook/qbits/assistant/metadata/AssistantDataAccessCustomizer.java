@@ -38,8 +38,10 @@ import com.kingsrook.qqq.backend.core.utils.StringUtils;
 
 /*******************************************************************************
  ** `assistant_data_access` rows: the object must exist (a table or process of
- ** this instance) and the mode must be NONE, READ or READ_WRITE; READ_WRITE
- ** on a process means "may run". After any change the runtime's cached modes
+ ** this instance) and the mode must be NONE, READ or READ_WRITE. A row only
+ ** restricts: READ_WRITE is "no restriction" (what an object has without a
+ ** row; on a process it means "may run"), and no row raises what the code
+ ** allows (DataAccessService). After any change the runtime's cached modes
  ** are dropped, so the next tool call uses the new setting.
  *******************************************************************************/
 public class AssistantDataAccessCustomizer implements TableCustomizerInterface

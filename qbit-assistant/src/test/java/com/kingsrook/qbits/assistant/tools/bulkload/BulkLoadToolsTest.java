@@ -22,6 +22,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import com.kingsrook.qbits.assistant.tools.Toolboxes;
+import com.kingsrook.qbits.assistant.RuntimeInternals;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.access.DataAccessMode;
@@ -36,6 +38,7 @@ import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
 import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
 import com.kingsrook.qbits.assistant.testing.TurnRunner;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
+import com.kingsrook.qbits.assistant.tools.registry.ToolFamily;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
 import com.kingsrook.qqq.backend.core.context.QContext;
@@ -123,6 +126,24 @@ class BulkLoadToolsTest extends BaseAssistantTest
 
 
    /*******************************************************************************
+    ** The runtime's bulk-load tools: main code outside the tools packages has no
+    ** way to them, the family of this package has.
+    *******************************************************************************/
+   private BulkLoadTools bulkLoadTools()
+   {
+      for(ToolFamily family : RuntimeInternals.ownToolFamilies(config.getRuntime()))
+      {
+         if(family instanceof BulkLoadToolFamily bulkLoad)
+         {
+            return (bulkLoad.bulkLoadTools());
+         }
+      }
+      throw (new IllegalStateException("The runtime has no bulk-load tool family."));
+   }
+
+
+
+   /*******************************************************************************
     ** One tool call as the turn engine makes it.
     *******************************************************************************/
    private UiApiToolbox.Outcome tool(String toolName, Map<String, Object> in, boolean hipaa)
@@ -130,7 +151,7 @@ class BulkLoadToolsTest extends BaseAssistantTest
       QContext.init(qInstance, AssistantTestFixture.ownerSession(AssistantTestFixture.ADMIN, config));
       try
       {
-         return (config.getRuntime().getBulkLoadTools().execute(new UiApiToolbox.Context("session-1", null, server, PolicyService.ToolPolicy.defaults(),
+         return (bulkLoadTools().execute(Toolboxes.context("session-1", null, server, PolicyService.ToolPolicy.defaults(),
             write -> config.getRuntime().getStore().insert(new AssistantPendingAction().withUserId(AssistantTestFixture.ADMIN).withToolName(write.toolName())
                .withTableName(write.tableName()).withUiApiOperation(write.operation()).withParamsJson(JsonUtils.toJson(write.values()))
                .withSummary(write.summary()).withStatus(AssistantPendingAction.STATUS_PENDING).withExpiresAt(java.time.Instant.now().plusSeconds(600))).getId()),
@@ -152,9 +173,9 @@ class BulkLoadToolsTest extends BaseAssistantTest
    {
       List<String> names = config.getRuntime().getContextBuilder().tools().stream().map(d -> d.getName()).toList();
       assertThat(names).contains(BulkLoadTools.LIST, BulkLoadTools.DESCRIBE, BulkLoadTools.ATTACH, BulkLoadTools.SUGGEST, BulkLoadTools.DRY_RUN);
-      assertThat(config.getRuntime().getBulkLoadTools().definitions(PolicyService.ToolPolicy.defaults(), true))
+      assertThat(bulkLoadTools().definitions(PolicyService.ToolPolicy.defaults(), true))
          .extracting(d -> d.getName()).containsExactlyInAnyOrderElementsOf(BulkLoadTools.NAMES);
-      assertThat(config.getRuntime().getBulkLoadTools().definitions(PolicyService.ToolPolicy.defaults(), false))
+      assertThat(bulkLoadTools().definitions(PolicyService.ToolPolicy.defaults(), false))
          .extracting(d -> d.getName()).doesNotContain(BulkLoadTools.SAVE, BulkLoadTools.RUN);
    }
 
@@ -211,7 +232,7 @@ class BulkLoadToolsTest extends BaseAssistantTest
       BulkLoadTools        older   = new BulkLoadTools(qInstance, config.getRuntime().getDataAccessService(), null);
       FakeBulkLoadServer   oldApi  = new FakeBulkLoadServer(false);
       QContext.init(qInstance, AssistantTestFixture.ownerSession(AssistantTestFixture.ADMIN, config));
-      UiApiToolbox.Outcome outcome = older.execute(new UiApiToolbox.Context("s", null, oldApi, null, null), "c", BulkLoadTools.SUGGEST,
+      UiApiToolbox.Outcome outcome = older.execute(Toolboxes.context("s", null, oldApi, PolicyService.ToolPolicy.defaults(), null), "c", BulkLoadTools.SUGGEST,
          Map.of("tableName", "blog_post", "uploadRef", "up_1"), false);
       assertThat(outcome.getResult().getOutcome()).isEqualTo(AiToolOutcome.ERROR);
       assertThat(outcome.getResult().getModelContent()).contains("does not offer");

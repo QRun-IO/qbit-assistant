@@ -25,7 +25,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantSecurity;
 import com.kingsrook.qbits.assistant.model.AssistantMessage;
@@ -35,11 +34,8 @@ import com.kingsrook.qbits.assistant.spi.ModelPart;
 import com.kingsrook.qbits.assistant.spi.ModelRequest;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
 import com.kingsrook.qbits.assistant.spi.SystemBlock;
-import com.kingsrook.qbits.assistant.tools.KnowledgeTool;
-import com.kingsrook.qbits.assistant.tools.PresentResultsTool;
-import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
-import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadTools;
-import com.kingsrook.qqq.backend.core.actions.ai.AiToolDefinition;
+import com.kingsrook.qbits.assistant.tools.registry.ToolOffer;
+import com.kingsrook.qbits.assistant.tools.registry.ToolRegistry;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolKernel;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.exceptions.QException;
@@ -47,6 +43,7 @@ import com.kingsrook.qqq.backend.core.logging.QLogger;
 import com.kingsrook.qqq.backend.core.model.session.QSession;
 import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 import com.kingsrook.qqq.backend.core.utils.StringUtils;
+import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
 
 
 /*******************************************************************************
@@ -76,10 +73,8 @@ public class ContextBuilder
 
    private final AssistantQBitConfig config;
    private final AiToolKernel        kernel;
-   private final UiApiToolbox        toolbox;
+   private final ToolRegistry        registry;
    private volatile String           appDigest;
-   private KnowledgeTool knowledgeTool;
-   private BulkLoadTools bulkLoadTools;
    private BudgetService budgets;
 
 
@@ -87,11 +82,11 @@ public class ContextBuilder
    /*******************************************************************************
     **
     *******************************************************************************/
-   public ContextBuilder(AssistantQBitConfig config, AiToolKernel kernel, UiApiToolbox toolbox)
+   public ContextBuilder(AssistantQBitConfig config, AiToolKernel kernel, ToolRegistry registry)
    {
       this.config = config;
       this.kernel = kernel;
-      this.toolbox = toolbox;
+      this.registry = registry;
    }
 
 
@@ -107,9 +102,10 @@ public class ContextBuilder
 
 
    /*******************************************************************************
-    ** The tools a policy allows, sorted by name (a stable cache prefix): the UI
-    ** API data tools (write tools only when some table allows writes) plus the
-    ** kernel's navigate and search_help.
+    ** The tools a policy allows, sorted by name (a stable cache prefix): every
+    ** tool of the registry that is offered now (the UI API data tools, with
+    ** write tools only when the person in context may change some table
+    ** themselves, the kernel's navigate and search_help, and the rest).
     *******************************************************************************/
    public List<ModelToolDefinition> tools(PolicyService.ToolPolicy policy)
    {
@@ -119,51 +115,24 @@ public class ContextBuilder
 
 
    /*******************************************************************************
-    ** Attribute tool-discovery requests to the turn that needs them.
+    ** What the registry offers the person in context under the policy. Tool
+    ** discovery requests are attributed to the turn that needs them.
     *******************************************************************************/
    private List<ModelToolDefinition> tools(PolicyService.ToolPolicy policy, String turnId)
    {
-      Map<String, ModelToolDefinition> byName = new TreeMap<>();
-      for(ModelToolDefinition definition : toolbox.definitions(policy, toolbox.anyWritableTable()))
-      {
-         byName.put(definition.getName(), definition.withStrict(isStrict(definition.getName(), true)));
-      }
-      for(AiToolDefinition definition : kernel.getToolDefinitions())
-      {
-         if(KERNEL_TOOLS.contains(definition.getName()) && (policy == null || policy.allows(definition.getName())))
-         {
-            byName.put(definition.getName(), new ModelToolDefinition()
-               .withName(definition.getName())
-               .withDescription(definition.getDescription())
-               .withInputSchema(definition.getInputSchema())
-               .withStrict(isStrict(definition.getName(), !Boolean.FALSE.equals(definition.getStrict()))));
-         }
-      }
-      if(knowledgeTool != null && knowledgeTool.offered(policy, QContext.getQSession(), turnId))
-      {
-         byName.put(KnowledgeTool.NAME, knowledgeTool.definition());
-      }
-      byName.put(PresentResultsTool.NAME, PresentResultsTool.definition(isStrict(PresentResultsTool.NAME, true)));
-      if(bulkLoadTools != null && bulkLoadTools.offered())
-      {
-         for(ModelToolDefinition definition : bulkLoadTools.definitions(policy, toolbox.anyWritableTable()))
-         {
-            byName.put(definition.getName(), definition);
-         }
-      }
-      return (new ArrayList<>(byName.values()));
+      return (tools(policy, turnId, null));
    }
 
 
 
    /*******************************************************************************
-    ** Strict only when the host names the tool in strictToolNames: the provider
-    ** compiles every strict schema of a request into one grammar, which it
-    ** refuses when it grows too large.
+    ** The same, with the credential of the person's request (when there is
+    ** one), so a UI API request made to find out what they are offered is made
+    ** as that person.
     *******************************************************************************/
-   boolean isStrict(String toolName, boolean strictCapable)
+   private List<ModelToolDefinition> tools(PolicyService.ToolPolicy policy, String turnId, UiApiCredentials credentials)
    {
-      return (strictCapable && config.getStrictToolNames() != null && config.getStrictToolNames().contains(toolName));
+      return (registry.definitions(new ToolOffer(policy, QContext.getQSession(), turnId, credentials)));
    }
 
 
@@ -258,11 +227,24 @@ public class ContextBuilder
    public ModelRequest build(QSession session, String model, String effort, List<AssistantMessage> history, String userText, Map<String, Object> pageContext, PolicyService.ToolPolicy toolPolicy,
       String profileInstructions, String turnId, List<ModelPart> attachmentParts)
    {
+      return (build(session, model, effort, history, userText, pageContext, toolPolicy, profileInstructions, turnId, attachmentParts, null));
+   }
+
+
+
+   /*******************************************************************************
+    ** The same, for a turn that has the credential of the request that started
+    ** it: which tools the person is offered (the write tools only when they may
+    ** change some table themselves) is asked of the UI API as that person.
+    *******************************************************************************/
+   public ModelRequest build(QSession session, String model, String effort, List<AssistantMessage> history, String userText, Map<String, Object> pageContext, PolicyService.ToolPolicy toolPolicy,
+      String profileInstructions, String turnId, List<ModelPart> attachmentParts, UiApiCredentials credentials)
+   {
       ModelRequest request = new ModelRequest()
          .withModel(model)
          .withEffort(effort)
          .withMaxTokens(config.getModels().getMainMaxOutputTokens())
-         .withTools(tools(toolPolicy, turnId));
+         .withTools(tools(toolPolicy, turnId, credentials));
 
       request.getSystem().add(new SystemBlock(SystemPrompt.staticBlock(appDigest()), CacheHint.LONG));
       request.getSystem().add(new SystemBlock(userBlock(session) + (StringUtils.hasContent(profileInstructions) ? "\n" + profileInstructions : ""), CacheHint.SHORT));
@@ -277,7 +259,7 @@ public class ContextBuilder
          }
          else if("ASSISTANT".equals(message.getRole()))
          {
-            String text = parts.toolSummaries() + parts.text();
+            String text = parts.toolSummaries() + parts.modelText();
             append(messages, ModelMessage.Role.ASSISTANT, StringUtils.hasContent(text) ? text : "(no answer)");
          }
       }
@@ -519,25 +501,5 @@ public class ContextBuilder
    }
 
 
-
-   /*******************************************************************************
-    ** Additive optional tool hook; UI API toolbox stays independently maintained.
-    *******************************************************************************/
-   public ContextBuilder withKnowledgeTool(KnowledgeTool knowledgeTool)
-   {
-      this.knowledgeTool = knowledgeTool;
-      return (this);
-   }
-
-
-
-   /*******************************************************************************
-    ** Fluent setter for the bulk-load tools.
-    *******************************************************************************/
-   public ContextBuilder withBulkLoadTools(BulkLoadTools bulkLoadTools)
-   {
-      this.bulkLoadTools = bulkLoadTools;
-      return (this);
-   }
 
 }

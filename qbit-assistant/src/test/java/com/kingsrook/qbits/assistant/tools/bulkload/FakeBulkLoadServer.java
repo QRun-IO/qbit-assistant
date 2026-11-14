@@ -41,7 +41,7 @@ public class FakeBulkLoadServer implements UiApiGateway
 
    private static final Set<String> OPERATIONS = Set.of(
       "GET /bulkLoad/uploads/{uploadRef}/profile", "POST /bulkLoad/{tableName}/suggestMapping", "POST /bulkLoad/{tableName}/validate",
-      "POST /table/{tableName}/query", "GET /table/{tableName}/{primaryKey}", "POST /processes/{processName}/init");
+      "POST /table/{tableName}/query", "GET /table/{tableName}/{primaryKey}", "POST /processes/{processName}/init", "GET /metaData");
 
    private final List<UiApiCall> calls = new ArrayList<>();
    private final boolean         offersBulkLoad;
@@ -76,8 +76,17 @@ public class FakeBulkLoadServer implements UiApiGateway
    @Override
    public synchronized UiApiResult invoke(UiApiCall call)
    {
-      calls.add(call);
       String operation = call.operation();
+      if("GET /metaData".equals(operation))
+      {
+         ///////////////////////////////////////////////////////////////////
+         // what the person may do on screen (asked when the tools are    //
+         // offered): they may read and change blog posts                 //
+         ///////////////////////////////////////////////////////////////////
+         return (ok(new JSONObject().put("tables", new JSONObject().put("blog_post", new JSONObject().put("label", "Blog Post").put("readPermission", true)
+            .put("insertPermission", true).put("editPermission", true).put("deletePermission", true)))));
+      }
+      calls.add(call);
       return (switch(operation)
       {
          case "GET /bulkLoad/uploads/{uploadRef}/profile" -> "up_1".equals(call.getPathParams().get("uploadRef"))

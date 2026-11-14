@@ -33,11 +33,7 @@ import java.util.Map;
 import java.util.Set;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
-import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
-import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
-import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
-import com.kingsrook.qqq.backend.core.exceptions.QException;
 import com.kingsrook.qqq.backend.core.logging.QLogger;
 import com.kingsrook.qqq.backend.core.utils.StringUtils;
 
@@ -77,8 +73,8 @@ public class StarterPrompts
 
    private static final ObjectMapper MAPPER = new ObjectMapper();
 
-   private final UiApiToolbox               toolbox;
-   private final Clock                      clock;
+   private final UiApiToolbox toolbox;
+   private final Clock        clock;
 
 
 
@@ -125,7 +121,10 @@ public class StarterPrompts
     ** The prompts for this user: the configured lines they may see, then
     ** generated ones up to {@link #MAX_PROMPTS} in all. Never throws.
     **
-    ** @param context where the calls run: the user's session and the policy
+    ** @param context where the calls run, made by the tool-call service for the
+    **        person (ToolCallService.readContext: their session and credentials,
+    **        after the checks of assistant access and the kill switch, with the
+    **        policy the service read)
     ** @param userId the daily selection seed; with none, there are no generated prompts
     ** @param configured the profile's starter lines, tags included
     ** @param historyOffered whether the change-history tool is available
@@ -197,30 +196,7 @@ public class StarterPrompts
     *******************************************************************************/
    private static UiApiToolbox.Context limited(UiApiToolbox.Context context)
    {
-      UiApiGateway inner = context.gateway();
-      UiApiGateway gateway = new UiApiGateway()
-      {
-         /*******************************************************************************
-          **
-          *******************************************************************************/
-         @Override
-         public boolean isInvocable(String method, String pathTemplate)
-         {
-            return (inner.isInvocable(method, pathTemplate));
-         }
-
-
-
-         /*******************************************************************************
-          **
-          *******************************************************************************/
-         @Override
-         public UiApiResult invoke(UiApiCall call) throws QException
-         {
-            return (inner.invoke(call.withTimeout(CALL_TIMEOUT)));
-         }
-      };
-      return (new UiApiToolbox.Context(context.sessionUUID(), context.userTimezone(), gateway, context.policy(), null, context.credentials(), null));
+      return (context.forRead(CALL_TIMEOUT));
    }
 
 
@@ -263,7 +239,7 @@ public class StarterPrompts
     *******************************************************************************/
    private List<TableRef> readableTables(UiApiToolbox.Context context)
    {
-      UiApiToolbox.Outcome outcome = toolbox.execute(context, "starter-list", UiApiToolbox.LIST_TABLES, Map.of());
+      UiApiToolbox.Outcome outcome = toolbox.read(context, "starter-list", UiApiToolbox.LIST_TABLES, Map.of());
       Map<String, Object>  data    = json(outcome);
       List<TableRef>       rs      = new ArrayList<>();
       if(data != null && data.get("tables") instanceof List<?> tables)
@@ -290,7 +266,7 @@ public class StarterPrompts
       Map<String, Object> filter = new LinkedHashMap<>();
       filter.put("booleanOperator", "AND");
       filter.put("criteria", List.of());
-      UiApiToolbox.Outcome outcome = toolbox.execute(context, "starter-count", UiApiToolbox.COUNT_RECORDS, Map.of("table", table.name(), "filter", filter));
+      UiApiToolbox.Outcome outcome = toolbox.read(context, "starter-count", UiApiToolbox.COUNT_RECORDS, Map.of("table", table.name(), "filter", filter));
       if(outcome.getResult().getOutcome() != AiToolOutcome.OK || outcome.getResult().getRender() == null)
       {
          return (false);
@@ -306,7 +282,7 @@ public class StarterPrompts
     *******************************************************************************/
    private String dateField(UiApiToolbox.Context context, TableRef table)
    {
-      UiApiToolbox.Outcome outcome = toolbox.execute(context, "starter-describe", UiApiToolbox.DESCRIBE_TABLE, Map.of("table", table.name()));
+      UiApiToolbox.Outcome outcome = toolbox.read(context, "starter-describe", UiApiToolbox.DESCRIBE_TABLE, Map.of("table", table.name()));
       Map<String, Object>  data    = json(outcome);
       if(data == null || !(data.get("fields") instanceof List<?> fields))
       {

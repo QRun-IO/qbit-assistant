@@ -154,7 +154,11 @@
             </configuration>
          </plugin>
          <plugin>
-            <!-- the eval fixture and harness are reused by provider-module live evals -->
+            <!-- the eval fixture and harness are reused by provider-module live evals: -->
+            <!-- the published test-jar holds the testing package and nothing else. The -->
+            <!-- helpers this module's own tests use to reach behind the tool-call      -->
+            <!-- service (RuntimeInternals, ToolCallServiceInternals, Toolboxes) and    -->
+            <!-- the tests themselves are never published (TestJarContentsTest).        -->
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-jar-plugin</artifactId>
             <executions>
@@ -162,6 +166,11 @@
                   <goals>
                      <goal>test-jar</goal>
                   </goals>
+                  <configuration>
+                     <includes>
+                        <include>com/kingsrook/qbits/assistant/testing/**</include>
+                     </includes>
+                  </configuration>
                </execution>
             </executions>
          </plugin>

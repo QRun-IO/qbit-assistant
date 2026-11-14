@@ -24,6 +24,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import com.kingsrook.qbits.assistant.AssistantBudgets;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantQBitProducer;
 import com.kingsrook.qbits.assistant.AssistantSecurity;
@@ -81,6 +83,19 @@ public class AssistantTestFixture
    public static final String LIMITED      = "limited-1";
    public static final String NO_ACCESS    = "nobody-1";
    public static final String ADMIN        = "admin-1";
+   public static final String AUTHOR       = "author-1";
+
+   ///////////////////////////////////////////////////////////////////////////
+   // the assistant answers nobody while no spending limit is in force. The  //
+   // fixture declares one in code (a shared monthly limit no test reaches)   //
+   // unless the test's config has a hard limit of its own; a test of the     //
+   // refusal takes it away again with withoutSpendingLimit                   //
+   ///////////////////////////////////////////////////////////////////////////
+   public static final long FIXTURE_SPENDING_LIMIT_MICROS = 1_000_000_000_000L;
+
+   private static final Map<String, Set<String>> REVOKED = new ConcurrentHashMap<>();
+   private static final Map<String, Set<String>> GRANTED = new ConcurrentHashMap<>();
+   private static final Map<String, Map<String, Serializable>> KEYS = new ConcurrentHashMap<>();
 
    public static final String HIDDEN_SENTINEL   = "HIDDEN_SENTINEL_7f3a2c";
    public static final String PASSWORD_SENTINEL = "PASSWORD_SENTINEL_91c2d4";
@@ -113,6 +128,15 @@ public class AssistantTestFixture
       config.setRegisterShutdownHook(false);
       MemoryRecordStore.fullReset();
       QContext.clear();
+      REVOKED.clear();
+      GRANTED.clear();
+      KEYS.clear();
+      AssistantBudgets budgets = config.getBudgets();
+      if(budgets != null && budgets.getUserDailyTokensHard() == null && budgets.getUserDailyCostMicrosHard() == null && budgets.getInstanceMonthlyTokensHard() == null
+         && budgets.getInstanceMonthlyCostMicrosHard() == null)
+      {
+         budgets.setInstanceMonthlyCostMicrosHard(FIXTURE_SPENDING_LIMIT_MICROS);
+      }
 
       QInstance qInstance = new QInstance();
       qInstance.addBackend(new QBackendMetaData().withName(BACKEND).withBackendType(MemoryBackendModule.class));
@@ -181,6 +205,57 @@ public class AssistantTestFixture
 
       seed(qInstance);
       return (qInstance);
+   }
+
+
+
+   /*******************************************************************************
+    ** Take away the spending limit the fixture declared in code, for a test of
+    ** what the assistant does with none in force (it reads the code
+    ** configuration's budgets on every request).
+    *******************************************************************************/
+   public static void withoutSpendingLimit(AssistantQBitConfig config)
+   {
+      if(config.getBudgets() != null && Long.valueOf(FIXTURE_SPENDING_LIMIT_MICROS).equals(config.getBudgets().getInstanceMonthlyCostMicrosHard()))
+      {
+         config.getBudgets().setInstanceMonthlyCostMicrosHard(null);
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** Take a permission away from a user from now on, as an administrator
+    ** would in the identity provider: every session the MOCK authentication
+    ** module resolves for that user afterwards is without it. A session object
+    ** somebody still holds keeps what it was made with. Reset by build().
+    *******************************************************************************/
+   public static void revoke(String userId, String permission)
+   {
+      REVOKED.computeIfAbsent(userId, key -> ConcurrentHashMap.newKeySet()).add(permission);
+   }
+
+
+
+   /*******************************************************************************
+    ** Give a user a permission from now on (one the prefix of their id does
+    ** not carry: a process or a table one test class added), as an
+    ** administrator would in the identity provider. Reset by build().
+    *******************************************************************************/
+   public static void grant(String userId, String permission)
+   {
+      GRANTED.computeIfAbsent(userId, key -> ConcurrentHashMap.newKeySet()).add(permission);
+   }
+
+
+
+   /*******************************************************************************
+    ** Give a user a value of a record security key from now on. Reset by
+    ** build().
+    *******************************************************************************/
+   public static void giveKey(String userId, String keyType, Serializable value)
+   {
+      KEYS.computeIfAbsent(userId, key -> new ConcurrentHashMap<>()).put(keyType, value);
    }
 
 
@@ -331,13 +406,14 @@ public class AssistantTestFixture
       {
          session.withSecurityKeyValue(AssistantMetaDataBuilder.allAccessKeyName(AssistantQBitConfig.DEFAULT_OWNER_KEY_TYPE), true);
       }
-      if(userId.startsWith("reporter") || userId.startsWith("viewer") || userId.startsWith("grouper"))
+      if(userId.startsWith("reporter") || userId.startsWith("viewer") || userId.startsWith("grouper") || userId.startsWith("author"))
       {
          ///////////////////////////////////////////////////////////////////////
          // the data-analysis qbit's owner key, as a host's sign-in sets it   //
          ///////////////////////////////////////////////////////////////////////
          session.withSecurityKeyValue("data_analysis_user", userId);
       }
+      KEYS.getOrDefault(userId, Map.of()).forEach(session::withSecurityKeyValue);
       return (session);
    }
 
@@ -346,6 +422,7 @@ public class AssistantTestFixture
    /*******************************************************************************
     ** Permissions by user-id prefix:
     **   editor-*   assistant + read on blog_post, page, media and the audits
+    **   author-*   what an editor has, plus insert, edit and delete on blog_post, page and media, and their own saved analyses
     **   analyst-*  assistant + read on analytics_daily_stat only
     **   limited-*  assistant only (no table reads at all)
     **   admin-*    assistant + assistant.admin + everything
@@ -359,7 +436,8 @@ public class AssistantTestFixture
    {
       Set<String> permissions = new HashSet<>();
       boolean     all         = userId.startsWith("seeder") || userId.startsWith("admin");
-      if(all || userId.startsWith("editor") || userId.startsWith("analyst") || userId.startsWith("limited") || userId.startsWith("reporter") || userId.startsWith("viewer") || userId.startsWith("grouper"))
+      boolean     author      = userId.startsWith("author");
+      if(all || author || userId.startsWith("editor") || userId.startsWith("analyst") || userId.startsWith("limited") || userId.startsWith("reporter") || userId.startsWith("viewer") || userId.startsWith("grouper"))
       {
          permissions.add(AssistantQBitConfig.ACCESS_PERMISSION);
       }
@@ -371,7 +449,7 @@ public class AssistantTestFixture
       {
          permissions.add("print_job.analyze");
       }
-      if(userId.startsWith("reporter"))
+      if(userId.startsWith("reporter") || author)
       {
          permissions.addAll(List.of("data_analysis.saved.read", "data_analysis.saved.insert", "data_analysis.saved.edit", "data_analysis.saved.delete"));
       }
@@ -381,7 +459,7 @@ public class AssistantTestFixture
       }
 
       List<String> readable = new ArrayList<>();
-      if(all || userId.startsWith("editor"))
+      if(all || author || userId.startsWith("editor"))
       {
          readable.addAll(List.of("blog_post", "page", "media", "patient", AuditsMetaDataProvider.TABLE_NAME_AUDIT, AuditsMetaDataProvider.TABLE_NAME_AUDIT_DETAIL,
             AuditsMetaDataProvider.TABLE_NAME_AUDIT_TABLE, AuditsMetaDataProvider.TABLE_NAME_AUDIT_USER));
@@ -393,11 +471,13 @@ public class AssistantTestFixture
       for(String table : readable)
       {
          permissions.add(table + ".read");
-         if(all)
+         if(all || (author && List.of("blog_post", "page", "media").contains(table)))
          {
             permissions.addAll(List.of(table + ".insert", table + ".edit", table + ".delete"));
          }
       }
+      permissions.addAll(GRANTED.getOrDefault(userId, Set.of()));
+      permissions.removeAll(REVOKED.getOrDefault(userId, Set.of()));
       return (permissions);
    }
 

@@ -162,7 +162,7 @@ public final class AssistantAccessWidget
          List<AccessExplainer.TableAccess> tables;
          try
          {
-            tables = runtime.getAccessExplainer().explain(runtime.getUiApiGateway(), QContext.getQSession().getUuid(), runtime.getPolicyService().current(false).tools(), table, prompt);
+            tables = runtime.getAccessExplainer().explain(QContext.getQSession().getUuid(), null, runtime.getPolicyService().current(false).tools(), table, prompt, null);
          }
          catch(QException e)
          {

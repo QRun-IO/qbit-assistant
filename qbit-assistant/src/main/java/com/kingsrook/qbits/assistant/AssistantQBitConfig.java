@@ -19,10 +19,13 @@ package com.kingsrook.qbits.assistant;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -31,6 +34,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.kingsrook.qbits.assistant.access.DataAccessMode;
 import com.kingsrook.qbits.assistant.classification.ClassificationSource;
 import com.kingsrook.qbits.assistant.classification.ConfiguredClassificationSource;
 import com.kingsrook.qbits.assistant.rag.VectorStore;
@@ -38,6 +42,7 @@ import com.kingsrook.qbits.assistant.spi.AssistantModelProvider;
 import com.kingsrook.qbits.assistant.spi.AssistantProviderType;
 import com.kingsrook.qbits.assistant.spi.ModelPricing;
 import com.kingsrook.qbits.assistant.spi.TrustedCaBundle;
+import com.kingsrook.qbits.assistant.tools.registry.ToolFamily;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
 import com.kingsrook.qqq.backend.core.actions.ai.AiExposure;
 import com.kingsrook.qqq.backend.core.actions.ai.DataClassification;
@@ -122,6 +127,27 @@ public class AssistantQBitConfig implements QBitConfig
    private Integer               approvalRetentionDays      = 365;
    private Integer               policyCacheSeconds         = 30;
    private BigDecimal            budgetCostLimitCeilingUsd  = new BigDecimal("1000000");
+
+   //////////////////////////////////////////////////////////////////////////
+   // what the assistant may do with a table or a process when nothing    //
+   // narrows it: declared here, in versioned code. READ_WRITE grants     //
+   // nothing: it lets the assistant propose what the signed-in person    //
+   // may do themselves. A pin replaces the default for one object; an    //
+   // administrator's assistant_data_access row can only narrow the two.  //
+   //////////////////////////////////////////////////////////////////////////
+   private DataAccessMode              defaultTableAccess   = DataAccessMode.READ_WRITE;
+   private DataAccessMode              defaultProcessAccess = DataAccessMode.READ_WRITE;
+   private Map<String, DataAccessMode> tableAccess          = new LinkedHashMap<>();
+   private Map<String, DataAccessMode> processAccess        = new LinkedHashMap<>();
+
+   //////////////////////////////////////////////////////////////////////////
+   // the processes this host reviewed for the assistant to run, by name.  //
+   // null: no list was registered, and the assistant runs only a table's  //
+   // own bulk edit and bulk delete. A listed process is still subject to  //
+   // every rule of tools.process.ProcessRunnability and to the person's   //
+   // own permission: the list names, it grants nothing                    //
+   //////////////////////////////////////////////////////////////////////////
+   private Set<String> reviewedProcesses;
    private String                ownerSecurityKeyType       = DEFAULT_OWNER_KEY_TYPE;
    private String                shortcut                   = DEFAULT_SHORTCUT;
    private Set<String> allowedScheduledCredentialEnvNames = new LinkedHashSet<>();
@@ -166,6 +192,7 @@ public class AssistantQBitConfig implements QBitConfig
    private transient MetaDataCustomizerInterface<QTableMetaData> tableMetaDataCustomizer;
    private transient Map<String, AssistantModelProvider>        modelProviders = new LinkedHashMap<>();
    private transient Map<String, AssistantProviderType>         providerTypes  = new LinkedHashMap<>();
+   private transient List<ToolFamily>                           toolFamilies   = new ArrayList<>();
    private transient Function<String, String>                   secretResolver = System::getenv;
    private transient Function<String, String>                   emailRecipientResolver;
    private transient AssistantRuntime                           runtime;
@@ -295,6 +322,18 @@ public class AssistantQBitConfig implements QBitConfig
       if(policyCacheSeconds == null || policyCacheSeconds < 0)
       {
          errors.add("policyCacheSeconds must not be negative");
+      }
+      if(defaultTableAccess == null || defaultProcessAccess == null)
+      {
+         errors.add("defaultTableAccess and defaultProcessAccess are required (NONE, READ or READ_WRITE)");
+      }
+      if(tableAccess == null || processAccess == null || tableAccess.containsValue(null) || processAccess.containsValue(null))
+      {
+         errors.add("tableAccess and processAccess must name a mode (NONE, READ or READ_WRITE) for every object they pin");
+      }
+      if(reviewedProcesses != null && reviewedProcesses.stream().anyMatch(name -> name == null || name.isBlank()))
+      {
+         errors.add("reviewedProcesses must name a process on every entry");
       }
 
       if(maxRowsToModel != null && maxRowsToModel > 500)
@@ -1687,6 +1726,274 @@ public class AssistantQBitConfig implements QBitConfig
          providerTypes.put(providerType.getType(), providerType);
       }
       return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for defaultTableAccess: what the assistant may do with a table that
+    ** has no pin (READ_WRITE unless a host says otherwise).
+    *******************************************************************************/
+   public DataAccessMode getDefaultTableAccess()
+   {
+      return (this.defaultTableAccess);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for defaultTableAccess
+    *******************************************************************************/
+   public void setDefaultTableAccess(DataAccessMode defaultTableAccess)
+   {
+      this.defaultTableAccess = defaultTableAccess;
+   }
+
+
+
+   /*******************************************************************************
+    ** What the assistant may do with a table when nothing narrows it. The
+    ** default, READ_WRITE, lets it propose any change the signed-in person may
+    ** make themselves; it grants nothing, and every change still waits for
+    ** that person's confirmation. READ keeps the assistant read-only except for
+    ** the tables pinned READ_WRITE with {@link #withTableAccess}.
+    *******************************************************************************/
+   public AssistantQBitConfig withDefaultTableAccess(DataAccessMode defaultTableAccess)
+   {
+      this.defaultTableAccess = defaultTableAccess;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for defaultProcessAccess: what the assistant may do with a process
+    ** that has no pin (READ_WRITE, "may run", unless a host says otherwise).
+    *******************************************************************************/
+   public DataAccessMode getDefaultProcessAccess()
+   {
+      return (this.defaultProcessAccess);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for defaultProcessAccess
+    *******************************************************************************/
+   public void setDefaultProcessAccess(DataAccessMode defaultProcessAccess)
+   {
+      this.defaultProcessAccess = defaultProcessAccess;
+   }
+
+
+
+   /*******************************************************************************
+    ** What the assistant may do with a process when nothing narrows it:
+    ** READ_WRITE means it may propose a run the signed-in person may start
+    ** themselves; NONE that it never sees the process. It is a ceiling, not a
+    ** list: which processes run under it is said by
+    ** {@link #withReviewedProcesses} (with no list, only a table's own bulk
+    ** edit and bulk delete).
+    *******************************************************************************/
+   public AssistantQBitConfig withDefaultProcessAccess(DataAccessMode defaultProcessAccess)
+   {
+      this.defaultProcessAccess = defaultProcessAccess;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for tableAccess: the tables pinned in code, by name.
+    *******************************************************************************/
+   public Map<String, DataAccessMode> getTableAccess()
+   {
+      return (this.tableAccess);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for tableAccess
+    *******************************************************************************/
+   public void setTableAccess(Map<String, DataAccessMode> tableAccess)
+   {
+      this.tableAccess = tableAccess;
+   }
+
+
+
+   /*******************************************************************************
+    ** Pin one table in code: the mode replaces the default for that table, and
+    ** an administrator's row cannot raise it. Pin READ or NONE where the
+    ** assistant must never propose a change (or never see the table), whoever
+    ** asks.
+    *******************************************************************************/
+   public AssistantQBitConfig withTableAccess(String tableName, DataAccessMode mode)
+   {
+      this.tableAccess.put(tableName, mode);
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for processAccess: the processes pinned in code, by name.
+    *******************************************************************************/
+   public Map<String, DataAccessMode> getProcessAccess()
+   {
+      return (this.processAccess);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for processAccess
+    *******************************************************************************/
+   public void setProcessAccess(Map<String, DataAccessMode> processAccess)
+   {
+      this.processAccess = processAccess;
+   }
+
+
+
+   /*******************************************************************************
+    ** Pin one process in code: the mode replaces the default for that process,
+    ** and an administrator's row cannot raise it.
+    *******************************************************************************/
+   public AssistantQBitConfig withProcessAccess(String processName, DataAccessMode mode)
+   {
+      this.processAccess.put(processName, mode);
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for reviewedProcesses: the processes this host reviewed for the
+    ** assistant to run; null when it registered no list.
+    *******************************************************************************/
+   public Set<String> getReviewedProcesses()
+   {
+      return (this.reviewedProcesses);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for reviewedProcesses (null: no list)
+    *******************************************************************************/
+   public void setReviewedProcesses(Set<String> reviewedProcesses)
+   {
+      this.reviewedProcesses = reviewedProcesses == null ? null : new LinkedHashSet<>(reviewedProcesses);
+   }
+
+
+
+   /*******************************************************************************
+    ** Register the processes this host reviewed for the assistant to run, by
+    ** name (added to what was registered before).
+    **
+    ** With no list registered the assistant runs only a table's own bulk edit
+    ** and bulk delete, which act on records of a table the person may already
+    ** change through it. With a list it runs exactly the listed processes and
+    ** those two, for a person who may run them themselves, after that person
+    ** confirmed the run. A listed process is still never run when a rule of
+    ** tools.process.ProcessRunnability keeps the assistant from it (denied to
+    ** the assistant channel, data access, hidden, a screen it cannot present),
+    ** and an administrator's row can still take it away. An empty list is a
+    ** list: nothing beyond the two.
+    *******************************************************************************/
+   public AssistantQBitConfig withReviewedProcesses(Collection<String> processNames)
+   {
+      if(this.reviewedProcesses == null)
+      {
+         this.reviewedProcesses = new LinkedHashSet<>();
+      }
+      if(processNames != null)
+      {
+         this.reviewedProcesses.addAll(processNames);
+      }
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Register the reviewed processes from a file on the classpath: one process
+    ** name per line; blank lines and lines that start with # are ignored. It is
+    ** the file tools.process.RunnableProcessReview asserts in the host's build,
+    ** so what was reviewed and what runs are one list in version control.
+    **
+    ** @throws IllegalArgumentException when the resource is missing or cannot
+    **                                  be read: a host that names a list starts
+    **                                  with that list or not at all
+    *******************************************************************************/
+   public AssistantQBitConfig withReviewedProcessesResource(String classpathResource)
+   {
+      ClassLoader loader = Thread.currentThread().getContextClassLoader() == null ? AssistantQBitConfig.class.getClassLoader() : Thread.currentThread().getContextClassLoader();
+      String      name   = classpathResource == null ? "" : (classpathResource.startsWith("/") ? classpathResource.substring(1) : classpathResource);
+      try(InputStream stream = loader.getResourceAsStream(name))
+      {
+         if(stream == null)
+         {
+            throw (new IllegalArgumentException("The reviewed process list is not on the classpath: " + classpathResource));
+         }
+         List<String> names = new ArrayList<>();
+         for(String line : new String(stream.readAllBytes(), StandardCharsets.UTF_8).split("\\R"))
+         {
+            String one = line.strip();
+            if(!one.isEmpty() && !one.startsWith("#"))
+            {
+               names.add(one);
+            }
+         }
+         return (withReviewedProcesses(names));
+      }
+      catch(IOException e)
+      {
+         throw (new IllegalArgumentException("The reviewed process list could not be read: " + classpathResource, e));
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** Register a tool family of the host or of another QBit: its tools join
+    ** the assistant's own in the tool registry when the QBit is produced. This
+    ** is the only way a tool gets in from outside the QBit; a family class that
+    ** is merely on the classpath is never registered.
+    **
+    ** Call it before the QBit is produced: once the config has its runtime the
+    ** registry is complete, and a later call throws instead of being silently
+    ** ignored. The runtime refuses to start when a registered
+    ** tool has the name of another tool. A registered tool is
+    ** offered and run like the assistant's own: as the signed-in person, after
+    ** the checks of engine.ToolCallService, and it must apply its own checks to
+    ** what it reads or writes (see tools.registry.ToolCheck).
+    *******************************************************************************/
+   public AssistantQBitConfig withToolFamily(ToolFamily toolFamily)
+   {
+      if(runtime != null)
+      {
+         throw (new IllegalStateException("withToolFamily was called after the assistant's runtime was built: the family would never be registered. Call it before the QBit is produced."));
+      }
+      if(toolFamily != null)
+      {
+         toolFamilies.add(toolFamily);
+      }
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** The tool families a host or another QBit registered, in that order.
+    *******************************************************************************/
+   @JsonIgnore
+   public List<ToolFamily> getToolFamilies()
+   {
+      return (toolFamilies);
    }
 
 

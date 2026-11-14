@@ -101,7 +101,7 @@ public class KnowledgeTool
          {
             return (false);
          }
-         return (runtime.getAccessExplainer().explain(runtime.getUiApiGateway(), session.getUuid(), null, policy, null, null, turnId).stream()
+         return (runtime.getAccessExplainer().explain(session.getUuid(), null, policy, null, null, turnId).stream()
             .anyMatch(t -> tables.contains(t.table()) && t.uiRead() && t.mode().allowsRead()));
       }
       catch(QException e)
@@ -127,13 +127,13 @@ public class KnowledgeTool
    /*******************************************************************************
     ** Expected denials disclose only a filtered count, never hit identifiers.
     *******************************************************************************/
-   public AiToolResult execute(UiApiToolbox.Context context, String callId, Map<String, Object> input, DataClassification classification, Integer conversationId, Integer turnId)
+   AiToolResult execute(UiApiToolbox.Context context, String callId, Map<String, Object> input, DataClassification classification, Integer conversationId, Integer turnId)
    {
       AiToolResult result = new AiToolResult().withToolName(NAME).withToolCallId(callId);
       Long started = System.nanoTime();
       try
       {
-         if(context.policy() != null && !context.policy().allows(NAME))
+         if(context.policy() == null || !context.policy().allows(NAME))
          {
             return (result.withOutcome(AiToolOutcome.DENIED).withSummary("Not allowed").withModelContent("The policy does not allow search_knowledge."));
          }

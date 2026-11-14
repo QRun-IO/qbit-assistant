@@ -20,6 +20,7 @@ package com.kingsrook.qbits.assistant.tools;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import com.kingsrook.qbits.assistant.RuntimeInternals;
 import com.kingsrook.qbits.assistant.engine.MessageParts;
 import com.kingsrook.qbits.assistant.engine.PolicyService;
 import com.kingsrook.qbits.assistant.engine.TurnEvent;
@@ -93,7 +94,7 @@ class PresentResultsToolTest extends BaseAssistantTest
    void testUiDenial() throws Exception
    {
       String user = AssistantTestFixture.ANALYST;
-      UiApiResult metadata = runner.runtime().getUiApiGateway().invoke(new UiApiCall("GET", "/metaData").withSessionUUID(user));
+      UiApiResult metadata = RuntimeInternals.gateway(runner.runtime()).invoke(new UiApiCall("GET", "/metaData").withSessionUUID(user));
       assertThat(object(metadata.json().get("tables"))).doesNotContainKey("media");
       provider.thenToolUse(PresentResultsTool.NAME, input("summary", "The list is unavailable.", "recordLinks", List.of(input("label", "Image", "tableName", "media", "recordId", "1")))).thenText("");
       TurnRunner.Outcome outcome = runner.run(user, "Open an image");
@@ -135,7 +136,7 @@ class PresentResultsToolTest extends BaseAssistantTest
             return (new UiApiResult(200, "{\"tables\":{\"media\":{\"readPermission\":true}}}"));
          }
       };
-      UiApiToolbox.Context context = new UiApiToolbox.Context("editor-session", "UTC", gateway, PolicyService.ToolPolicy.defaults(), null);
+      UiApiToolbox.Context context = Toolboxes.context("editor-session", "UTC", gateway, PolicyService.ToolPolicy.defaults(), null);
       PresentResultsTool tool = new PresentResultsTool(qInstance);
       assertThat(tool.execute(context, "1", PresentationGoldenTask.input(81, 20)).getOutcome()).isEqualTo(AiToolOutcome.OK);
       tool.execute(context, "2", PresentationGoldenTask.input(81, 20));
@@ -254,7 +255,7 @@ class PresentResultsToolTest extends BaseAssistantTest
    @Test
    void testInvalidSummaryAndAlwaysOffered() throws Exception
    {
-      assertThat(runner.runtime().getContextBuilder().tools(new PolicyService.ToolPolicy(true, java.util.Set.of("navigate"), 20, true)))
+      assertThat(runner.runtime().getContextBuilder().tools(new PolicyService.ToolPolicy(java.util.Set.of("navigate"), 20, true)))
          .anyMatch(tool -> PresentResultsTool.NAME.equals(tool.getName()) && !Boolean.TRUE.equals(tool.getStrict()));
       assertThat(execute(input("summary", "x".repeat(301))).getOutcome()).isEqualTo(AiToolOutcome.INVALID_INPUT);
       provider.thenToolUse(PresentResultsTool.NAME, Map.of()).thenText("Unable to present.");
@@ -270,6 +271,6 @@ class PresentResultsToolTest extends BaseAssistantTest
     *******************************************************************************/
    private AiToolResult execute(Map<String, Object> input)
    {
-      return (new PresentResultsTool(qInstance).execute(new UiApiToolbox.Context(AssistantTestFixture.EDITOR, "UTC", runner.runtime().getUiApiGateway(), PolicyService.ToolPolicy.defaults(), null), "present", input));
+      return (new PresentResultsTool(qInstance).execute(Toolboxes.context(AssistantTestFixture.EDITOR, "UTC", RuntimeInternals.gateway(runner.runtime()), PolicyService.ToolPolicy.defaults(), null), "present", input));
    }
 }

@@ -119,7 +119,8 @@ public class BulkLoadTools
 
 
    /*******************************************************************************
-    ** The definitions the policy allows (writes only when anyWritable).
+    ** The definitions the policy allows (the save and run tools only when
+    ** anyWritable: the person may change some table themselves).
     *******************************************************************************/
    public List<ModelToolDefinition> definitions(PolicyService.ToolPolicy policy, boolean anyWritable)
    {
@@ -194,7 +195,7 @@ public class BulkLoadTools
     ** Run a tool. hipaaRoute is the turn's provider's HIPAA eligibility (sent
     ** as X-QQQ-AI-Route; the model cannot set it).
     *******************************************************************************/
-   public UiApiToolbox.Outcome execute(UiApiToolbox.Context context, String toolCallId, String toolName, Map<String, Object> input, boolean hipaaRoute)
+   UiApiToolbox.Outcome execute(UiApiToolbox.Context context, String toolCallId, String toolName, Map<String, Object> input, boolean hipaaRoute)
    {
       AiToolResult        result  = new AiToolResult().withToolCallId(toolCallId).withToolName(toolName);
       Map<String, Object> in      = input == null ? Map.of() : input;
@@ -203,7 +204,7 @@ public class BulkLoadTools
       long                started = System.nanoTime();
       try
       {
-         if(context.policy() != null && !context.policy().allows(toolName))
+         if(context.policy() == null || !context.policy().allows(toolName))
          {
             deny(result, "policy:tool", "The administrator has not allowed the " + toolName + " tool.");
             return (UiApiToolbox.Outcome.of(result, null, null, null));
@@ -252,7 +253,7 @@ public class BulkLoadTools
     ** Run a confirmed write (from a pending action) with the confirming user's
     ** session.
     *******************************************************************************/
-   public UiApiToolbox.Outcome executeConfirmed(UiApiToolbox.Context context, String toolCallId, String toolName, String tableName, Map<String, Object> values)
+   UiApiToolbox.Outcome executeConfirmed(UiApiToolbox.Context context, String toolCallId, String toolName, String tableName, Map<String, Object> values)
    {
       AiToolResult result  = new AiToolResult().withToolCallId(toolCallId).withToolName(toolName).withTableName(tableName);
       Call         call    = new Call(context, false);
@@ -266,7 +267,7 @@ public class BulkLoadTools
          DataAccessService.Decision decision = dataAccess.forTable(SAVE.equals(toolName) ? PROFILE_TABLE : tableName);
          if(!decision.mode().allowsWrite())
          {
-            deny(result, "dataAccess:" + decision.mode(), "The assistant may not write here (data access " + decision.mode() + ", " + decision.source() + ").");
+            deny(result, "dataAccess:" + decision.mode(), "The assistant may not change this table (assistant access " + decision.mode() + ": " + decision.source() + ").");
             return (UiApiToolbox.Outcome.of(result, null, null, null));
          }
          if(SAVE.equals(toolName))
@@ -444,7 +445,7 @@ public class BulkLoadTools
       DataAccessService.Decision decision = dataAccess.forTable(SAVE.equals(toolName) ? PROFILE_TABLE : tableName);
       if(!decision.mode().allowsWrite())
       {
-         deny(result, "dataAccess:" + decision.mode(), "The assistant may only read here (data access " + decision.mode() + ", " + decision.source() + "). Writes need READ_WRITE.");
+         deny(result, "dataAccess:" + decision.mode(), "The assistant may only read here (assistant access " + decision.mode() + ": " + decision.source() + "). It cannot propose changes there.");
          return (null);
       }
 

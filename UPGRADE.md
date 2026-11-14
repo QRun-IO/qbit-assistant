@@ -1,5 +1,186 @@
 # Upgrading qbit-assistant
 
+## The assistant runs a process the signed-in person may run (Unreleased, UI API extension assistant 1.10.0)
+
+**After this upgrade, with nothing else changed, the assistant can run two kinds of process for a person who may run them themselves, once that person confirmed the run on a card: a table's own bulk edit and its bulk delete, on a table the assistant may already change for that person.** Every other process stays closed until the application's code names it on a reviewed list. No DDL changes.
+
+### What a host should do before deploying
+
+1. **Decide whether the two bulk actions should run.** They act on records of a table the person may change through the assistant already (one confirmed record at a time, until now). To keep them away: `AssistantQBitConfig.withDefaultProcessAccess(DataAccessMode.NONE)`, or `withProcessAccess("orders.bulkDelete", DataAccessMode.NONE)` for one, or `READ` on the table.
+2. **To let the assistant run other processes, register a reviewed list.** Nothing else opens one:
+
+   ```java
+   new AssistantQBitConfig().withReviewedProcessesResource("assistant-runnable-processes.txt")   // src/main/resources, one process name per line
+   ```
+
+   Then add a test to the application that calls `RunnableProcessReview.assertReviewed(qInstance, person, Path.of("src/main/resources/assistant-runnable-processes.txt"))` (see the README, "Noticing drift"). Its first run fails and prints every process that could be run through the assistant. For each: accept it (its line goes in the file, which registers it) or say in code that the assistant stays away from it, so the test stops naming it:
+   - a process of your own that a model should never drive (running SQL, restoring a backup, changing identity or permissions, acting on another person's work): `QPermissionRules.withDeniedClients(Set.of("assistant"))` on the process;
+   - a process of a QBit you do not own: `ClientChannelsMetaData` (by name or pattern), or `AssistantQBitConfig.withProcessAccess(name, DataAccessMode.NONE)`.
+
+   From then on the test fails whenever a process is added that nobody decided about, when a listed process is gone, and when the file is not the list the application registered. An unlisted process is not runnable in the meantime, with or without the test.
+3. **Nothing to change for an administrator's rows.** A `PROCESS` row on Assistant > Data Access can only narrow: `NONE` (or `READ`) keeps the assistant from running that process. A `READ_WRITE` row opens nothing: not an unlisted process, and nothing the code or the person's permissions do not.
+
+### What is never runnable through the assistant
+
+A process that is not on the application's reviewed list (except a table's own bulk edit and bulk delete); a process denied to the `assistant` channel; the assistant's own processes; a hidden process (except those two); a process no screen offers (in no app and on no table); a process on a table the assistant may not change; a process with a screen the assistant cannot present (a file upload, a required password, a download, a bulk-load form, a folder picker, a widget, custom content). The README has the list with its reasons.
+
+### What a person sees
+
+The person asks; the assistant looks up the process and its inputs, asks for a required value it was not given (it never makes one up), and proposes the run. A card shows the process, every input, what the first screen says, the records (how many, of which table) and the steps that will stop for the person. Nothing runs until they confirm. A process that may run as a durable job is created as a job that waits for the person: they start it on its job record (core does not let the assistant start a job); where the application does not offer the operation that creates a job, such a process is not run through the assistant. Any other process runs until it ends or reaches a screen with something for the person that their card did not show (a review, a form, values to read, a text, a list of records): it stops, and going on takes a second card that shows what that screen shows.
+
+Four limits a person can meet:
+
+- **A field that cannot be set.** A screen's field whose name the process keeps for its own working (`ProcessControlNames`: the inputs of its backend steps, and the names QQQ's streamed and bulk steps use) is not an input through the assistant. The person is told; they set it in the application. A process of your own that declares a screen's field as an input of a backend step as well is affected: that field is set in the application.
+- **A filter over more than 500 records** is refused, for the person to narrow: the records of a run are fixed, by primary key, when it is proposed.
+- **An older card of the same run** is refused once the run moved on.
+- **A screen that lists records the assistant cannot show** (the application does not offer the operation that reads them, or they are of a table the assistant may not read) ends the run's way through the assistant there.
+
+**A released panel** draws the card as a record change (heading from the summary, one line per input, the button of an update), because it knows only the three record tools; the run works. The process card proper is the panel's package.
+
+### Other changes in this release
+
+- **The write tools no longer say confirmation can be turned off.** The descriptions of `create_record`, `update_record` and `delete_record` ended "unless the administrator turned confirmation off". Tool descriptions are part of the cached request prefix: **the prefix changes once with this release** (one uncached request per conversation in flight), and again for a person who is offered the process tools.
+- **The routing classifier asks whether a spending limit is in force**, like every other model call. Without one it is not called and the heuristic chooses the route. Only a host whose limits are all scoped to single models or providers that do not include the classifier's notices a difference.
+- **Test connection stays available without a spending limit**, by decision, and is documented as the one exemption (README, "No answer without a spending limit").
+- **Scheduled tasks**: `run_process` is offered to a scheduled task only with its write approval, like the record write tools.
+- UI API extension `assistant` 1.10.0: `AssistantActionV1` gains `processName` and `processLabel`, and `changes` carries the card's lines for a `process_run`. No operation changed.
+
+### Java API
+
+- New: `tools.process.ProcessTools`, `ProcessToolFamily`, `ProcessRunnability`, `ProcessControlNames`, `RunnableProcessReview`; `ActionKinds.PROCESS_RUN`; `AssistantQBitConfig.withReviewedProcesses(Collection)`, `withReviewedProcessesResource(String)`, `getReviewedProcesses()` and `setReviewedProcesses(Set)`; `DataAccessService.forProcessInCode`, `forTableInCode` (what versioned code alone allows, with no administrator's row) and `reviewedProcesses()`.
+- `engine.ToolLabels.forModel(toolName, summary)` and `summaryIsData(toolName)`, `MessageParts.addToolText(toolName, text)` and `modelText()`: the summary of a process step, and the thread's message about a confirmed run, are told to a model inside the data envelope. A text part of a message may now carry `source` (the tool whose outcome it repeats); a panel shows it as any text.
+
+## Writes follow the signed-in person; the assistant needs a spending limit (Unreleased)
+
+**After this upgrade the assistant proposes changes on every table the signed-in person may change themselves, with no settings row, and it refuses to answer anybody for whom no spending limit is in force.** Both are owner decisions of 2026-11-12. Every change still waits for the person's confirmation card, runs as that person through the UI API, and is refused there, with the screen's own message, when they may not make it. No DDL changes.
+
+### What a host must apply
+
+1. **Include the migration changeset** in the master changelog, once, after the assistant's tables:
+
+   ```yaml
+   - include: { file: db/liquibase/qbit-assistant/assistant-data-access-follow-user.changelog.sql }
+   ```
+
+   It deletes the rows of `assistant_data_access` that the retired table action "Add rows for every table" wrote and nobody changed since: type `TABLE`, mode `READ`, the action's fixed note, and a modify date less than one second after the create date. It touches no other row: not a row an administrator wrote or changed, not a `NONE` or `READ_WRITE` row, not a `PROCESS` row. Its rollback is empty. A host that never ran that action has nothing to remove and may still include it. A host with its own migration tool runs the one `DELETE` of that file.
+
+   Without the changeset nothing breaks: each of those rows now reads as a restriction, and the assistant stays read-only on that table until the row is deleted.
+
+   **Before upgrading, look at the rows the changeset will remove. A table that an administrator deliberately left read-only for the assistant by running "Add rows for every table" and never editing its row becomes writable through the assistant after the upgrade** (for the people who may change it themselves, each change on a confirmation card): the changeset cannot tell such a row from one nobody meant. This query, which has the changeset's own predicate, shows them. Run it in every environment before the changeset runs:
+
+   ```sql
+   SELECT object_name, mode, notes, create_date, modify_date
+   FROM assistant_data_access
+   WHERE object_type = 'TABLE'
+     AND mode = 'READ'
+     AND notes = 'Added by ''Add rows for every table'': the assistant''s default for this table. The user''s own permissions still apply.'
+     AND create_date IS NOT NULL
+     AND modify_date IS NOT NULL
+     AND modify_date < create_date + INTERVAL '1' SECOND
+   ORDER BY object_name;
+   ```
+
+   To keep a table read-only for the assistant, edit its row on Assistant > Data Access before upgrading: change its note to one of your own and save. An edited row is an administrator's row; the changeset leaves it, and after the upgrade it reads as the restriction you meant. A row the query does not show is not touched.
+
+2. **Review the rows that remain** on Assistant > Data Access in every environment, before deploying. A row no longer opens anything. What each row means now:
+
+   | Row | Before | After |
+   |---|---|---|
+   | none | the assistant may read the table | the assistant may read it and propose what the person may change |
+   | `READ` | the same as no row | **a restriction**: the assistant never proposes a change to this table |
+   | `NONE` | the assistant never sees the table | unchanged |
+   | `READ_WRITE` | the assistant may propose changes to this table | no restriction, the same as no row: delete it or keep it |
+
+   Which rows exist in a deployed database cannot be read from code; an administrator has to look.
+
+3. **Make sure a spending limit is in force**, or the assistant refuses every question after the upgrade. One is, when a budget row on Assistant > Budgets is switched on, has a limit above zero and applies to the person (a whole-instance budget applies to everybody), or when the code configuration or the policy row declares a hard limit above zero (`AssistantBudgets` user daily or instance monthly). The starter defaults changelog seeds a monthly whole-instance budget on a host that had no budget; a host that deleted or switched off its budgets, or never included the starter defaults and declares no hard limit, must add one. The Setup card's Budgets line says so.
+
+### What changes for administrators
+
+- **Data Access rows only restrict.** Add a row to make a table read-only for the assistant (`READ`) or to hide it (`NONE`). There is no longer a way to open a table from that screen, because nothing needs opening: the assistant follows each person's own permissions. The mode's help text and the Data access card on the Overview say what decided for each table ("default", "pinned in code", "administrator setting", "sensitive table").
+- **The table action "Add rows for every table" is gone.** The Data access card shows the effective access of every table, and its source, without storing anything.
+- **People who may change a table are offered the write tools at once**, on every table they may change. A person who may only read is not offered them. Tell the people who use the assistant: the card is the moment to check.
+- **With no budget in force the assistant says so and stops**: "The assistant is not answering because no spending limit is in force. An administrator must set or switch on a budget (Assistant > Budgets) before it can be used." Switching a budget back on restores it with the next question. A budget that is switched off, or whose limit is zero, does not count. A temporary "unlimited until" override does not take a budget out of force: it is a dated exception to a budget that stays in place.
+- **Scheduled tasks** are refused the same way, and the run's error is that sentence.
+- **The retention process** now ends a confirmed change that was left running for more than an hour as failed, "Outcome unknown: ... Check the record before asking for it again.", with a tool-call row. Such an action could not be confirmed again before either; it is now also removed after `approvalRetentionDays` like any other.
+- The assistant's own tables can never be opened to the assistant, by a row or by code.
+
+### Keeping the assistant read-only, or opening single tables
+
+In the application's configuration class, not in the database:
+
+```java
+config.withDefaultTableAccess(DataAccessMode.READ)        // the assistant proposes no change anywhere ...
+   .withTableAccess("orders", DataAccessMode.READ_WRITE)  // ... except where the code says so
+   .withTableAccess("payroll", DataAccessMode.NONE)       // never shown to the assistant, whoever asks
+   .withDefaultProcessAccess(DataAccessMode.NONE);        // no process, when the process tools arrive
+```
+
+A pin replaces the default for its object. An administrator's row can lower a pin or the default and can never raise either: with `withDefaultTableAccess(READ)` a `READ_WRITE` row does nothing.
+
+### Java API, for a host or another QBit that called these directly
+
+- `SignedInPerson.ofSession(qInstance, session)` returns a person whose `session()` is the session the authentication module resolved, not the object passed in. Code that put permissions, security keys or values on its own session object and expected the assistant to see them must put them where the authentication module does (its customizer). The time zone value is carried over.
+- `UiApiToolbox.Context.forRead(sessionUUID, timezone, gateway, policy, credentials, turnId)` is gone. `runtime.getToolCalls().readContext(person, timeout)` makes the context of one of the assistant's own reads, for a signed-in person, and throws `QException` when the person has no assistant access or the kill switch is on.
+- `StarterPrompts.forUser(person, policy, configured, historyOffered)` is gone; `forUser(context, userId, configured, historyOffered)` takes a context from `readContext`. `new StarterPrompts(toolbox, clock)` no longer takes a gateway.
+- `AssistantStore.expirePendingAction(id)` is `expirePendingAction(userId, id, now)` and returns whether it expired the action; `decidePendingAction` is final.
+- `UiApiToolbox.definitions(policy, boolean)` is `definitions(policy, Set<String> writableTables)`; `UiApiToolbox.anyWritableTable()` is gone (`DataAccessService.anyWritableTable()` still says whether any table's data access allows writes, for nobody in particular). `new BulkLoadToolFamily(bulkLoadTools)` takes one argument.
+- `AssistantRetentionStep.Result` has an eighth component, `pendingActionsFailed`; `purge(runtime, now)` is the whole run, `purge(config, store, now)` everything but ending the actions left running.
+- `processes.DataAccessDefaultsProcess` is gone.
+- The test-jar of `qbit-assistant` holds the `testing` package only. A project that used `RuntimeInternals`, `ToolCallServiceInternals` or `Toolboxes` from it (none of the provider modules did) keeps its own copy in its own test sources, inside the assistant's package it reaches into; they were never an API.
+- A host's own `ToolFamily` and its tools compile unchanged. A host's tool that proposes a change is offered as before; it decides its own offer in `definition(ToolOffer)`.
+
+### An existing test's expectation that changed
+
+`ChatToolSetTest` compares the chat's tool list with a file written before the tool registry existed. No definition changed and no line of the file changed. What changed is who is offered the write tools: the four "everything" scenarios now ask as a person who may change tables (with no settings row; they used to ask as a person who may only read, with `READ_WRITE` rows), and the scenario of a person who may not save an analysis lost its `save_analysis` line.
+
+## One decision per pending action, a closed tool surface, cards with before and after (Unreleased, UI API extension assistant 1.9.0)
+
+**Apply the "Pending actions" block at the end of `docs/schema-postgres.sql` before deploying.** It is guarded and safe to re-run. It adds:
+
+- `assistant_pending_action.action_kind VARCHAR(64)`, `before_json TEXT`, `record_version VARCHAR(64)` (all nullable);
+- two indexes on `assistant_pending_action`: `(user_id, status)` and `(create_date)`;
+- the table `assistant_pending_action_claim` (`id`, `pending_action_id` NOT NULL with a cascading foreign key to `assistant_pending_action`, `user_id`, `decision`, `create_date`), with **`UNIQUE (pending_action_id)`** and an index on `user_id`.
+
+The unique key is what makes a confirmation run once across servers. A host that maps table or column names with a table customizer maps the new table and columns the same way; a host with its own migration tool copies the block into it. Without the block, proposing and confirming fail (the columns and the table are written on every proposal and decision).
+
+What a host may notice:
+
+- A proposal made before the upgrade and confirmed after it: an update or a delete is refused as changed (it kept no version of the record) and the user asks again; a create runs. Proposals live 15 minutes by default.
+- `update_record` and `delete_record` now read the record (`GET /table/{tableName}/{primaryKey}`, as the user) when they propose and again when the user confirms. A record the user cannot read is refused at proposal time with that operation's answer.
+- Confirming an update or a delete of a record that changed in the meantime fails with "This record changed after the change was proposed. Nothing was changed."
+- `assistantRetention` now deletes decided and lapsed pending actions older than `approvalRetentionDays` (default 365). The setting was documented and never read; check its value before the first run after the upgrade.
+- New operation `GET /qqq/v1/assistant/actions`; `AssistantActionV1` has new optional fields (`actionKind`, `conversationId`, `createdAt`, `decidedAt`, `tableLabel`, `recordHref`, `changes`, `before`). A released panel keeps working: `toolName` and the existing fields are unchanged.
+- The input kept in `assistant_tool_call.input_json` is now also redacted with `customRedactionPatterns`.
+- A request that carries several credentials (a session cookie and an `Authorization` header, say) has only the one its session was resolved from forwarded to the UI API.
+
+Java API, for a host or another QBit that called these directly:
+
+- `SignedInPerson.ofSession(session)` is now `SignedInPerson.ofSession(qInstance, session)`. It asks the authentication module to resolve the session's own id and throws `IllegalArgumentException` when that is not the user the session names.
+- `new AssistantApi(runtime, session)` still exists and still serves the user's own conversations. It starts a turn, confirms or cancels an action, and explains access only after the same check, and answers 403 when the check fails.
+- Gone from the public surface: `AssistantRuntime.getToolRegistry()`, `getUiApiGateway()` and `ownToolFamilies()`; `ToolCallService.getRegistry()`; `ToolCallService.execute` and `log` (use `executeAndLog`); the public constructors of `ToolCallRequest`, `ConfirmedToolCall` and `UiApiToolbox.Context`, which are now final classes with the same accessors (a context for one of the assistant's own reads is `UiApiToolbox.Context.forRead(...)`). `new ToolCallService(runtime, registry, store)` takes the gateway as a fourth argument.
+- `AccessExplainer.explain(...)` has an overload without the gateway argument; `RagService` and `StarterPrompts` are handed the gateway by the runtime.
+- `UiApiToolbox.ProposedWrite` has three more components (`kind`, `before`, `recordVersion`); the seven-argument constructor still exists. `AssistantRetentionStep.Result` has a seventh component, `pendingActionsDeleted`.
+- A host's own `ToolFamily` and its tools compile unchanged (they read a request through its accessors and never constructed one).
+
+## Every write waits for confirmation; the tool-call service owns the policy and the identity (Unreleased)
+
+No schema change and nothing to apply to the database. What a host may notice:
+
+- **Writes require confirmation** on the `assistant_policy` row no longer does
+  anything: every create, update or delete the assistant proposes waits for the
+  user's confirmation card. The column `writes_require_confirmation` stays in
+  place and is not read. A host that had switched it off gets the card again.
+- `AssistantQBitConfig.withToolFamily` throws when it is called after the QBit
+  was produced (it was ignored). Register tool families before producing it.
+- Java API, for a host that called these directly: `AssistantApi.withCredentials`
+  is gone (`new AssistantApi(runtime, session)` is unchanged; a route uses
+  `new AssistantApi(runtime, SignedInPerson.ofRequest(context))`);
+  `AssistantRuntime.getToolbox()`, `getKnowledgeTool()` and `getBulkLoadTools()`
+  are gone; `PolicyService.ToolPolicy` has three components
+  (`allowedTools`, `maxRowsPerCall`, `redactPii`); `ToolCallScope.clientChannel()`
+  is gone. A host's own `ToolFamily` and its tools compile unchanged.
+
 ## Conversation management (Unreleased, UI API extension assistant 1.6.0)
 
 No schema change. `assistant_conversation` is now usable by every user holding

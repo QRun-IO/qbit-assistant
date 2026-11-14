@@ -37,6 +37,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.stream.Stream;
+import com.kingsrook.qbits.assistant.RuntimeInternals;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.AssistantSecurity;
@@ -221,12 +222,36 @@ class ScheduledTasksTest extends BaseAssistantTest
 
 
    /*******************************************************************************
+    ** A scheduled turn is a turn: with no spending limit in force for the
+    ** designated person it is refused before any model call, the run records
+    ** why, and the next run after an administrator restores a limit works.
+    *******************************************************************************/
+   @Test
+   void aScheduledTurnIsRefusedWhileNoSpendingLimitIsInForce() throws Exception
+   {
+      AssistantTestFixture.withoutSpendingLimit(config);
+      provider.thenText("Today's report");
+      AssistantScheduledRun refused = scheduledRunner().run(task(), false);
+      assertThat(refused.getStatus()).isNotEqualTo("OK");
+      assertThat(refused.getError()).contains("no spending limit is in force");
+      assertThat(provider.getRequests()).as("no model was called").isEmpty();
+
+      admin();
+      config.getBudgets().setInstanceMonthlyCostMicrosHard(AssistantTestFixture.FIXTURE_SPENDING_LIMIT_MICROS);
+      AssistantScheduledRun answered = scheduledRunner().run(task(), true);
+      assertThat(answered.getStatus()).as(answered.getError()).isEqualTo("OK");
+      assertThat(answered.getSummary()).isEqualTo("Today's report");
+   }
+
+
+
+   /*******************************************************************************
     ** Scheduled summaries are derived from the redacted stored message, not live SSE.
     *******************************************************************************/
    @Test
    void scheduledSummaryCanary() throws Exception
    {
-      String marker = "CANARY-PII-" + UUID.randomUUID();
+      String marker = "CANARY-PII-" + UUID.randomUUID().toString().replaceAll("[0-9]", "q");
       qInstance.getTable("page").getField("title").withSupplementalMetaData(new AiFieldMetaData().withClassification(DataClassification.PII));
       new UpdateAction().execute(new UpdateInput("page").withRecord(new QRecord().withValue("id", 1).withValue("title", marker)));
       provider.thenToolUse("get_record", Map.of("table", "page", "id", "1")).thenText(marker);
@@ -589,7 +614,7 @@ class ScheduledTasksTest extends BaseAssistantTest
    {
       qInstance.getTable("blog_post").withRecordSecurityLock(new RecordSecurityLock()
          .withFieldName("slug").withSecurityKeyType(config.getOwnerSecurityKeyType()));
-      assertThat(runtime.getUiApiGateway().invoke(new UiApiCall("PATCH", "/table/{tableName}/{primaryKey}")
+      assertThat(RuntimeInternals.gateway(runtime).invoke(new UiApiCall("PATCH", "/table/{tableName}/{primaryKey}")
          .withPathParam("tableName", "blog_post").withPathParam("primaryKey", "1").withSessionUUID(AssistantTestFixture.ADMIN)
          .withJsonBody(Map.of("slug", AssistantTestFixture.EDITOR))).status()).isEqualTo(200);
       provider.thenToolUse("query_records", input("table", "blog_post", "filter", filter("AND"))).thenText("Your one post");

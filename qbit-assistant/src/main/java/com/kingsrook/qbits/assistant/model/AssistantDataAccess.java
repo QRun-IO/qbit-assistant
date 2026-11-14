@@ -26,7 +26,7 @@ import com.kingsrook.qqq.backend.core.model.metadata.fields.ValueTooLongBehavior
 
 
 /*******************************************************************************
- ** The assistant's data access for one table or process: NONE (never), READ (read tools) or READ_WRITE (read and write tools). The assistant still acts with the user's own session, so this only ever narrows what the user may do. Tables and processes without a row use the default (NONE for sensitive tables, READ for other tables, NONE for processes).
+ ** The assistant's data access for one table or process: NONE (never), READ (read tools) or READ_WRITE (read and write tools). The assistant still acts with the user's own session, so this only ever narrows what the user may do. A row can only restrict: tables and processes without one follow the code default (the signed-in person's own permissions; NONE for sensitive tables and for the assistant's own), and a row never raises what the code allows.
  *******************************************************************************/
 public class AssistantDataAccess extends QRecordEntity
 {

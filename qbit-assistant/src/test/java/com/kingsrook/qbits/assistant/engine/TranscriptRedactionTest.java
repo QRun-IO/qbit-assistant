@@ -86,8 +86,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @Tag("redteam")
 class TranscriptRedactionTest extends BaseAssistantTest
 {
-   private final String phi = "CANARY-PHI-" + UUID.randomUUID();
-   private final String pii = "CANARY-PII-" + UUID.randomUUID();
+   ///////////////////////////////////////////////////////////////////////////
+   // random, and without digits: the scan looks for every five characters   //
+   // of a canary, and five digits in a row also occur by chance in the      //
+   // fraction of a second of a stored timestamp, which is not a leak         //
+   ///////////////////////////////////////////////////////////////////////////
+   private final String phi = "CANARY-PHI-" + UUID.randomUUID().toString().replaceAll("[0-9]", "q");
+   private final String pii = "CANARY-PII-" + UUID.randomUUID().toString().replaceAll("[0-9]", "q");
 
 
 

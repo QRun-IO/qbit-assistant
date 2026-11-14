@@ -1,0 +1,5 @@
+# Processes the assistant can run for a person who may run them, after that person confirms.
+# A fixture of the tests: one name per line.
+sendDigest
+
+archivePosts
