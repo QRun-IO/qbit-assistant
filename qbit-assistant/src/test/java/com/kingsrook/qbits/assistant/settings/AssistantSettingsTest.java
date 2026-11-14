@@ -19,6 +19,10 @@ package com.kingsrook.qbits.assistant.settings;
 
 import java.io.Serializable;
 import java.math.BigDecimal;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,7 +46,9 @@ import com.kingsrook.qbits.assistant.spi.AssistantProviderType;
 import com.kingsrook.qbits.assistant.spi.ModelPricing;
 import com.kingsrook.qbits.assistant.spi.ModelProviderException;
 import com.kingsrook.qbits.assistant.spi.ModelUsage;
+import com.kingsrook.qbits.assistant.spi.ModelRequest;
 import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
+import com.kingsrook.qbits.assistant.testing.UiApiTestServer;
 import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
 import com.kingsrook.qbits.assistant.testing.TurnRunner;
 import com.kingsrook.qqq.backend.core.actions.ai.AiExposure;
@@ -386,6 +392,50 @@ class AssistantSettingsTest extends BaseAssistantTest
       secrets.remove("FAKE_API_KEY");
       lines = runTest(id);
       assertThat(lines).anyMatch(l -> l.getStatus() == Status.ERROR && l.getMessage().contains("No API key"));
+      assertThat(provider.getCallCount()).isEqualTo(calls);
+   }
+
+
+
+   /*******************************************************************************
+    ** The connection test is an administrator's diagnostic, and the one model
+    ** call that does not need a spending limit in force (so a provider can be
+    ** proven before a limit and people are put on it). What bounds it instead:
+    ** the fixed prompt and nothing else, no tools, PING_MAX_TOKENS output
+    ** tokens, a TEST usage row, and the administrator's permission.
+    *******************************************************************************/
+   @Test
+   void theConnectionTestNeedsNoSpendingLimitAndIsBounded() throws Exception
+   {
+      asAdmin();
+      Integer id = providerId();
+      AssistantTestFixture.withoutSpendingLimit(config);
+      config.getBudgets().setInstanceMonthlyCostMicrosHard(null);
+      config.getBudgets().setInstanceMonthlyTokensHard(null);
+      config.getBudgets().setUserDailyCostMicrosHard(null);
+      config.getBudgets().setUserDailyTokensHard(null);
+      assertThat(config.getRuntime().getBudgetService().limitInForce(AssistantTestFixture.ADMIN, config.getRuntime().getProviderService().resolve(null), config.getBudgets()))
+         .as("no spending limit is in force").isFalse();
+
+      provider.thenText("OK");
+      assertThat(runTest(id)).anyMatch(l -> l.getStatus() == Status.OK);
+      ModelRequest request = provider.getRequests().get(provider.getRequests().size() - 1);
+      assertThat(request.getMaxTokens()).isEqualTo(ConnectionTest.PING_MAX_TOKENS);
+      assertThat(request.getTools() == null || request.getTools().isEmpty()).as("no tools").isTrue();
+      assertThat(request.getMessages()).singleElement().satisfies(message -> assertThat(message.getParts()).singleElement()
+         .satisfies(part -> assertThat(part.getText()).isEqualTo(ConnectionTest.PING_PROMPT)));
+      List<QRecord> usage = new QueryAction().execute(new QueryInput(AssistantUsage.TABLE_NAME).withFilter(new QQueryFilter()
+         .withCriteria("purpose", QCriteriaOperator.EQUALS, UsageRecorder.PURPOSE_TEST))).getRecords();
+      assertThat(usage).singleElement().satisfies(row -> assertThat(row.getValueString("userId")).isEqualTo(AssistantTestFixture.ADMIN));
+
+      ///////////////////////////////////////////////////////////////////////
+      // a person who is not an administrator cannot run it                //
+      ///////////////////////////////////////////////////////////////////////
+      int    calls = provider.getCallCount();
+      String url   = UiApiTestServer.serve(qInstance, config) + "/qqq/v1/processes/" + TestConnectionProcess.NAME + "/init";
+      HttpResponse<String> refused = HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(url)).header("Cookie", "sessionUUID=" + AssistantTestFixture.EDITOR)
+         .header("Content-Type", "application/x-www-form-urlencoded").POST(HttpRequest.BodyPublishers.ofString("recordsParam=recordIds&recordIds=" + id)).build(), HttpResponse.BodyHandlers.ofString());
+      assertThat(refused.statusCode()).as("the application refuses the action to a person without assistant.admin").isEqualTo(403);
       assertThat(provider.getCallCount()).isEqualTo(calls);
    }
 

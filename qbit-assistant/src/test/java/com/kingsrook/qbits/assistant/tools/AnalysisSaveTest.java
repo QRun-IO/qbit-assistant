@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
+import com.kingsrook.qbits.assistant.RuntimeInternals;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.access.DataAccessMode;
 import com.kingsrook.qbits.assistant.api.AssistantApi;
@@ -163,15 +164,14 @@ class AnalysisSaveTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** Never without the confirmation, even where the administrator turned
-    ** confirmation off for record writes; and saving alone needs no schedule.
+    ** Never without the confirmation (no policy can switch it off, for this
+    ** tool or any other); and saving alone needs no schedule.
     *******************************************************************************/
    @Test
    void alwaysAProposalAndSavingAloneWorks() throws Exception
    {
-      PolicyService.ToolPolicy noConfirmation = new PolicyService.ToolPolicy(false, Set.of(), 50, true);
-      Map<String, Object>      in             = lastDayByFormat(null, null);
-      UiApiToolbox.Outcome     proposed       = tool(AnalysisTestFixture.REPORTER, noConfirmation, in);
+      Map<String, Object>  in       = lastDayByFormat(null, null);
+      UiApiToolbox.Outcome proposed = tool(AnalysisTestFixture.REPORTER, PolicyService.ToolPolicy.defaults(), in);
       assertThat(proposed.getResult().getOutcome()).as(proposed.getResult().getModelContent()).isEqualTo(AiToolOutcome.OK);
       assertThat(proposed.getPendingActionId()).isNotNull();
       assertThat(count(SAVED)).isZero();
@@ -252,13 +252,13 @@ class AnalysisSaveTest extends BaseAssistantTest
       setAccess(SCHEDULE, DataAccessMode.READ);
       UiApiToolbox.Outcome readOnlySchedules = tool(AnalysisTestFixture.REPORTER, null, lastDayByFormat("09:00", "America/Chicago"));
       assertThat(readOnlySchedules.getResult().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
-      assertThat(readOnlySchedules.getResult().getModelContent()).contains("READ_WRITE");
+      assertThat(readOnlySchedules.getResult().getModelContent()).contains("assistant access READ").contains("administrator setting");
 
       setAccess(SAVED, DataAccessMode.READ);
       assertThat(toolNames()).doesNotContain(AnalysisTools.SAVE_ANALYSIS).contains(AnalysisTools.ANALYZE_RECORDS);
       UiApiToolbox.Outcome readOnly = tool(AnalysisTestFixture.REPORTER, null, lastDayByFormat(null, null));
       assertThat(readOnly.getResult().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
-      assertThat(readOnly.getResult().getModelContent()).contains("READ_WRITE");
+      assertThat(readOnly.getResult().getModelContent()).contains("assistant access READ").contains("administrator setting");
 
       assertThat(count(SAVED)).isZero();
       assertThat(count(SCHEDULE)).isZero();
@@ -386,7 +386,7 @@ class AnalysisSaveTest extends BaseAssistantTest
       QContext.init(qInstance, AssistantTestFixture.ownerSession(user, config));
       try
       {
-         return (config.getRuntime().getToolbox().execute(new UiApiToolbox.Context(user, null, config.getRuntime().getUiApiGateway(), policy,
+         return (Toolboxes.execute(config.getRuntime(), Toolboxes.context(user, null, RuntimeInternals.gateway(config.getRuntime()), policy == null ? PolicyService.ToolPolicy.defaults() : policy,
             write -> config.getRuntime().getStore().insert(new AssistantPendingAction().withUserId(user).withToolCallId(write.toolCallId()).withToolName(write.toolName()).withTableName(write.tableName())
                .withRecordId(write.recordId()).withUiApiOperation(write.operation()).withParamsJson(com.kingsrook.qqq.backend.core.utils.JsonUtils.toJson(write.values()))
                .withSummary(write.summary()).withStatus(AssistantPendingAction.STATUS_PENDING)

@@ -1,0 +1,512 @@
+/*
+ * Copyright 2026 Kingsrook, LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.kingsrook.qbits.assistant.tools.registry;
+
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import com.kingsrook.qbits.assistant.tools.Toolboxes;
+import com.kingsrook.qbits.assistant.RuntimeInternals;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.kingsrook.qbits.assistant.AssistantQBitConfig;
+import com.kingsrook.qbits.assistant.AssistantRuntime;
+import com.kingsrook.qbits.assistant.engine.KernelToolFamily;
+import com.kingsrook.qbits.assistant.engine.PolicyService;
+import com.kingsrook.qbits.assistant.engine.ToolCallService;
+import com.kingsrook.qbits.assistant.engine.ToolCallServiceInternals;
+import com.kingsrook.qbits.assistant.provider.fake.ScriptedModelProvider;
+import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
+import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
+import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
+import com.kingsrook.qbits.assistant.testing.ToolCalls;
+import com.kingsrook.qbits.assistant.tools.AnalysisTools;
+import com.kingsrook.qbits.assistant.tools.ClasspathOnlyToolFamily;
+import com.kingsrook.qbits.assistant.tools.KnowledgeTool;
+import com.kingsrook.qbits.assistant.tools.PresentResultsTool;
+import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
+import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadTools;
+import com.kingsrook.qbits.assistant.tools.process.ProcessTools;
+import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
+import com.kingsrook.qqq.backend.core.context.QContext;
+import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
+import org.junit.jupiter.api.Test;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+
+/*******************************************************************************
+ ** The registry itself: every tool the code has is in it once, with its kind
+ ** and its checks; it refuses what it cannot hold; and a call or a
+ ** confirmation for a name it has no tool for is refused, never run.
+ *******************************************************************************/
+class ToolRegistryTest extends BaseAssistantTest
+{
+   /////////////////////////////////////////////////////////////////////////
+   // every tool of the code, by name, with what it does                  //
+   /////////////////////////////////////////////////////////////////////////
+   private static final Map<String, ToolKind> KINDS = new TreeMap<>(Map.ofEntries(
+      Map.entry(UiApiToolbox.LIST_TABLES, ToolKind.READ),
+      Map.entry(UiApiToolbox.DESCRIBE_TABLE, ToolKind.READ),
+      Map.entry(UiApiToolbox.QUERY_RECORDS, ToolKind.READ),
+      Map.entry(UiApiToolbox.COUNT_RECORDS, ToolKind.READ),
+      Map.entry(UiApiToolbox.GET_RECORD, ToolKind.READ),
+      Map.entry(UiApiToolbox.SEARCH_RECORDS, ToolKind.READ),
+      Map.entry(UiApiToolbox.RENDER_WIDGET, ToolKind.READ),
+      Map.entry(UiApiToolbox.RECORD_HISTORY, ToolKind.READ),
+      Map.entry(AnalysisTools.ANALYZE_RECORDS, ToolKind.READ),
+      Map.entry(KnowledgeTool.NAME, ToolKind.READ),
+      Map.entry("search_help", ToolKind.READ),
+      Map.entry(BulkLoadTools.LIST, ToolKind.READ),
+      Map.entry(BulkLoadTools.DESCRIBE, ToolKind.READ),
+      Map.entry(BulkLoadTools.ATTACH, ToolKind.READ),
+      Map.entry(BulkLoadTools.SUGGEST, ToolKind.READ),
+      Map.entry(BulkLoadTools.DRY_RUN, ToolKind.READ),
+      Map.entry(UiApiToolbox.CREATE_RECORD, ToolKind.PROPOSE),
+      Map.entry(UiApiToolbox.UPDATE_RECORD, ToolKind.PROPOSE),
+      Map.entry(UiApiToolbox.DELETE_RECORD, ToolKind.PROPOSE),
+      Map.entry(AnalysisTools.SAVE_ANALYSIS, ToolKind.PROPOSE),
+      Map.entry(BulkLoadTools.SAVE, ToolKind.PROPOSE),
+      Map.entry(BulkLoadTools.RUN, ToolKind.PROPOSE),
+      Map.entry(ProcessTools.LIST, ToolKind.READ),
+      Map.entry(ProcessTools.DESCRIBE, ToolKind.READ),
+      Map.entry(ProcessTools.STATUS, ToolKind.READ),
+      Map.entry(ProcessTools.RUN, ToolKind.PROPOSE),
+      Map.entry(PresentResultsTool.NAME, ToolKind.DISPLAY),
+      Map.entry("navigate", ToolKind.DISPLAY)));
+
+
+
+   /*******************************************************************************
+    ** Exactly the tools the code had before the registry, each once, sorted by
+    ** name, each with a kind and the checks it runs.
+    *******************************************************************************/
+   @Test
+   void everyToolIsRegisteredOnceWithItsKindAndChecks()
+   {
+      List<AssistantTool> tools = RuntimeInternals.registry(config.getRuntime()).tools();
+
+      assertThat(tools).extracting(AssistantTool::name).containsExactlyElementsOf(KINDS.keySet());
+      for(AssistantTool tool : tools)
+      {
+         assertThat(tool.kind()).as(tool.name()).isEqualTo(KINDS.get(tool.name()));
+         assertThat(tool.checks()).as(tool.name()).isNotEmpty().doesNotHaveDuplicates();
+         assertThat(tool.checks().contains(ToolCheck.CONFIRMATION)).as(tool.name() + " waits for a confirmation").isEqualTo(tool.kind() == ToolKind.PROPOSE);
+         assertThat(RuntimeInternals.registry(config.getRuntime()).find(tool.name())).isSameAs(tool);
+      }
+      assertThat(RuntimeInternals.registry(config.getRuntime()).find("no_such_tool")).isNull();
+      assertThat(RuntimeInternals.registry(config.getRuntime()).find(null)).isNull();
+   }
+
+
+
+   /*******************************************************************************
+    ** The registry holds the tools of exactly the families it is given: the
+    ** QBit's own, which the runtime names, are every tool the code has.
+    *******************************************************************************/
+   @Test
+   void onlyTheFamiliesGivenAreRegistered()
+   {
+      ToolRegistry own = ToolRegistry.of(config.getRuntime(), RuntimeInternals.ownToolFamilies(config.getRuntime()));
+      assertThat(own.tools()).extracting(AssistantTool::name).containsExactlyElementsOf(KINDS.keySet());
+
+      ToolRegistry kernelOnly = ToolRegistry.of(config.getRuntime(), List.of(new KernelToolFamily()));
+      assertThat(kernelOnly.tools()).extracting(AssistantTool::name).containsExactly("navigate", "search_help");
+   }
+
+
+
+   /*******************************************************************************
+    ** A family that is only on the classpath (ClasspathOnlyToolFamily is what a
+    ** scan of the tools package used to pick up: public, a no-argument
+    ** constructor, under that package) is not registered, its tool is not
+    ** offered, and a call to it is refused like any name without a tool.
+    *******************************************************************************/
+   @Test
+   void aFamilyThatIsOnlyOnTheClasspathIsNotRegisteredOrOffered()
+   {
+      assertThat(new ClasspathOnlyToolFamily().tools(config.getRuntime())).extracting(AssistantTool::name).containsExactly(ClasspathOnlyToolFamily.NAME);
+
+      assertThat(RuntimeInternals.registry(config.getRuntime()).find(ClasspathOnlyToolFamily.NAME)).isNull();
+      assertThat(RuntimeInternals.registry(config.getRuntime()).tools()).extracting(AssistantTool::name).containsExactlyElementsOf(KINDS.keySet());
+      assertThat(offeredToTheEditor(qInstance, config)).doesNotContain(ClasspathOnlyToolFamily.NAME);
+
+      ToolCallOutcome outcome = ToolCallServiceInternals.execute(config.getRuntime().getToolCalls(), ToolCalls.call(config, AssistantTestFixture.EDITOR, ClasspathOnlyToolFamily.NAME, Map.of()), ToolCalls.scope());
+      assertThat(outcome.result().getOutcome()).isEqualTo(AiToolOutcome.INVALID_INPUT);
+      assertThat(outcome.result().getSummary()).isEqualTo("Unknown tool");
+   }
+
+
+
+   /*******************************************************************************
+    ** The one way in from outside the QBit: a host (or another QBit) registers
+    ** the family on the config. Its tool is then in the registry beside the
+    ** assistant's own, offered, and run through the service.
+    *******************************************************************************/
+   @Test
+   void aHostRegistersAFamilyOnTheConfig() throws Exception
+   {
+      AssistantQBitConfig hostConfig = new AssistantQBitConfig().withProviderName(ScriptedModelProvider.DEFAULT_NAME).withModelProvider(new ScriptedModelProvider())
+         .withToolFamily(new ClasspathOnlyToolFamily()).withToolFamily(null);
+      QInstance host = AssistantTestFixture.build(hostConfig);
+      try
+      {
+         assertThat(hostConfig.getToolFamilies()).hasSize(1);
+         assertThat(RuntimeInternals.registry(hostConfig.getRuntime()).tools()).extracting(AssistantTool::name).contains(ClasspathOnlyToolFamily.NAME).containsAll(KINDS.keySet()).hasSize(KINDS.size() + 1);
+         assertThat(offeredToTheEditor(host, hostConfig)).contains(ClasspathOnlyToolFamily.NAME);
+
+         ToolCallOutcome outcome = ToolCallServiceInternals.execute(hostConfig.getRuntime().getToolCalls(), ToolCalls.call(hostConfig, AssistantTestFixture.EDITOR, ClasspathOnlyToolFamily.NAME, Map.of()), ToolCalls.scope());
+         assertThat(outcome.result().getOutcome()).isEqualTo(AiToolOutcome.OK);
+         assertThat(outcome.result().getModelContent()).isEqualTo("ran");
+      }
+      finally
+      {
+         hostConfig.getRuntime().close();
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** Two JVMs give the provider the same bytes: a schema built with Map.of
+    ** iterates in a different order in each, so the registry sorts the keys of
+    ** every object of a schema. Here the same schema is built twice with every
+    ** object's keys in opposite orders (as two JVMs would hold it), and the
+    ** tool list serialised as it iterates, with no sorting by the serialiser.
+    *******************************************************************************/
+   @Test
+   void theToolListIsTheSameBytesWhateverOrderASchemaWasBuiltIn() throws Exception
+   {
+      String forward  = serialised(new ToolRegistry(List.of(new WithSchema(schema(false)))));
+      String backward = serialised(new ToolRegistry(List.of(new WithSchema(schema(true)))));
+
+      assertThat(backward).isEqualTo(forward);
+      assertThat(forward).isEqualTo("[{\"name\":\"with_schema\",\"description\":\"A tool with a schema.\",\"inputSchema\":{"
+         + "\"properties\":{\"alpha\":{\"description\":\"The alpha.\",\"type\":\"string\"},"
+         + "\"beta\":{\"items\":{\"description\":\"One beta.\",\"type\":\"string\"},\"type\":\"array\"},"
+         + "\"gamma\":{\"anyOf\":[{\"description\":\"A number.\",\"type\":\"integer\"},{\"description\":\"A word.\",\"type\":\"string\"}]}},"
+         + "\"required\":[\"gamma\",\"alpha\"],\"type\":\"object\"},\"strict\":false}]");
+   }
+
+
+
+   /*******************************************************************************
+    ** The definitions the registry offers, as JSON in the order they iterate.
+    *******************************************************************************/
+   private static String serialised(ToolRegistry registry) throws Exception
+   {
+      return (new ObjectMapper().writeValueAsString(registry.definitions(new ToolOffer(PolicyService.ToolPolicy.defaults(), null, null))));
+   }
+
+
+
+   /*******************************************************************************
+    ** One schema, with the keys of every object put in one order or the other.
+    ** The lists (required, anyOf) keep their order: it is part of what they say.
+    *******************************************************************************/
+   private static Map<String, Object> schema(boolean reversed)
+   {
+      Map<String, Object> properties = object(reversed,
+         "alpha", object(reversed, "type", "string", "description", "The alpha."),
+         "beta", object(reversed, "type", "array", "items", object(reversed, "type", "string", "description", "One beta.")),
+         "gamma", object(reversed, "anyOf", List.of(object(reversed, "type", "integer", "description", "A number."), object(reversed, "type", "string", "description", "A word."))));
+      return (object(reversed, "type", "object", "properties", properties, "required", List.of("gamma", "alpha")));
+   }
+
+
+
+   /*******************************************************************************
+    ** A map that iterates its keys in the order given, or in the opposite one.
+    *******************************************************************************/
+   private static Map<String, Object> object(boolean reversed, Object... keyValues)
+   {
+      Map<String, Object> map = new LinkedHashMap<>();
+      for(int i = 0; i < keyValues.length; i += 2)
+      {
+         int at = reversed ? keyValues.length - 2 - i : i;
+         map.put((String) keyValues[at], keyValues[at + 1]);
+      }
+      return (map);
+   }
+
+
+
+   /*******************************************************************************
+    ** The names of the tools the chat offers the editor.
+    *******************************************************************************/
+   private static List<String> offeredToTheEditor(QInstance instance, AssistantQBitConfig config)
+   {
+      QContext.init(instance, AssistantTestFixture.ownerSession(AssistantTestFixture.EDITOR, config));
+      try
+      {
+         return (config.getRuntime().getContextBuilder().tools().stream().map(ModelToolDefinition::getName).toList());
+      }
+      finally
+      {
+         QContext.clear();
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** Two tools of one name, or a tool without a name, kind or checks, stop the
+    ** runtime from starting.
+    *******************************************************************************/
+   @Test
+   void aRegistryRefusesWhatItCannotHold()
+   {
+      List<AssistantTool> twice = new ArrayList<>(RuntimeInternals.registry(config.getRuntime()).tools());
+      twice.add(twice.get(0));
+      assertThatThrownBy(() -> new ToolRegistry(twice)).isInstanceOf(IllegalStateException.class).hasMessageContaining(twice.get(0).name());
+
+      assertThatThrownBy(() -> new ToolRegistry(List.of(new Unnamed()))).isInstanceOf(IllegalStateException.class).hasMessageContaining("name");
+
+      ///////////////////////////////////////////////////////////////////////
+      // no tool at all, and a registered family whose tool has the name   //
+      // of one of the assistant's own                                     //
+      ///////////////////////////////////////////////////////////////////////
+      assertThatThrownBy(() -> new ToolRegistry(List.of())).isInstanceOf(IllegalStateException.class).hasMessageContaining("no tools");
+      assertThatThrownBy(() -> ToolRegistry.of(config.getRuntime(), List.of())).isInstanceOf(IllegalStateException.class).hasMessageContaining("no tools");
+
+      List<ToolFamily> clash = new ArrayList<>(RuntimeInternals.ownToolFamilies(config.getRuntime()));
+      clash.add(new KernelToolFamily());
+      assertThatThrownBy(() -> ToolRegistry.of(config.getRuntime(), clash)).isInstanceOf(IllegalStateException.class).hasMessageContaining("navigate");
+   }
+
+
+
+   /*******************************************************************************
+    ** A call to a name the registry has no tool for is refused like a tool that
+    ** is not offered.
+    *******************************************************************************/
+   @Test
+   void aCallToANameWithoutAToolIsRefused()
+   {
+      ToolCallService calls   = config.getRuntime().getToolCalls();
+      ToolCallOutcome outcome = ToolCallServiceInternals.execute(calls, ToolCalls.call(config, AssistantTestFixture.EDITOR, "no_such_tool", Map.of()), ToolCalls.scope());
+
+      assertThat(outcome.extras()).isNull();
+      assertThat(outcome.result().getOutcome()).isEqualTo(AiToolOutcome.INVALID_INPUT);
+      assertThat(outcome.result().getSummary()).isEqualTo("Unknown tool");
+      assertThat(outcome.result().getModelContent()).isEqualTo("Unknown tool \"no_such_tool\". Use only the tools provided.");
+      assertThat(outcome.result().getToolCallId()).isEqualTo("call-1");
+   }
+
+
+
+   /*******************************************************************************
+    ** A confirmation for a tool that proposes nothing (of any family, or of
+    ** none) gets the refusal the confirm route always gave: the record write's
+    ** own "not a write tool". The service is the only main code that asks a
+    ** tool this, and it does so for the stored pending action it claimed.
+    *******************************************************************************/
+   @Test
+   void aToolThatProposesNothingCannotBeConfirmed()
+   {
+      for(String name : List.of(UiApiToolbox.LIST_TABLES, AnalysisTools.ANALYZE_RECORDS, BulkLoadTools.LIST, KnowledgeTool.NAME, PresentResultsTool.NAME, "navigate", "no_such_tool"))
+      {
+         AssistantTool        tool = RuntimeInternals.registry(config.getRuntime()).find(name);
+         UiApiToolbox.Outcome now  = tool == null ? UiApiToolbox.notAWriteTool("call-1", name, "blog_post")
+            : tool.executeConfirmed(new ConfirmedToolCall(AssistantTestFixture.sessionFor(AssistantTestFixture.EDITOR), context(), "call-1", name, "blog_post", "1", Map.of("title", "x"), AssistantTestFixture.EDITOR, null));
+
+         assertThat(now.getResult().getOutcome()).as(name).isEqualTo(AiToolOutcome.INVALID_INPUT);
+         assertThat(now.getResult().getModelContent()).as(name).isEqualTo("Not a write tool: " + name);
+         assertThat(now.getResult().getToolCallId()).isEqualTo("call-1");
+         assertThat(now.getResult().getToolName()).isEqualTo(name);
+         assertThat(now.getResult().getTableName()).isEqualTo("blog_post");
+         assertThat(now.getResult().getPermissionCheck()).isNull();
+         assertThat(now.getOperation()).as(name).isNull();
+         assertThat(now.getHttpStatus()).isNull();
+         assertThat(now.getPendingActionId()).isNull();
+         assertThat(now.isFailed()).isFalse();
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** An offer works a shared answer out once, also when the answer is null.
+    *******************************************************************************/
+   @Test
+   void anOfferWorksASharedAnswerOutOnce()
+   {
+      ToolOffer     offer = new ToolOffer(null, null, "turn-1");
+      List<String>  asked = new ArrayList<>();
+      for(int i = 0; i < 3; i++)
+      {
+         assertThat(offer.<String>once("key", () ->
+         {
+            asked.add("key");
+            return (null);
+         })).isNull();
+      }
+      assertThat(asked).hasSize(1);
+      assertThat(offer.allows("anything")).isTrue();
+      assertThat(new ToolOffer(new PolicyService.ToolPolicy(java.util.Set.of("navigate"), 20, true), null, null).allows("anything")).isFalse();
+      assertThat(offer.turnId()).isEqualTo("turn-1");
+   }
+
+
+
+   /*******************************************************************************
+    ** A tool context of the editor, outside a turn.
+    *******************************************************************************/
+   private UiApiToolbox.Context context()
+   {
+      return (Toolboxes.context(AssistantTestFixture.EDITOR, "UTC", RuntimeInternals.gateway(config.getRuntime()), PolicyService.ToolPolicy.defaults(), null));
+   }
+
+
+
+   /*******************************************************************************
+    ** A tool that is always offered, with the schema it was given.
+    *******************************************************************************/
+   private static final class WithSchema implements AssistantTool
+   {
+      private final Map<String, Object> schema;
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      private WithSchema(Map<String, Object> schema)
+      {
+         this.schema = schema;
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public String name()
+      {
+         return ("with_schema");
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public ToolKind kind()
+      {
+         return (ToolKind.READ);
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public List<ToolCheck> checks()
+      {
+         return (List.of(ToolCheck.TOOL_SWITCH));
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public ModelToolDefinition definition(ToolOffer offer)
+      {
+         return (new ModelToolDefinition().withName(name()).withDescription("A tool with a schema.").withStrict(false).withInputSchema(schema));
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public ToolCallOutcome execute(ToolCallRequest request)
+      {
+         return (null);
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** A tool that says nothing about itself.
+    *******************************************************************************/
+   private static final class Unnamed implements AssistantTool
+   {
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public String name()
+      {
+         return (" ");
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public ToolKind kind()
+      {
+         return (ToolKind.READ);
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public List<ToolCheck> checks()
+      {
+         return (List.of(ToolCheck.TOOL_SWITCH));
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public ModelToolDefinition definition(ToolOffer offer)
+      {
+         return (null);
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public ToolCallOutcome execute(ToolCallRequest request)
+      {
+         return (null);
+      }
+   }
+
+}

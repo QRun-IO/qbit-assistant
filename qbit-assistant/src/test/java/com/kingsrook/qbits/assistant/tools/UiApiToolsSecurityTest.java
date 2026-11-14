@@ -22,9 +22,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import com.kingsrook.qbits.assistant.RuntimeInternals;
 import com.kingsrook.qbits.assistant.access.DataAccessMode;
 import com.kingsrook.qbits.assistant.api.AssistantApi;
 import com.kingsrook.qbits.assistant.engine.PolicyService;
@@ -94,11 +96,11 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
       UiApiTestServer.serve(qInstance, config);
       for(String table : List.of("auditTable", "audit", "auditDetail"))
       {
-         UiApiResult result = config.getRuntime().getUiApiGateway().invoke(new UiApiCall("POST", "/table/{tableName}/query")
+         UiApiResult result = RuntimeInternals.gateway(config.getRuntime()).invoke(new UiApiCall("POST", "/table/{tableName}/query")
             .withPathParam("tableName", table).withJsonBody(Map.of()).withSessionUUID(AssistantTestFixture.EDITOR));
          assertThat(result.status()).isEqualTo(403);
       }
-      assertThat(config.getRuntime().getToolbox().definitions()).extracting(definition -> definition.getName()).doesNotContain(UiApiToolbox.RECORD_HISTORY);
+      assertThat(Toolboxes.data(config.getRuntime()).definitions()).extracting(definition -> definition.getName()).doesNotContain(UiApiToolbox.RECORD_HISTORY);
       assertThat(tool(AssistantTestFixture.EDITOR, null, UiApiToolbox.RECORD_HISTORY, input("table", "page", "id", "12")).getHttpStatus()).isEqualTo(403);
    }
 
@@ -112,7 +114,7 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
    {
       config.getRuntime().close();
       qInstance = AssistantTestFixture.build(config.withRecordHistory(true));
-      assertThat(config.getRuntime().getToolbox().definitions()).extracting(definition -> definition.getName()).contains(UiApiToolbox.RECORD_HISTORY);
+      assertThat(Toolboxes.data(config.getRuntime()).definitions()).extracting(definition -> definition.getName()).contains(UiApiToolbox.RECORD_HISTORY);
       UiApiToolbox.Outcome outcome = tool(AssistantTestFixture.EDITOR, null, UiApiToolbox.RECORD_HISTORY, input("table", "page", "id", "12", "since", "THIS_WEEK"));
       assertThat(outcome.getResult().getOutcome()).isEqualTo(AiToolOutcome.OK);
       assertThat(outcome.getHttpStatus()).isEqualTo(200);
@@ -132,13 +134,13 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
       qInstance = AssistantTestFixture.build(config.withRecordHistory(true));
       ClientChannelsMetaData channels = ClientChannelsMetaData.ofOrWithNew(qInstance);
       channels.withDeniedObject("assistant", name);
-      assertThat(config.getRuntime().getToolbox().definitions()).extracting(definition -> definition.getName()).doesNotContain(UiApiToolbox.RECORD_HISTORY);
+      assertThat(Toolboxes.data(config.getRuntime()).definitions()).extracting(definition -> definition.getName()).doesNotContain(UiApiToolbox.RECORD_HISTORY);
       channels.getDeniedObjects().get("assistant").remove(name);
       qInstance.getTable(name).getPermissionRules().withDeniedClients(Set.of("assistant"));
-      assertThat(config.getRuntime().getToolbox().definitions()).extracting(definition -> definition.getName()).doesNotContain(UiApiToolbox.RECORD_HISTORY);
+      assertThat(Toolboxes.data(config.getRuntime()).definitions()).extracting(definition -> definition.getName()).doesNotContain(UiApiToolbox.RECORD_HISTORY);
       qInstance.setDefaultPermissionRules(qInstance.getTable(name).getPermissionRules());
       qInstance.getTable(name).setPermissionRules(null);
-      assertThat(config.getRuntime().getToolbox().definitions()).extracting(definition -> definition.getName()).doesNotContain(UiApiToolbox.RECORD_HISTORY);
+      assertThat(Toolboxes.data(config.getRuntime()).definitions()).extracting(definition -> definition.getName()).doesNotContain(UiApiToolbox.RECORD_HISTORY);
    }
 
 
@@ -184,10 +186,10 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
       QContext.init(qInstance, AssistantTestFixture.ownerSession(user, config));
       try
       {
-         return (config.getRuntime().getToolbox().execute(new UiApiToolbox.Context(user, null, config.getRuntime().getUiApiGateway(), policy,
+         return (Toolboxes.execute(config.getRuntime(), Toolboxes.context(user, null, RuntimeInternals.gateway(config.getRuntime()), policy == null ? PolicyService.ToolPolicy.defaults() : policy,
             write -> config.getRuntime().getStore().insert(new AssistantPendingAction().withUserId(user).withToolName(write.toolName()).withTableName(write.tableName())
                .withRecordId(write.recordId()).withUiApiOperation(write.operation()).withParamsJson(com.kingsrook.qqq.backend.core.utils.JsonUtils.toJson(write.values()))
-               .withSummary(write.summary()).withStatus(AssistantPendingAction.STATUS_PENDING)
+               .withSummary(write.summary()).withStatus(AssistantPendingAction.STATUS_PENDING).withActionKind(write.kind()).withRecordVersion(write.recordVersion())
                .withExpiresAt(java.time.Instant.now().plusSeconds(600))).getId()), "call-1", toolName, in));
       }
       finally
@@ -218,11 +220,42 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    **
+    ** A write the way it always runs now: the tool call only proposes it (no
+    ** request is made), and the person's confirmation runs it through the UI
+    ** API with their own session. The answer is the confirm route's: the
+    ** action's status, the HTTP status of the write, the outcome and message.
     *******************************************************************************/
-   private static PolicyService.ToolPolicy noConfirmation()
+   private Map<String, Object> proposedThenConfirmed(String user, String toolName, Map<String, Object> in) throws Exception
    {
-      return (new PolicyService.ToolPolicy(false, Set.of(), 50, true));
+      UiApiToolbox.Outcome proposed = tool(user, null, toolName, in);
+      if(!UiApiToolbox.CREATE_RECORD.equals(toolName) && proposed.getResult().getOutcome() != AiToolOutcome.OK)
+      {
+         ///////////////////////////////////////////////////////////////////////
+         // an update or a delete is proposed for the record as the person   //
+         // can read it: one they cannot read is refused when it is proposed, //
+         // with the answer of the UI API's own read, and there is no card    //
+         ///////////////////////////////////////////////////////////////////////
+         assertThat(proposed.getPendingActionId()).as("a refused proposal makes no card").isNull();
+         assertThat(proposed.getOperation()).as("refused by the read of the record").isEqualTo("GET /table/{tableName}/{primaryKey}");
+         Map<String, Object> refused = new LinkedHashMap<>();
+         refused.put("httpStatus", proposed.getHttpStatus());
+         refused.put("outcome", proposed.getResult().getOutcome().name());
+         refused.put("message", proposed.getResult().getModelContent());
+         return (refused);
+      }
+      assertThat(proposed.getResult().getOutcome()).as(toolName + " proposes").isEqualTo(AiToolOutcome.OK);
+      assertThat(proposed.getPendingActionId()).as(toolName + " proposes").isNotNull();
+      assertThat(proposed.getHttpStatus()).as("nothing runs before confirmation").isNull();
+
+      QContext.init(qInstance, AssistantTestFixture.sessionFor(user));
+      try
+      {
+         return (new AssistantApi(config.getRuntime(), QContext.getQSession()).confirmAction(proposed.getPendingActionId()));
+      }
+      finally
+      {
+         QContext.clear();
+      }
    }
 
 
@@ -264,8 +297,8 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** No insert permission: even with data access READ_WRITE and no
-    ** confirmation, the write gets the UI's 403.
+    ** No insert permission: even with data access READ_WRITE, the write the
+    ** person confirms gets the UI's 403.
     *******************************************************************************/
    @Test
    void testWriteDeniedIsTheSameDenial() throws Exception
@@ -274,13 +307,14 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
       HttpResponse<String> ui = ui("POST", "/table/blog_post", AssistantTestFixture.EDITOR, "{\"title\":\"From the UI\"}");
       assertThat(ui.statusCode()).isEqualTo(403);
 
-      UiApiToolbox.Outcome outcome = tool(AssistantTestFixture.EDITOR, noConfirmation(), UiApiToolbox.CREATE_RECORD,
+      Map<String, Object> outcome = proposedThenConfirmed(AssistantTestFixture.EDITOR, UiApiToolbox.CREATE_RECORD,
          input("table", "blog_post", "values", Map.of("title", "From the assistant")));
-      assertThat(outcome.getHttpStatus()).isEqualTo(403);
-      assertThat(outcome.getResult().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
-      assertThat(outcome.getResult().getModelContent()).contains(new UiApiResult(ui.statusCode(), ui.body()).errorMessage());
+      assertThat(outcome.get("httpStatus")).isEqualTo(403);
+      assertThat(outcome.get("status")).isEqualTo(AssistantPendingAction.STATUS_FAILED);
+      assertThat(outcome.get("outcome")).isEqualTo(AiToolOutcome.DENIED.name());
+      assertThat(String.valueOf(outcome.get("message"))).contains(new UiApiResult(ui.statusCode(), ui.body()).errorMessage());
 
-      assertThat(tool(AssistantTestFixture.EDITOR, noConfirmation(), UiApiToolbox.DELETE_RECORD, input("table", "blog_post", "id", "1")).getHttpStatus())
+      assertThat(proposedThenConfirmed(AssistantTestFixture.EDITOR, UiApiToolbox.DELETE_RECORD, input("table", "blog_post", "id", "1")).get("httpStatus"))
          .isEqualTo(ui("DELETE", "/table/blog_post/1", AssistantTestFixture.EDITOR, null).statusCode());
    }
 
@@ -303,10 +337,11 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
       assertThat(list.getResult().getModelContent()).contains("\"blog_post\"").doesNotContain("\"page\"").doesNotContain("analytics_daily_stat").doesNotContain("assistant_");
 
       //////////////////////////////////////////////////////////////////
-      // the admin may insert in the UI, but blog_post is READ (the    //
-      // default): the assistant refuses before any request           //
+      // the admin may insert in the UI, but an administrator's row    //
+      // keeps blog_post READ: the assistant refuses before any request //
       //////////////////////////////////////////////////////////////////
-      UiApiToolbox.Outcome readOnly = tool(AssistantTestFixture.ADMIN, noConfirmation(), UiApiToolbox.CREATE_RECORD, input("table", "blog_post", "values", Map.of("title", "x")));
+      setAccess("blog_post", DataAccessMode.READ);
+      UiApiToolbox.Outcome readOnly = tool(AssistantTestFixture.ADMIN, null, UiApiToolbox.CREATE_RECORD, input("table", "blog_post", "values", Map.of("title", "x")));
       assertThat(readOnly.getResult().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
       assertThat(readOnly.getHttpStatus()).isNull();
       assertThat(readOnly.getResult().getModelContent()).contains("READ");
@@ -394,13 +429,13 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
    void testOnlySpecdOperationsWithASession()
    {
       UiApiTestServer.serve(qInstance, config);
-      assertThatThrownBy(() -> config.getRuntime().getUiApiGateway().invoke(new UiApiCall("POST", "/assistant/conversations").withSessionUUID(AssistantTestFixture.ADMIN)))
+      assertThatThrownBy(() -> RuntimeInternals.gateway(config.getRuntime()).invoke(new UiApiCall("POST", "/assistant/conversations").withSessionUUID(AssistantTestFixture.ADMIN)))
          .hasMessageContaining("Not a spec'd");
-      assertThatThrownBy(() -> config.getRuntime().getUiApiGateway().invoke(new UiApiCall("GET", "/metaData")))
+      assertThatThrownBy(() -> RuntimeInternals.gateway(config.getRuntime()).invoke(new UiApiCall("GET", "/metaData")))
          .hasMessageContaining("session");
       for(String[] operation : UiApiToolbox.OPERATIONS.values())
       {
-         assertThat(config.getRuntime().getUiApiGateway().isInvocable(operation[0], operation[1])).as(operation[0] + " " + operation[1]).isTrue();
+         assertThat(RuntimeInternals.gateway(config.getRuntime()).isInvocable(operation[0], operation[1])).as(operation[0] + " " + operation[1]).isTrue();
       }
    }
 
@@ -419,7 +454,7 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
       assertThat(UiApiToolbox.OPERATIONS.keySet()).doesNotContainAnyElementsOf(UiApiToolbox.EXTENSION_OPERATIONS.keySet());
       for(String[] operation : UiApiToolbox.EXTENSION_OPERATIONS.values())
       {
-         assertThat(config.getRuntime().getUiApiGateway().isInvocable(operation[0], operation[1])).as(operation[0] + " " + operation[1]).isFalse();
+         assertThat(RuntimeInternals.gateway(config.getRuntime()).isInvocable(operation[0], operation[1])).as(operation[0] + " " + operation[1]).isFalse();
       }
       UiApiToolbox.Outcome outcome = tool(AssistantTestFixture.ADMIN, null, AnalysisTools.ANALYZE_RECORDS, input("table", "blog_post", "groupBy", List.of(Map.of("field", "status")), "filter", filter("AND")));
       assertThat(outcome.getResult().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
@@ -435,11 +470,11 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
    @Test
    void testPolicy()
    {
-      PolicyService.ToolPolicy onlyCount = new PolicyService.ToolPolicy(true, Set.of(UiApiToolbox.COUNT_RECORDS), 2, true);
+      PolicyService.ToolPolicy onlyCount = new PolicyService.ToolPolicy(Set.of(UiApiToolbox.COUNT_RECORDS), 2, true);
       assertThat(tool(AssistantTestFixture.EDITOR, onlyCount, UiApiToolbox.QUERY_RECORDS, input("table", "blog_post", "filter", filter("AND"))).getResult().getOutcome())
          .isEqualTo(AiToolOutcome.DENIED);
 
-      PolicyService.ToolPolicy twoRows = new PolicyService.ToolPolicy(true, Set.of(), 2, true);
+      PolicyService.ToolPolicy twoRows = new PolicyService.ToolPolicy(Set.of(), 2, true);
       UiApiToolbox.Outcome     capped  = tool(AssistantTestFixture.EDITOR, twoRows, UiApiToolbox.QUERY_RECORDS, input("table", "blog_post", "filter", filter("AND"), "limit", 50));
       assertThat(capped.getResult().getRowCount()).isEqualTo(2);
       assertThat(capped.getResult().getModelContent()).contains("\"hasMore\":true").doesNotContain(AssistantTestFixture.HIDDEN_SENTINEL).doesNotContain(AssistantTestFixture.PASSWORD_SENTINEL);
@@ -451,10 +486,11 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
     ** The owner's matrix: a user without permission on a table gets the
     ** identical denial (status and message) from the UI API and through the
     ** assistant, for query, get, insert, update and delete. The table is
-    ** READ_WRITE and confirmation is off, so nothing on the assistant's side
-    ** stops the call first: the UI API decides. Processes: the assistant has
-    ** no process tool and process data access defaults to NONE, so it can run
-    ** none (the matrix row asserts that).
+    ** READ_WRITE, so nothing on the assistant's side stops a read first, and a
+    ** write is proposed and then confirmed (a write never runs without that):
+    ** the UI API decides. Processes: the assistant has no process tool, so it
+    ** can run none (the matrix row asserts that); its own processes are NONE
+    ** whatever is declared, and an application's follow the code default.
     *******************************************************************************/
    @Test
    void testDenialMatrix() throws Exception
@@ -474,24 +510,45 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
       {
          @SuppressWarnings("unchecked")
          HttpResponse<String> direct    = (HttpResponse<String>) row[1];
-         UiApiToolbox.Outcome assistant = tool(user, noConfirmation(), (String) row[2], (Map<String, Object>) row[3]);
+         String               toolName  = (String) row[2];
+         Integer              httpStatus;
+         String               outcome;
+         String               content;
+         if(UiApiToolbox.WRITE_TOOLS.contains(toolName))
+         {
+            Map<String, Object> confirmed = proposedThenConfirmed(user, toolName, (Map<String, Object>) row[3]);
+            httpStatus = (Integer) confirmed.get("httpStatus");
+            outcome = (String) confirmed.get("outcome");
+            content = String.valueOf(confirmed.get("message"));
+         }
+         else
+         {
+            UiApiToolbox.Outcome assistant = tool(user, null, toolName, (Map<String, Object>) row[3]);
+            httpStatus = assistant.getHttpStatus();
+            outcome = assistant.getResult().getOutcome().name();
+            content = assistant.getResult().getModelContent();
+         }
          assertThat(direct.statusCode()).as(row[0] + " via the UI").isBetween(400, 499);
-         assertThat(assistant.getHttpStatus()).as(row[0] + " via the assistant").isEqualTo(direct.statusCode());
-         assertThat(assistant.getResult().getOutcome()).as(String.valueOf(row[0])).isIn(AiToolOutcome.DENIED, AiToolOutcome.NOT_FOUND);
+         assertThat(httpStatus).as(row[0] + " via the assistant").isEqualTo(direct.statusCode());
+         assertThat(outcome).as(String.valueOf(row[0])).isIn(AiToolOutcome.DENIED.name(), AiToolOutcome.NOT_FOUND.name());
          String message = new UiApiResult(direct.statusCode(), direct.body()).errorMessage();
          if(message != null)
          {
-            assertThat(assistant.getResult().getModelContent()).as(row[0] + " message").contains(message);
+            assertThat(content).as(row[0] + " message").contains(message);
          }
       }
 
       //////////////////////////////////////////////////////////////////
-      // process: no tool, and no process has data access by default  //
+      // process: no tool runs one. The assistant's own are NONE; the  //
+      // application's have the code default (READ_WRITE: a process    //
+      // tool, when there is one, may propose what the person may run) //
       //////////////////////////////////////////////////////////////////
       assertThat(config.getRuntime().getContextBuilder().toolNames()).noneMatch(name -> name.contains("process") || name.contains("report"));
+      String assistantQBit = qInstance.getTable(AssistantDataAccess.TABLE_NAME).getSourceQBitName();
       for(String processName : qInstance.getProcesses().keySet())
       {
-         assertThat(config.getRuntime().getDataAccessService().forProcess(processName).mode()).as(processName).isEqualTo(DataAccessMode.NONE);
+         boolean own = assistantQBit.equals(qInstance.getProcess(processName).getSourceQBitName()) || String.valueOf(qInstance.getProcess(processName).getTableName()).startsWith("assistant_");
+         assertThat(config.getRuntime().getDataAccessService().forProcess(processName).mode()).as(processName).isEqualTo(own ? DataAccessMode.NONE : DataAccessMode.READ_WRITE);
       }
    }
 

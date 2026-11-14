@@ -39,6 +39,7 @@ import com.kingsrook.qbits.assistant.model.AssistantMessage;
 import com.kingsrook.qbits.assistant.model.AssistantModel;
 import com.kingsrook.qbits.assistant.model.AssistantModelPrice;
 import com.kingsrook.qbits.assistant.model.AssistantPendingAction;
+import com.kingsrook.qbits.assistant.model.AssistantPendingActionClaim;
 import com.kingsrook.qbits.assistant.model.AssistantPolicy;
 import com.kingsrook.qbits.assistant.model.AssistantProfile;
 import com.kingsrook.qbits.assistant.model.AssistantProfileSkill;
@@ -229,6 +230,11 @@ public final class AssistantRecordScreens
          case AssistantSkill.TABLE_NAME -> skill(table);
          case AssistantProfileSkill.TABLE_NAME -> profileSkill(table);
          case AssistantPendingAction.TABLE_NAME -> pendingAction(table);
+         case AssistantPendingActionClaim.TABLE_NAME ->
+         {
+            link(table, "pendingActionId", AssistantPendingAction.TABLE_NAME, "Pending action");
+            sections(table);
+         }
          case AssistantDataAudit.TABLE_NAME -> sections(table);
          default ->
          {
@@ -576,9 +582,9 @@ public final class AssistantRecordScreens
    {
       table.getField("objectType").withLabel("Type").withDefaultValue(AssistantDataAccess.TYPE_TABLE);
       table.getField("objectName").withLabel("Table or process name")
-         .withHelpContent(new QHelpContent("The table or process name, e.g. blog_post. Tables without a row use the default: NONE for sensitive tables, READ for the others. Processes default to NONE."));
+         .withHelpContent(new QHelpContent("The table or process name, e.g. blog_post. Without a row the assistant follows the signed-in person's own permissions (sensitive tables stay NONE). A row can only restrict that."));
       table.getField("mode").withLabel("Assistant access").withDefaultValue(DataAccessMode.READ.name())
-         .withHelpContent(new QHelpContent("NONE: the assistant never sees it. READ: the read tools may use it. READ and write: the create, update and delete tools may too. The assistant always acts with the user's own permissions and record locks; this can only narrow them. A sensitive table (AI exposure NONE) stays NONE."));
+         .withHelpContent(new QHelpContent("NONE: the assistant never sees it. READ: the assistant may read it and never proposes a change to it. READ and write: no restriction (what a table has without a row). The assistant always acts with the person's own permissions and record locks; a row can only narrow them, never raise what the application's code allows. A sensitive table (AI exposure NONE) stays NONE."));
       sections(table,
          section("access", "Data Access", "admin_panel_settings", Tier.T1, "id", "objectType", "objectName", "mode"),
          section("notes", "Notes", "notes", Tier.T2, "notes"));
@@ -649,14 +655,17 @@ public final class AssistantRecordScreens
    private static void pendingAction(QTableMetaData table)
    {
       json(table, "paramsJson");
+      json(table, "beforeJson");
       link(table, "turnId", AssistantTurn.TABLE_NAME, "Turn");
       table.getField("paramsJson").withLabel("Values");
+      table.getField("beforeJson").withLabel("Values before");
+      table.getField("actionKind").withLabel("Kind");
       table.getField("uiApiOperation").withLabel("UI API operation");
       table.getField("httpStatus").withLabel("HTTP status");
       sections(table,
-         section("action", "Pending Action", "pending_actions", Tier.T1, "id", "summary", "status", "toolName", "tableName", "recordId", "userId", "conversationId", "turnId"),
+         section("action", "Pending Action", "pending_actions", Tier.T1, "id", "summary", "status", "actionKind", "toolName", "tableName", "recordId", "userId", "conversationId", "turnId"),
          section("decision", "Decision and result", "fact_check", Tier.T2, "expiresAt", "decidedAt", "uiApiOperation", "httpStatus", "resultSummary"),
-         section("payload", "Values", "data_object", Tier.T3, "paramsJson", "toolCallId"));
+         section("payload", "Values", "data_object", Tier.T3, "paramsJson", "beforeJson", "recordVersion", "toolCallId"));
    }
 
 
@@ -731,7 +740,7 @@ public final class AssistantRecordScreens
       help(table, "mainModel", "The model id answers come from; empty uses the model configured for the application.");
       help(table, "killSwitch", "On: the assistant takes no new requests from anyone.");
       help(table, "killSwitchReason", "Shown to users while the kill switch is on.");
-      help(table, "writesRequireConfirmation", "On (or empty): every create, update or delete the assistant proposes waits for the user to confirm it in the panel. Off: writes run at once, still with the user's own permissions.");
+      help(table, "writesRequireConfirmation", "No longer used. Every create, update or delete the assistant proposes waits for the user to confirm it in the panel; this cannot be switched off.");
       help(table, "allowedTools", "Comma-separated tool names the assistant may use (e.g. list_tables, query_records, count_records). Empty allows every tool.");
       help(table, "maxRowsPerCall", "Most rows one tool call returns to the model. Empty: 50; at most 200.");
       help(table, "redactPii", "On (or empty): API keys, tokens, private keys, card numbers and social security numbers are redacted from tool results before the model sees them.");

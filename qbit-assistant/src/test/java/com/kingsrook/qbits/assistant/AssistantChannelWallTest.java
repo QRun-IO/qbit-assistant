@@ -25,10 +25,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import com.kingsrook.qbits.assistant.engine.PolicyService;
 import com.kingsrook.qbits.assistant.metadata.AssistantChannelWall;
 import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
 import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
 import com.kingsrook.qbits.assistant.testing.UiApiTestServer;
+import com.kingsrook.qbits.assistant.tools.Toolboxes;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
 import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
@@ -110,8 +112,8 @@ class AssistantChannelWallTest extends BaseAssistantTest
       UiApiResult uiMetadata = ui(base, "GET", "/metaData", null);
       assertThat(uiMetadata.status()).isEqualTo(200);
       QContext.init(qInstance, AssistantTestFixture.ownerSession(AssistantTestFixture.ADMIN, config));
-      UiApiToolbox.Outcome listed = config.getRuntime().getToolbox().execute(new UiApiToolbox.Context(AssistantTestFixture.ADMIN, null,
-         config.getRuntime().getUiApiGateway(), null, null, null, "42"), "list", UiApiToolbox.LIST_TABLES, Map.of());
+      UiApiToolbox.Outcome listed = Toolboxes.execute(config.getRuntime(), Toolboxes.context(AssistantTestFixture.ADMIN, null,
+         RuntimeInternals.gateway(config.getRuntime()), PolicyService.ToolPolicy.defaults(), null, null, "42"), "list", UiApiToolbox.LIST_TABLES, Map.of());
       for(String table : qInstance.getTables().keySet().stream().filter(name -> name.startsWith("assistant")).toList())
       {
          assertThat(((Map<?, ?>) metadata.json().get("tables")).containsKey(table)).isFalse();
@@ -145,7 +147,7 @@ class AssistantChannelWallTest extends BaseAssistantTest
     *******************************************************************************/
    private UiApiResult invoke(UiApiCall call) throws Exception
    {
-      return (config.getRuntime().getUiApiGateway().invoke(call.withSessionUUID(AssistantTestFixture.ADMIN).withClientDetail("42").withHeader("X-QQQ-Client", "next-ui")));
+      return (RuntimeInternals.gateway(config.getRuntime()).invoke(call.withSessionUUID(AssistantTestFixture.ADMIN).withClientDetail("42").withHeader("X-QQQ-Client", "next-ui")));
    }
 
 

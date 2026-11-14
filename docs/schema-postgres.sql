@@ -750,3 +750,30 @@ CREATE INDEX IF NOT EXISTS assistant_client_error_turn ON assistant_client_error
 -- Existing rows (and NULL) behave as ACTIVE, exactly as before. Safe to re-run.
 ALTER TABLE assistant_provider ADD COLUMN IF NOT EXISTS setup_state VARCHAR(16) DEFAULT 'ACTIVE'
    CONSTRAINT ck_assistant_provider_setup_state CHECK (setup_state IN ('ACTIVE', 'SETTING_UP'));
+
+-- Pending actions (UI API extension assistant 1.9.0): what a card shows of the record as it
+-- was, what kind of change is proposed, and the single decision of an action.
+-- action_kind: record_create, record_update, record_delete, or the proposing tool's name.
+-- before_json: the values the card showed before the change, after the exposure rules of
+-- get_record (encrypted in HIPAA mode, like params_json). record_version: a digest of the
+-- record as the proposing user could read it, never its values; a confirmed update or delete
+-- runs only while the record still has that version.
+-- assistant_pending_action_claim: one row per decided action. Its unique key is what lets
+-- exactly one request confirm or cancel an action, on one server or several; do not drop it.
+-- Safe to re-run.
+ALTER TABLE assistant_pending_action ADD COLUMN IF NOT EXISTS action_kind VARCHAR(64);
+ALTER TABLE assistant_pending_action ADD COLUMN IF NOT EXISTS before_json TEXT;
+ALTER TABLE assistant_pending_action ADD COLUMN IF NOT EXISTS record_version VARCHAR(64);
+CREATE INDEX IF NOT EXISTS assistant_pending_action_user_status ON assistant_pending_action (user_id, status);
+CREATE INDEX IF NOT EXISTS assistant_pending_action_create_date ON assistant_pending_action (create_date);
+
+CREATE TABLE IF NOT EXISTS assistant_pending_action_claim
+(
+   id SERIAL PRIMARY KEY,
+   pending_action_id INTEGER NOT NULL CONSTRAINT fk_assistant_pending_action_claim_pending_action_id REFERENCES assistant_pending_action (id) ON DELETE CASCADE,
+   user_id VARCHAR(255),
+   decision VARCHAR(16),
+   create_date TIMESTAMP WITH TIME ZONE,
+   CONSTRAINT assistant_pending_action_claim_action UNIQUE (pending_action_id)
+);
+CREATE INDEX IF NOT EXISTS assistant_pending_action_claim_user_id ON assistant_pending_action_claim (user_id);

@@ -22,12 +22,14 @@ import java.util.List;
 import java.util.Map;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
+import com.kingsrook.qbits.assistant.SignedInPerson;
 import com.kingsrook.qbits.assistant.api.AssistantApi;
 import com.kingsrook.qbits.assistant.api.AssistantApiException;
 import com.kingsrook.qbits.assistant.api.TurnStreams;
 import com.kingsrook.qbits.assistant.engine.RunningTurn;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.exceptions.QBadRequestException;
+import com.kingsrook.qqq.backend.core.model.session.QSession;
 import com.kingsrook.qqq.backend.core.utils.ExceptionUtils;
 import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 import com.kingsrook.qqq.backend.core.utils.StringUtils;
@@ -36,7 +38,6 @@ import com.kingsrook.qqq.middleware.javalin.specs.BasicOperation;
 import com.kingsrook.qqq.middleware.javalin.specs.BasicResponse;
 import com.kingsrook.qqq.middleware.javalin.specs.extensions.AbstractJsonEndpointSpec;
 import com.kingsrook.qqq.middleware.javalin.specs.extensions.MiddlewareSpecExtension;
-import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
 import com.kingsrook.qqq.middleware.javalin.specs.v1.responses.BasicErrorResponseV1;
 import com.kingsrook.qqq.openapi.model.HttpMethod;
 import com.kingsrook.qqq.openapi.model.In;
@@ -63,7 +64,7 @@ import io.javalin.http.HttpStatus;
 public final class AssistantSpecs
 {
    public static final String EXTENSION_NAME    = "assistant";
-   public static final String EXTENSION_VERSION = "1.8.0";
+   public static final String EXTENSION_VERSION = "1.10.0";
    public static final String PREFIX            = "/assistant";
 
 
@@ -98,6 +99,7 @@ public final class AssistantSpecs
          .withSpec(CancelTurnSpec.class)
          .withSpec(ActiveTurnsSpec.class)
          .withSpec(FeedbackSpec.class)
+         .withSpec(ListActionsSpec.class)
          .withSpec(GetActionSpec.class)
          .withSpec(ConfirmActionSpec.class)
          .withSpec(RejectActionSpec.class)
@@ -204,7 +206,8 @@ public final class AssistantSpecs
          "model", string("The model that answers."),
          "limits", freeObject("maxTurnSeconds and maxToolCallsPerTurn. When features.attachments is true also maxAttachmentBytes (the largest file read, in bytes), "
             + "maxAttachments (files per question) and attachmentTypes (human-readable type names for the file picker hint; images only when the model reads them)."),
-         "features", freeObject("writes: some table allows writes; pendingActions: writes wait for confirmation; attachments: files uploaded with POST /qqq/v1/uploads "
+         "features", freeObject("writes: this user is offered a record write tool, which they are when they may create, edit or delete records of some table themselves; "
+            + "pendingActions: writes wait for confirmation; attachments: files uploaded with POST /qqq/v1/uploads "
             + "and sent as pageContext.attachments [{uploadRef, fileName}] are read for the question."),
          "profile", ref("AssistantProfileV1"),
          "conversationsTable", string("Since 1.6.0: the table name of the user's conversations (assistant_conversation) for the standard table UI "
@@ -246,12 +249,22 @@ public final class AssistantSpecs
          "occurredAt", string("ISO-8601 instant.").withFormat("date-time").withNullable(true)));
       rs.put("AssistantClientErrorResponseV1", object("Whether the report was stored: false when the user's reports are over the per-minute limit (still 202).",
          "accepted", bool(null)));
-      rs.put("AssistantActionV1", object("A write the assistant proposed and its state.",
+      rs.put("AssistantActionV1", object("A change the assistant proposed and its state.",
          "id", integer(null), "status", string("PENDING, RUNNING, EXECUTED, FAILED, REJECTED or EXPIRED."), "toolName", string(null), "tableName", string(null),
          "recordId", string(null).withNullable(true), "summary", string(null), "httpStatus", integer("The UI API status of the write.").withNullable(true),
          "resultSummary", string(null).withNullable(true), "expiresAt", string(null).withNullable(true),
+         "actionKind", string("What is proposed: record_create, record_update, record_delete, process_run, or the proposing tool's name. A client draws its plain card for a kind it does not know.").withNullable(true),
+         "conversationId", integer("The conversation the change was proposed in, if any.").withNullable(true),
+         "createdAt", string("ISO-8601.").withNullable(true), "decidedAt", string("ISO-8601.").withNullable(true),
+         "tableLabel", string("A record change: the table's label.").withNullable(true),
+         "recordHref", string("A record change to an existing record: its /app link.").withNullable(true),
+         "changes", array(freeObject("A record create or update, one per field written: field, label, value (after) and, for an update, before (the value when the change was proposed, as the user may see it). A process run (process_run), one per line of its card: field, label, value (the process, each input, the records it runs over, how it runs, where it stops for the user)."), null).withNullable(true),
+         "processName", string("A process run: the process.").withNullable(true), "processLabel", string("A process run: the process's label.").withNullable(true),
+         "before", array(freeObject("A record delete, one per field the user may see: field, label, value (when the delete was proposed)."), null).withNullable(true),
          "outcome", string("After a confirm: the tool outcome.").withNullable(true), "message", string("After a confirm: what happened.").withNullable(true),
          "href", string("After a confirm: the written record's /app link.").withNullable(true)));
+      rs.put("AssistantActionListResponseV1", object("The user's own pending actions, newest first.",
+         "actions", array(ref("AssistantActionV1"), null)));
       rs.put("AssistantAccessResponseV1", object("Explain access: per table, the user's UI permissions, the assistant's data access, and each tool's verdict.",
          "tables", array(freeObject("table, label, dataAccess, dataAccessSource, ui {visible, read, insert, edit, delete}, operations [{tool, operation, allowed, reason}]."), null)));
       rs.put("AssistantActiveTurnsResponseV1", object("The caller's active runs, newest first; stale leases are reaped.",
@@ -428,7 +441,13 @@ public final class AssistantSpecs
                ////////////////////////////////////
             }
          }
-         AssistantApi api = new AssistantApi(runtime, QContext.getQSession()).withCredentials(context == null ? null : UiApiCredentials.fromContext(context));
+         ///////////////////////////////////////////////////////////////////////
+         // the one place a request's session and its credentials are bound:  //
+         // the session this route's session setup resolved, with the         //
+         // credentials of that same request                                  //
+         ///////////////////////////////////////////////////////////////////////
+         QSession     session = QContext.getQSession();
+         AssistantApi api     = session == null || context == null ? new AssistantApi(runtime, session) : new AssistantApi(runtime, SignedInPerson.ofRequest(context));
          return (handle(api, input));
       }
 
@@ -1252,6 +1271,69 @@ public final class AssistantSpecs
       protected HttpStatus successStatus()
       {
          return (HttpStatus.NO_CONTENT);
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** GET /assistant/actions
+    *******************************************************************************/
+   public static class ListActionsSpec extends AssistantJsonSpec
+   {
+      @Override
+      protected HttpMethod method()
+      {
+         return (HttpMethod.GET);
+      }
+
+
+
+      @Override
+      protected String path()
+      {
+         return (PREFIX + "/actions");
+      }
+
+
+
+      @Override
+      protected String summary()
+      {
+         return ("The user's own pending actions");
+      }
+
+
+
+      @Override
+      public List<Parameter> defineRequestParameters()
+      {
+         return (List.of(queryParam("status", Type.STRING, "Only actions of this status: PENDING for the ones still waiting for the user. Every status by default."),
+            queryParam("conversationId", Type.INTEGER, "Only the actions proposed in this conversation.")));
+      }
+
+
+
+      @Override
+      protected String getResponseSchemaName()
+      {
+         return ("AssistantActionListResponseV1");
+      }
+
+
+
+      @Override
+      protected Object handle(AssistantApi api, JsonInput input) throws Exception
+      {
+         String conversationId = input.getQueryParam("conversationId");
+         try
+         {
+            return (api.listActions(input.getQueryParam("status"), StringUtils.hasContent(conversationId) ? Integer.valueOf(conversationId.trim()) : null));
+         }
+         catch(NumberFormatException e)
+         {
+            throw (new QBadRequestException("conversationId must be a number."));
+         }
       }
    }
 

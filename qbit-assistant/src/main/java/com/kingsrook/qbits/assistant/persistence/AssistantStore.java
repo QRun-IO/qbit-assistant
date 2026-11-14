@@ -44,6 +44,7 @@ import com.kingsrook.qbits.assistant.model.AssistantMessage;
 import com.kingsrook.qbits.assistant.model.AssistantModel;
 import com.kingsrook.qbits.assistant.model.AssistantModelPrice;
 import com.kingsrook.qbits.assistant.model.AssistantPendingAction;
+import com.kingsrook.qbits.assistant.model.AssistantPendingActionClaim;
 import com.kingsrook.qbits.assistant.model.AssistantPolicy;
 import com.kingsrook.qbits.assistant.model.AssistantProvider;
 import com.kingsrook.qbits.assistant.model.AssistantScheduledRun;
@@ -57,6 +58,7 @@ import com.kingsrook.qbits.assistant.scheduled.ScheduledTasks;
 import com.kingsrook.qbits.assistant.spi.ModelUsage;
 import com.kingsrook.qqq.backend.core.actions.tables.CountAction;
 import com.kingsrook.qqq.backend.core.actions.tables.DeleteAction;
+import com.kingsrook.qqq.backend.core.actions.tables.AggregateAction;
 import com.kingsrook.qqq.backend.core.actions.tables.InsertAction;
 import com.kingsrook.qqq.backend.core.actions.tables.QueryAction;
 import com.kingsrook.qqq.backend.core.actions.tables.UpdateAction;
@@ -64,6 +66,10 @@ import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.exceptions.QException;
 import com.kingsrook.qqq.backend.core.model.actions.AbstractActionInput;
 import com.kingsrook.qqq.backend.core.model.actions.tables.ActionFlag;
+import com.kingsrook.qqq.backend.core.model.actions.tables.aggregate.Aggregate;
+import com.kingsrook.qqq.backend.core.model.actions.tables.aggregate.AggregateInput;
+import com.kingsrook.qqq.backend.core.model.actions.tables.aggregate.AggregateOperator;
+import com.kingsrook.qqq.backend.core.model.actions.tables.aggregate.AggregateResult;
 import com.kingsrook.qqq.backend.core.model.actions.tables.count.CountInput;
 import com.kingsrook.qqq.backend.core.model.actions.tables.delete.DeleteInput;
 import com.kingsrook.qqq.backend.core.model.actions.tables.insert.InsertInput;
@@ -77,6 +83,7 @@ import com.kingsrook.qqq.backend.core.model.actions.tables.update.UpdateOutput;
 import com.kingsrook.qqq.backend.core.model.data.QRecord;
 import com.kingsrook.qqq.backend.core.model.data.QRecordEntity;
 import com.kingsrook.qqq.backend.core.utils.CollectionUtils;
+import com.kingsrook.qqq.backend.core.utils.ValueUtils;
 
 
 /*******************************************************************************
@@ -124,9 +131,16 @@ public class AssistantStore
       AssistantConversation.TABLE_NAME, List.of("title", "contextJson"),
       AssistantToolCall.TABLE_NAME, List.of("inputJson", "resultJson", "redactionsJson", "resultSummary"),
       AssistantTurnEvent.TABLE_NAME, List.of("dataJson"),
-      AssistantPendingAction.TABLE_NAME, List.of("paramsJson", "summary", "resultSummary"));
+      AssistantPendingAction.TABLE_NAME, List.of("paramsJson", "beforeJson", "summary", "resultSummary"));
 
    private static final Map<String, Object> USAGE_LOCKS = new ConcurrentHashMap<>();
+
+   private static final Object DECISION_LOCK = new Object();
+
+   private static final List<String> DECIDED_STATUSES = List.of(AssistantPendingAction.STATUS_EXECUTED, AssistantPendingAction.STATUS_FAILED,
+      AssistantPendingAction.STATUS_REJECTED, AssistantPendingAction.STATUS_EXPIRED);
+
+   public static final String EXPIRED_SUMMARY = "Expired before it was confirmed; nothing changed.";
 
    static final String TRUSTED_REASON = "Assistant store: the assistant's own tables, behind the assistant API's access check; owner record locks still apply.";
 
@@ -373,6 +387,15 @@ public class AssistantStore
          delete(table, owned(userId).withCriteria("conversationId", QCriteriaOperator.EQUALS, conversationId));
       }
       delete(AssistantDataAudit.TABLE_NAME, owned(userId).withCriteria("conversationId", QCriteriaOperator.EQUALS, conversationId));
+      List<Serializable> actionIds = new ArrayList<>();
+      for(AssistantPendingAction action : query(AssistantPendingAction.TABLE_NAME, owned(userId).withCriteria("conversationId", QCriteriaOperator.EQUALS, conversationId), AssistantPendingAction.class))
+      {
+         actionIds.add(action.getId());
+      }
+      if(!actionIds.isEmpty())
+      {
+         delete(AssistantPendingActionClaim.TABLE_NAME, owned(userId).withCriteria("pendingActionId", QCriteriaOperator.IN, actionIds));
+      }
       delete(AssistantPendingAction.TABLE_NAME, owned(userId).withCriteria("conversationId", QCriteriaOperator.EQUALS, conversationId));
    }
 
@@ -478,6 +501,246 @@ public class AssistantStore
    public AssistantPendingAction getPendingAction(String userId, Integer id) throws QException
    {
       return (first(query(AssistantPendingAction.TABLE_NAME, owned(userId).withCriteria("id", QCriteriaOperator.EQUALS, id), AssistantPendingAction.class)));
+   }
+
+
+
+   /*******************************************************************************
+    ** The user's own pending actions, newest first: of one status (null for
+    ** any) and of one conversation (null for all, with or without one).
+    *******************************************************************************/
+   public List<AssistantPendingAction> listOwnPendingActions(String userId, String status, Integer conversationId, int limit) throws QException
+   {
+      QQueryFilter filter = owned(userId);
+      if(status != null)
+      {
+         filter.withCriteria("status", QCriteriaOperator.EQUALS, status);
+      }
+      if(conversationId != null)
+      {
+         filter.withCriteria("conversationId", QCriteriaOperator.EQUALS, conversationId);
+      }
+      return (query(AssistantPendingAction.TABLE_NAME, filter.withOrderBy(new QFilterOrderBy("id", false)).withLimit(limit), AssistantPendingAction.class));
+   }
+
+
+
+   /*******************************************************************************
+    ** Decide one of the user's own pending actions, once: true for the one
+    ** caller that may go on (to run a confirmed change, or having cancelled
+    ** it), false for every other. Two requests can never both be answered true
+    ** for one action.
+    **
+    ** The decision is the insert of the action's claim row, whose
+    ** pendingActionId is unique: the database is the arbiter between servers,
+    ** and the monitor between threads of one (it also covers a backend that
+    ** does not enforce the unique key itself). The action must still be
+    ** PENDING when the claim is made; its status is then set to the one given
+    ** (RUNNING for a confirmation, REJECTED for a cancellation, EXPIRED for an
+    ** action that lapsed: see {@link #expirePendingAction}).
+    **
+    ** Once the claim is in, the action is decided, whatever happens next: when
+    ** the status cannot be written the claim stands, the caller is told so by
+    ** {@link DecidedButNotMarked}, and no later request can decide the action
+    ** again.
+    **
+    ** Final: a subclass of the store (this repository's tests have some, to
+    ** make a read or a write fail) cannot replace the decision. What it can
+    ** override are the reads and writes the decision is made of, and whatever
+    ** those do, the unique key of the claim row still admits one claim.
+    *******************************************************************************/
+   public final boolean decidePendingAction(String userId, Integer id, String status, String resultSummary, Instant now) throws QException
+   {
+      synchronized(DECISION_LOCK)
+      {
+         AssistantPendingAction action = getPendingAction(userId, id);
+         if(action == null || !AssistantPendingAction.STATUS_PENDING.equals(action.getStatus()))
+         {
+            return (false);
+         }
+         QQueryFilter claimed = new QQueryFilter().withCriteria("pendingActionId", QCriteriaOperator.EQUALS, id);
+         if(!query(AssistantPendingActionClaim.TABLE_NAME, claimed, AssistantPendingActionClaim.class).isEmpty())
+         {
+            return (false);
+         }
+         try
+         {
+            insert(new AssistantPendingActionClaim().withPendingActionId(id).withUserId(userId).withDecision(status).withCreateDate(now));
+         }
+         catch(QException e)
+         {
+            ////////////////////////////////////////////////////////////////
+            // another server inserted the claim first (the unique key),  //
+            // or the insert failed and nothing is claimed                //
+            ////////////////////////////////////////////////////////////////
+            if(!query(AssistantPendingActionClaim.TABLE_NAME, claimed, AssistantPendingActionClaim.class).isEmpty())
+            {
+               return (false);
+            }
+            throw (e);
+         }
+         QRecord decided = new QRecord().withValue("id", id).withValue("status", status).withValue("decidedAt", now);
+         if(resultSummary != null)
+         {
+            decided.setValue("resultSummary", resultSummary);
+         }
+         try
+         {
+            updateFields(AssistantPendingAction.TABLE_NAME, decided);
+         }
+         catch(QException | RuntimeException e)
+         {
+            throw (new DecidedButNotMarked(e));
+         }
+         return (true);
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** Mark one of the user's own pending actions that lapsed before it was
+    ** decided. Expiry is a decision like the other two: it goes through
+    ** {@link #decidePendingAction} (a claim with the decision EXPIRED), so it
+    ** is made only for an action that is still PENDING and that nobody has
+    ** claimed. True when this call expired it; false when it was already
+    ** decided (confirmed and running or done, cancelled, expired), in which
+    ** case nothing is written and the action stays what it is.
+    *******************************************************************************/
+   public final boolean expirePendingAction(String userId, Integer id, Instant now) throws QException
+   {
+      return (decidePendingAction(userId, id, AssistantPendingAction.STATUS_EXPIRED, EXPIRED_SUMMARY, now));
+   }
+
+
+
+   /*******************************************************************************
+    ** Record how a claimed pending action ended.
+    *******************************************************************************/
+   public void finishPendingAction(Integer id, String status, Integer httpStatus, String resultSummary) throws QException
+   {
+      updateFields(AssistantPendingAction.TABLE_NAME, new QRecord().withValue("id", id).withValue("status", status).withValue("httpStatus", httpStatus).withValue("resultSummary", resultSummary));
+   }
+
+
+
+   /*******************************************************************************
+    ** Withdraw a pending action nobody was shown (the call that proposed it was
+    ** cut short): it is claimed, so it can never be confirmed, and marked
+    ** EXPIRED with the reason. One that was already decided is left as it is.
+    *******************************************************************************/
+   public void withdrawPendingAction(String userId, Integer id, String resultSummary, Instant now) throws QException
+   {
+      synchronized(DECISION_LOCK)
+      {
+         AssistantPendingAction action = getPendingAction(userId, id);
+         if(action == null || !(AssistantPendingAction.STATUS_PENDING.equals(action.getStatus()) || TranscriptRedactor.STATUS_PREPARING.equals(action.getStatus())))
+         {
+            return;
+         }
+         QQueryFilter claimed = new QQueryFilter().withCriteria("pendingActionId", QCriteriaOperator.EQUALS, id);
+         if(query(AssistantPendingActionClaim.TABLE_NAME, claimed, AssistantPendingActionClaim.class).isEmpty())
+         {
+            insert(new AssistantPendingActionClaim().withPendingActionId(id).withUserId(userId).withDecision(AssistantPendingAction.STATUS_EXPIRED).withCreateDate(now));
+         }
+         if(TranscriptRedactor.current() != null)
+         {
+            TranscriptRedactor.current().withdrawn(AssistantPendingAction.TABLE_NAME, id);
+         }
+         updateFields(AssistantPendingAction.TABLE_NAME, new QRecord().withValue("id", id).withValue("status", AssistantPendingAction.STATUS_EXPIRED)
+            .withValue("decidedAt", now).withValue("resultSummary", resultSummary));
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** Pending actions that were claimed for a confirmation before a time and
+    ** are still RUNNING: the change was started and its end was never recorded
+    ** (the server stopped in the middle). Whoever they belong to, oldest first,
+    ** after an id.
+    *******************************************************************************/
+   public List<AssistantPendingAction> listPendingActionsRunningSince(Instant claimedBefore, Integer afterId, int limit) throws QException
+   {
+      return (query(AssistantPendingAction.TABLE_NAME, new QQueryFilter()
+         .withCriteria("status", QCriteriaOperator.EQUALS, AssistantPendingAction.STATUS_RUNNING)
+         .withCriteria("id", QCriteriaOperator.GREATER_THAN, afterId == null ? 0 : afterId)
+         .withSubFilters(List.of(new QQueryFilter().withBooleanOperator(QQueryFilter.BooleanOperator.OR)
+            .withCriteria("decidedAt", QCriteriaOperator.LESS_THAN, claimedBefore)
+            .withSubFilters(List.of(new QQueryFilter()
+               .withCriteria("decidedAt", QCriteriaOperator.IS_BLANK)
+               .withCriteria("createDate", QCriteriaOperator.LESS_THAN, claimedBefore)))))
+         .withOrderBy(new QFilterOrderBy("id", true)).withLimit(limit), AssistantPendingAction.class));
+   }
+
+
+
+   /*******************************************************************************
+    ** End a pending action that was left RUNNING as FAILED, when it still is
+    ** RUNNING and was claimed before the time given: true when this call did.
+    ** Its claim stays, so it can never be confirmed again.
+    *******************************************************************************/
+   public final boolean failAbandonedPendingAction(Integer id, Instant claimedBefore, String resultSummary) throws QException
+   {
+      synchronized(DECISION_LOCK)
+      {
+         AssistantPendingAction action  = first(query(AssistantPendingAction.TABLE_NAME, new QQueryFilter().withCriteria("id", QCriteriaOperator.EQUALS, id), AssistantPendingAction.class));
+         Instant                claimed = action == null ? null : (action.getDecidedAt() != null ? action.getDecidedAt() : action.getCreateDate());
+         if(action == null || !AssistantPendingAction.STATUS_RUNNING.equals(action.getStatus()) || claimed == null || !claimed.isBefore(claimedBefore))
+         {
+            return (false);
+         }
+         updateFields(AssistantPendingAction.TABLE_NAME, new QRecord().withValue("id", id).withValue("status", AssistantPendingAction.STATUS_FAILED).withValue("resultSummary", resultSummary));
+         return (true);
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** A pending action was decided by this caller (its claim row is in), and
+    ** its status could not be written. Nobody else can decide it.
+    *******************************************************************************/
+   public static final class DecidedButNotMarked extends QException
+   {
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      private DecidedButNotMarked(Throwable cause)
+      {
+         super("The pending action was decided, but its status could not be recorded.", cause);
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** Delete pending actions created before a time that are decided, or were
+    ** never decided and have lapsed, with their claims; returns how many. It
+    ** does not matter whether an action belongs to a conversation. One that is
+    ** still RUNNING is kept here: the retention process first ends the ones
+    ** left RUNNING long ago as FAILED (engine.ToolCallService
+    ** .failAbandonedActions), and those then go like any other decided action.
+    *******************************************************************************/
+   public int deletePendingActionsBefore(Instant cutoff, Instant now, int limit) throws QException
+   {
+      List<AssistantPendingAction> actions = query(AssistantPendingAction.TABLE_NAME, new QQueryFilter()
+         .withCriteria("createDate", QCriteriaOperator.LESS_THAN, cutoff)
+         .withSubFilters(List.of(new QQueryFilter().withBooleanOperator(QQueryFilter.BooleanOperator.OR)
+            .withCriteria("status", QCriteriaOperator.IN, DECIDED_STATUSES)
+            .withSubFilters(List.of(new QQueryFilter()
+               .withCriteria("status", QCriteriaOperator.EQUALS, AssistantPendingAction.STATUS_PENDING)
+               .withCriteria("expiresAt", QCriteriaOperator.LESS_THAN, now)))))
+         .withOrderBy(new QFilterOrderBy("id", true)).withLimit(limit), AssistantPendingAction.class);
+      if(actions.isEmpty())
+      {
+         return (0);
+      }
+      List<Serializable> ids = new ArrayList<>();
+      actions.forEach(action -> ids.add(action.getId()));
+      delete(AssistantPendingActionClaim.TABLE_NAME, new QQueryFilter().withCriteria("pendingActionId", QCriteriaOperator.IN, ids));
+      new DeleteAction().execute(trusted(new DeleteInput(AssistantPendingAction.TABLE_NAME)).withPrimaryKeys(ids));
+      return (actions.size());
    }
 
 
@@ -943,6 +1206,58 @@ public class AssistantStore
          total += cost == null ? 0 : cost;
       }
       return (total);
+   }
+
+
+
+   /*******************************************************************************
+    ** What the usage rows of a filter add up to, in one aggregate query: the
+    ** rows themselves are never read, however many there are. For the budget
+    ** checks, which run before every model call and every tool call.
+    *******************************************************************************/
+   public UsageTotals sumUsage(String tableName, QQueryFilter filter) throws QException
+   {
+      requireOwnTable(tableName);
+      Aggregate cost       = new Aggregate("costMicros", AggregateOperator.SUM);
+      Aggregate input      = new Aggregate("inputTokens", AggregateOperator.SUM);
+      Aggregate output     = new Aggregate("outputTokens", AggregateOperator.SUM);
+      Aggregate cacheRead  = new Aggregate("cacheReadTokens", AggregateOperator.SUM);
+      Aggregate cacheWrite = new Aggregate("cacheWriteTokens", AggregateOperator.SUM);
+      List<AggregateResult> results = new AggregateAction().execute(trusted(new AggregateInput(tableName)).withFilter(filter)
+         .withAggregates(List.of(cost, input, output, cacheRead, cacheWrite))).getResults();
+      if(CollectionUtils.nullSafeIsEmpty(results))
+      {
+         return (new UsageTotals(0, 0, 0, 0, 0));
+      }
+      AggregateResult result = results.get(0);
+      return (new UsageTotals(sum(result, cost), sum(result, input), sum(result, output), sum(result, cacheRead), sum(result, cacheWrite)));
+   }
+
+
+
+   /*******************************************************************************
+    ** One sum of an aggregate result; nothing to add up is zero.
+    *******************************************************************************/
+   private static long sum(AggregateResult result, Aggregate aggregate)
+   {
+      Long value = ValueUtils.getValueAsLong(result.getAggregateValue(aggregate));
+      return (value == null ? 0 : value);
+   }
+
+
+
+   /*******************************************************************************
+    ** The sums of a set of usage rows.
+    *******************************************************************************/
+   public record UsageTotals(long costMicros, long inputTokens, long outputTokens, long cacheReadTokens, long cacheWriteTokens)
+   {
+      /*******************************************************************************
+       ** Every token counted: input, output, cache reads and cache writes.
+       *******************************************************************************/
+      public long tokens()
+      {
+         return (inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens);
+      }
    }
 
 

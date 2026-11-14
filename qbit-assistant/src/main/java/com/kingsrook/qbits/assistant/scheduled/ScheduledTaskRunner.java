@@ -24,8 +24,10 @@ package com.kingsrook.qbits.assistant.scheduled;
 import java.time.Instant;
 import java.util.Map;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
+import com.kingsrook.qbits.assistant.SignedInPerson;
 import com.kingsrook.qbits.assistant.api.AssistantApi;
 import com.kingsrook.qbits.assistant.api.AssistantApiException;
+import com.kingsrook.qbits.assistant.engine.BudgetService;
 import com.kingsrook.qbits.assistant.engine.MessageParts;
 import com.kingsrook.qbits.assistant.engine.ProviderService;
 import com.kingsrook.qbits.assistant.engine.RunningTurn;
@@ -40,7 +42,6 @@ import com.kingsrook.qqq.backend.core.model.actions.tables.query.QFilterOrderBy;
 import com.kingsrook.qqq.backend.core.model.actions.tables.query.QQueryFilter;
 import com.kingsrook.qqq.backend.core.model.data.QRecord;
 import com.kingsrook.qqq.backend.core.model.session.QSession;
-import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
 
 
 /*******************************************************************************
@@ -119,7 +120,7 @@ public class ScheduledTaskRunner
       {
          session = login.login(runtime, task);
          QContext.init(runtime.getQInstance(), session);
-         AssistantApi api = new AssistantApi(runtime, session).withCredentials(UiApiCredentials.ofSessionUUID(session.getUuid()));
+         AssistantApi api = new AssistantApi(runtime, SignedInPerson.ofSession(runtime.getQInstance(), session));
          Integer conversationId = ((Number) api.createConversation(Map.of("title", task.getName())).get("id")).intValue();
          run.setConversationId(conversationId);
          store.updateFields(AssistantConversation.TABLE_NAME, new QRecord().withValue("id", conversationId)
@@ -148,7 +149,13 @@ public class ScheduledTaskRunner
       }
       catch(AssistantApiException e)
       {
-         run.withStatus(blocked(e.getCode()) ? "BLOCKED" : "FAILED").withError("Turn could not start: " + e.getCode());
+         ///////////////////////////////////////////////////////////////////////
+         // a turn refused because no spending limit is in force says so in   //
+         // full (a fixed sentence, no data): the administrator who reads the //
+         // run must know a budget has to be set or switched on               //
+         ///////////////////////////////////////////////////////////////////////
+         boolean noLimit = BudgetService.NO_LIMIT_MESSAGE.equals(e.getMessage());
+         run.withStatus(blocked(e.getCode()) ? "BLOCKED" : "FAILED").withError("Turn could not start: " + (noLimit ? BudgetService.NO_LIMIT_MESSAGE : e.getCode()));
       }
       catch(InterruptedException e)
       {

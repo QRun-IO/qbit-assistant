@@ -21,6 +21,8 @@ import java.lang.ref.WeakReference;
 import java.net.InetAddress;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -34,12 +36,14 @@ import com.kingsrook.qbits.assistant.attachments.UploadRefSource;
 import com.kingsrook.qbits.assistant.engine.BudgetService;
 import com.kingsrook.qbits.assistant.engine.ClientErrors;
 import com.kingsrook.qbits.assistant.engine.ContextBuilder;
+import com.kingsrook.qbits.assistant.engine.KernelToolFamily;
 import com.kingsrook.qbits.assistant.engine.PolicyService;
 import com.kingsrook.qbits.assistant.engine.ProfileService;
 import com.kingsrook.qbits.assistant.engine.StarterPrompts;
 import com.kingsrook.qbits.assistant.engine.ProviderService;
 import com.kingsrook.qbits.assistant.engine.RateLimiter;
 import com.kingsrook.qbits.assistant.engine.RunningTurn;
+import com.kingsrook.qbits.assistant.engine.ToolCallService;
 import com.kingsrook.qbits.assistant.metadata.AssistantChannelWall;
 import com.kingsrook.qbits.assistant.persistence.AssistantStore;
 import com.kingsrook.qbits.assistant.rag.InMemoryVectorStore;
@@ -47,8 +51,16 @@ import com.kingsrook.qbits.assistant.rag.RagService;
 import com.kingsrook.qbits.assistant.rag.VectorStore;
 import com.kingsrook.qbits.assistant.scheduled.ScheduledTurn;
 import com.kingsrook.qbits.assistant.tools.KnowledgeTool;
+import com.kingsrook.qbits.assistant.tools.KnowledgeToolFamily;
+import com.kingsrook.qbits.assistant.tools.PresentResultsToolFamily;
+import com.kingsrook.qbits.assistant.tools.UiApiToolFamily;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
+import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadToolFamily;
 import com.kingsrook.qbits.assistant.tools.bulkload.BulkLoadTools;
+import com.kingsrook.qbits.assistant.tools.process.ProcessToolFamily;
+import com.kingsrook.qbits.assistant.tools.process.ProcessTools;
+import com.kingsrook.qbits.assistant.tools.registry.ToolFamily;
+import com.kingsrook.qbits.assistant.tools.registry.ToolRegistry;
 import com.kingsrook.qbits.assistant.uiapi.CoreUiApiGateway;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
@@ -81,6 +93,7 @@ public class AssistantRuntime
    private final RagService ragService;
    private final KnowledgeTool knowledgeTool;
    private final BulkLoadTools bulkLoadTools;
+   private final ProcessTools  processTools;
    private final AttachmentService attachmentService;
 
    private final QInstance                        qInstance;
@@ -93,6 +106,8 @@ public class AssistantRuntime
    private final RateLimiter                      rateLimiter;
    private final ClientErrors                     clientErrors;
    private final AiToolKernel                     kernel;
+   private final ToolRegistry                     toolRegistry;
+   private final ToolCallService                  toolCalls;
    private final ContextBuilder                   contextBuilder;
    private final DataAccessService                dataAccessService;
    private final ProfileService                   profileService;
@@ -147,11 +162,6 @@ public class AssistantRuntime
       AiExposurePolicy exposurePolicy = new AiExposurePolicy(settings);
       this.dataAccessService = new DataAccessService(qInstance, config, store, exposurePolicy, clock);
       this.profileService = new ProfileService(config, store, clock);
-      this.accessExplainer = new AccessExplainer(qInstance, dataAccessService);
-      this.toolbox = new UiApiToolbox(qInstance, dataAccessService, exposurePolicy, new AiRedactor(settings.getCustomRedactionPatterns()),
-         config.getMaxCellChars() == null ? AiToolKernelSettings.DEFAULT_MAX_CELL_CHARS : config.getMaxCellChars());
-      this.toolbox.withScheduledDeliveryCheck(config.getScheduledDeliveryCheck());
-      this.starterPrompts = new StarterPrompts(toolbox, clock);
       UiApiGateway delegate = config.getUiApiGateway() != null ? config.getUiApiGateway() : new CoreUiApiGateway(this::uiApiBaseUrl, qInstance);
       this.uiApiGateway = new UiApiGateway()
       {
@@ -182,12 +192,27 @@ public class AssistantRuntime
             return (delegate.invoke(call));
          }
       };
+      this.accessExplainer = new AccessExplainer(qInstance, dataAccessService, uiApiGateway);
+      this.toolbox = new UiApiToolbox(qInstance, dataAccessService, exposurePolicy, new AiRedactor(settings.getCustomRedactionPatterns()),
+         config.getMaxCellChars() == null ? AiToolKernelSettings.DEFAULT_MAX_CELL_CHARS : config.getMaxCellChars());
+      this.toolbox.withScheduledDeliveryCheck(config.getScheduledDeliveryCheck());
+      this.starterPrompts = new StarterPrompts(toolbox, clock);
       VectorStore vectors = config.getVectorStore() == null ? new InMemoryVectorStore() : config.getVectorStore();
-      this.ragService = new RagService(this, vectors);
+      this.ragService = new RagService(this, vectors, uiApiGateway);
       this.knowledgeTool = new KnowledgeTool(this, ragService, vectors);
       this.bulkLoadTools = new BulkLoadTools(qInstance, dataAccessService, config.getBulkLoadRunner());
+      this.processTools = new ProcessTools(qInstance, dataAccessService, uiApiGateway, exposurePolicy, new AiRedactor(settings.getCustomRedactionPatterns()));
       this.attachmentService = new AttachmentService(config.getAttachments(), new UploadRefSource());
-      this.contextBuilder = new ContextBuilder(config, kernel, toolbox).withKnowledgeTool(knowledgeTool).withBulkLoadTools(bulkLoadTools).withBudgets(budgetService);
+      ///////////////////////////////////////////////////////////////////////
+      // every tool, registered once: the QBit's own families, named here, //
+      // and the ones a host or another QBit registered on the config.     //
+      // Nothing is looked for on the classpath                            //
+      ///////////////////////////////////////////////////////////////////////
+      List<ToolFamily> toolFamilies = new ArrayList<>(ownToolFamilies());
+      toolFamilies.addAll(config.getToolFamilies());
+      this.toolRegistry = ToolRegistry.of(this, toolFamilies);
+      this.toolCalls = new ToolCallService(this, toolRegistry, store, uiApiGateway);
+      this.contextBuilder = new ContextBuilder(config, kernel, toolRegistry).withBudgets(budgetService);
       if(Boolean.TRUE.equals(config.getRegisterShutdownHook()))
       {
          ///////////////////////////////////////////////////////////////////////
@@ -307,19 +332,49 @@ public class AssistantRuntime
 
 
    /*******************************************************************************
-    ** Getter for toolbox (the UI API data tools)
+    ** The QBit's own tool families: the complete list. A new family of the
+    ** QBit is added here; one of a host or another QBit is registered with
+    ** AssistantQBitConfig.withToolFamily.
+    **
+    ** Each family is handed the toolbox its tools run. The runtime has no
+    ** getter for a toolbox, and this list is not public: a tool is run only by
+    ** engine.ToolCallService, which the runtime hands its registry.
     *******************************************************************************/
-   public UiApiToolbox getToolbox()
+   List<ToolFamily> ownToolFamilies()
    {
-      return (toolbox);
+      return (List.of(new UiApiToolFamily(toolbox), new BulkLoadToolFamily(bulkLoadTools), new ProcessToolFamily(processTools), new KnowledgeToolFamily(knowledgeTool), new PresentResultsToolFamily(), new KernelToolFamily()));
    }
 
 
 
    /*******************************************************************************
-    ** Getter for uiApiGateway
+    ** Every tool the assistant has; the only place a tool is looked up. Not
+    ** public: the runtime hands the registry to the tool-call service and the
+    ** context builder, and nothing else reaches a tool.
     *******************************************************************************/
-   public UiApiGateway getUiApiGateway()
+   ToolRegistry toolRegistry()
+   {
+      return (toolRegistry);
+   }
+
+
+
+   /*******************************************************************************
+    ** Runs and logs one tool call for the signed-in person.
+    *******************************************************************************/
+   public ToolCallService getToolCalls()
+   {
+      return (toolCalls);
+   }
+
+
+
+   /*******************************************************************************
+    ** The gateway the tools call the UI API through. Not public: the runtime
+    ** hands it to the collaborators that call the UI API as the signed-in
+    ** person, and a tool is given it only in the context of a call.
+    *******************************************************************************/
+   UiApiGateway uiApiGateway()
    {
       return (uiApiGateway);
    }
@@ -572,14 +627,6 @@ public class AssistantRuntime
 
 
    /*******************************************************************************
-    ** Permission-filtered retrieval tool.
-    *******************************************************************************/
-   public KnowledgeTool getKnowledgeTool()
-   {
-      return (knowledgeTool);
-   }
-
-   /*******************************************************************************
     ** Server-owned scheduled execution context.
     *******************************************************************************/
    public ScheduledTurn getScheduledTurn()
@@ -595,17 +642,6 @@ public class AssistantRuntime
    {
       return (attachmentService);
    }
-
-
-
-   /*******************************************************************************
-    ** The bulk-load tools (saved profiles, attached files, dry runs, loads).
-    *******************************************************************************/
-   public BulkLoadTools getBulkLoadTools()
-   {
-      return (bulkLoadTools);
-   }
-
 
 
 

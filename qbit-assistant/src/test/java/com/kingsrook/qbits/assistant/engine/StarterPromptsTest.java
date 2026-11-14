@@ -24,18 +24,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
-import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
+import com.kingsrook.qbits.assistant.RuntimeInternals;
 import com.kingsrook.qbits.assistant.api.AssistantApi;
 import com.kingsrook.qbits.assistant.model.AssistantDataAccess;
+import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
 import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
 import com.kingsrook.qbits.assistant.testing.UiApiTestServer;
+import com.kingsrook.qbits.assistant.tools.Toolboxes;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
 import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
-import com.kingsrook.qqq.backend.core.actions.tables.DeleteAction;
 import com.kingsrook.qqq.backend.core.actions.ai.AiExposure;
 import com.kingsrook.qqq.backend.core.actions.ai.AiFieldMetaData;
+import com.kingsrook.qqq.backend.core.actions.tables.DeleteAction;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.exceptions.QException;
 import com.kingsrook.qqq.backend.core.model.actions.tables.delete.DeleteInput;
@@ -72,7 +74,7 @@ class StarterPromptsTest extends BaseAssistantTest
    private UiApiToolbox.Context context(String user, UiApiGateway gateway)
    {
       QContext.init(qInstance, AssistantTestFixture.ownerSession(user, config));
-      return (new UiApiToolbox.Context(user, null, gateway, PolicyService.ToolPolicy.defaults(), null));
+      return (Toolboxes.context(user, null, gateway, PolicyService.ToolPolicy.defaults(), null));
    }
 
 
@@ -83,7 +85,7 @@ class StarterPromptsTest extends BaseAssistantTest
    private StarterPrompts prompts(Instant now)
    {
       UiApiTestServer.serve(qInstance, config);
-      return (new StarterPrompts(config.getRuntime().getToolbox(), Clock.fixed(now, ZoneOffset.UTC)));
+      return (new StarterPrompts(Toolboxes.data(config.getRuntime()), Clock.fixed(now, ZoneOffset.UTC)));
    }
 
 
@@ -96,7 +98,7 @@ class StarterPromptsTest extends BaseAssistantTest
    void promptsNameOnlyTablesTheUserCanRead() throws Exception
    {
       StarterPrompts starter = prompts(NOW);
-      UiApiGateway   gateway = config.getRuntime().getUiApiGateway();
+      UiApiGateway   gateway = RuntimeInternals.gateway(config.getRuntime());
 
       List<String> analyst = starter.forUser(context(AssistantTestFixture.ANALYST, gateway), AssistantTestFixture.ANALYST, List.of(), false);
       assertThat(analyst).isNotEmpty().hasSizeLessThanOrEqualTo(3);
@@ -123,10 +125,10 @@ class StarterPromptsTest extends BaseAssistantTest
       new DeleteAction().execute(new DeleteInput("page").withQueryFilter(new QQueryFilter()));
       QContext.clear();
 
-      UiApiGateway gateway = config.getRuntime().getUiApiGateway();
+      UiApiGateway gateway = RuntimeInternals.gateway(config.getRuntime());
       for(int day = 0; day < 20; day++)
       {
-         StarterPrompts daily = new StarterPrompts(config.getRuntime().getToolbox(), Clock.fixed(NOW.plusSeconds(86400L * day), ZoneOffset.UTC));
+         StarterPrompts daily = new StarterPrompts(Toolboxes.data(config.getRuntime()), Clock.fixed(NOW.plusSeconds(86400L * day), ZoneOffset.UTC));
          List<String>   rs    = daily.forUser(context(AssistantTestFixture.EDITOR, gateway), AssistantTestFixture.EDITOR, List.of(), true);
          assertThat(rs).isNotEmpty();
          assertThat(String.join("|", rs)).doesNotContain("pages");
@@ -141,7 +143,7 @@ class StarterPromptsTest extends BaseAssistantTest
    @Test
    void stableForTheDay() throws Exception
    {
-      UiApiGateway gateway = config.getRuntime().getUiApiGateway();
+      UiApiGateway gateway = RuntimeInternals.gateway(config.getRuntime());
       List<String> first   = prompts(NOW).forUser(context(AssistantTestFixture.EDITOR, gateway), AssistantTestFixture.EDITOR, List.of(), true);
       List<String> later   = prompts(NOW.plusSeconds(3600)).forUser(context(AssistantTestFixture.EDITOR, gateway), AssistantTestFixture.EDITOR, List.of(), true);
       assertThat(later).isEqualTo(first);
@@ -193,7 +195,7 @@ class StarterPromptsTest extends BaseAssistantTest
    void accessIsRecheckedWithBoundedCalls() throws Exception
    {
       UiApiTestServer.serve(qInstance, config);
-      UiApiGateway  delegate = config.getRuntime().getUiApiGateway();
+      UiApiGateway  delegate = RuntimeInternals.gateway(config.getRuntime());
       AtomicInteger calls    = new AtomicInteger();
       UiApiGateway counting = new UiApiGateway()
       {
@@ -218,7 +220,7 @@ class StarterPromptsTest extends BaseAssistantTest
             return (delegate.invoke(call));
          }
       };
-      StarterPrompts starter = new StarterPrompts(config.getRuntime().getToolbox(), Clock.fixed(NOW, ZoneOffset.UTC));
+      StarterPrompts starter = new StarterPrompts(Toolboxes.data(config.getRuntime()), Clock.fixed(NOW, ZoneOffset.UTC));
 
       starter.forUser(context(AssistantTestFixture.EDITOR, counting), AssistantTestFixture.EDITOR, List.of(), false);
       int firstCalls = calls.get();
@@ -262,7 +264,7 @@ class StarterPromptsTest extends BaseAssistantTest
    void configuredPromptsRespectTotalLimit() throws Exception
    {
       StarterPrompts starter = prompts(NOW);
-      List<String> result = starter.forUser(context(AssistantTestFixture.LIMITED, config.getRuntime().getUiApiGateway()), AssistantTestFixture.LIMITED,
+      List<String> result = starter.forUser(context(AssistantTestFixture.LIMITED, RuntimeInternals.gateway(config.getRuntime())), AssistantTestFixture.LIMITED,
          List.of("[blog_post] Denied", "[none] One", "[none] Two", "[media] Denied too", "[none] Three", "[none] Four"), false);
       assertThat(result).containsExactly("One", "Two", "Three");
    }
@@ -276,7 +278,7 @@ class StarterPromptsTest extends BaseAssistantTest
    void nextConfigReflectsRevokedDataAccess() throws Exception
    {
       UiApiTestServer.serve(qInstance, config);
-      context(AssistantTestFixture.ANALYST, config.getRuntime().getUiApiGateway());
+      context(AssistantTestFixture.ANALYST, RuntimeInternals.gateway(config.getRuntime()));
       AssistantApi api = new AssistantApi(config.getRuntime(), QContext.getQSession());
       assertThat(String.valueOf(((Map<?, ?>) api.config().get("profile")).get("starterPrompts"))).contains("daily stats");
 
@@ -284,7 +286,7 @@ class StarterPromptsTest extends BaseAssistantTest
       config.getRuntime().getStore().insert(new AssistantDataAccess().withObjectType(AssistantDataAccess.TYPE_TABLE)
          .withObjectName("analytics_daily_stat").withMode("NONE"));
       config.getRuntime().getDataAccessService().invalidate();
-      context(AssistantTestFixture.ANALYST, config.getRuntime().getUiApiGateway());
+      context(AssistantTestFixture.ANALYST, RuntimeInternals.gateway(config.getRuntime()));
       assertThat(((Map<?, ?>) api.config().get("profile")).get("starterPrompts")).isEqualTo(List.of());
    }
 
@@ -297,14 +299,14 @@ class StarterPromptsTest extends BaseAssistantTest
    void changedSessionPermissionsAndToolPolicyAreRechecked() throws Exception
    {
       StarterPrompts starter = prompts(NOW);
-      UiApiGateway gateway = config.getRuntime().getUiApiGateway();
+      UiApiGateway gateway = RuntimeInternals.gateway(config.getRuntime());
       assertThat(starter.forUser(context(AssistantTestFixture.EDITOR, gateway), "same-user", List.of(), false)).isNotEmpty();
       assertThat(starter.forUser(context(AssistantTestFixture.LIMITED, gateway), "same-user", List.of("[blog_post] Old access"), false)).isEmpty();
 
       UiApiToolbox.Context allowed = context(AssistantTestFixture.ANALYST, gateway);
       assertThat(starter.forUser(allowed, "same-user", List.of(), false)).isNotEmpty();
-      UiApiToolbox.Context denied = new UiApiToolbox.Context(allowed.sessionUUID(), null, gateway,
-         new PolicyService.ToolPolicy(true, Set.of(UiApiToolbox.DESCRIBE_TABLE), 50, true), null);
+      UiApiToolbox.Context denied = Toolboxes.context(allowed.sessionUUID(), null, gateway,
+         new PolicyService.ToolPolicy(Set.of(UiApiToolbox.DESCRIBE_TABLE), 50, true), null);
       assertThat(starter.forUser(denied, "same-user", List.of(), false)).isEmpty();
    }
 
@@ -317,7 +319,7 @@ class StarterPromptsTest extends BaseAssistantTest
    void historyAvailabilityIsNotCached() throws Exception
    {
       StarterPrompts starter = prompts(NOW);
-      UiApiToolbox.Context context = context(AssistantTestFixture.ANALYST, config.getRuntime().getUiApiGateway());
+      UiApiToolbox.Context context = context(AssistantTestFixture.ANALYST, RuntimeInternals.gateway(config.getRuntime()));
       assertThat(String.join("|", starter.forUser(context, AssistantTestFixture.ANALYST, List.of(), true))).contains("What changed");
       assertThat(String.join("|", starter.forUser(context, AssistantTestFixture.ANALYST, List.of(), false))).doesNotContain("What changed");
    }
@@ -331,8 +333,8 @@ class StarterPromptsTest extends BaseAssistantTest
    void revokedDateFieldRemovesRecencyPrompts() throws Exception
    {
       StarterPrompts starter = prompts(NOW);
-      UiApiToolbox.Context context = context(AssistantTestFixture.ANALYST, config.getRuntime().getUiApiGateway());
-      String described = config.getRuntime().getToolbox().execute(context, "describe-date-fixture", UiApiToolbox.DESCRIBE_TABLE,
+      UiApiToolbox.Context context = context(AssistantTestFixture.ANALYST, RuntimeInternals.gateway(config.getRuntime()));
+      String described = Toolboxes.execute(config.getRuntime(), context, "describe-date-fixture", UiApiToolbox.DESCRIBE_TABLE,
          Map.of("table", "analytics_daily_stat")).getResult().getModelContent();
       assertThat(described).contains("\"name\":\"statDate\"", "\"type\":\"DATE\"");
       assertThat(String.join("|", starter.forUser(context, AssistantTestFixture.ANALYST, List.of(), false))).contains("recent");
@@ -353,7 +355,7 @@ class StarterPromptsTest extends BaseAssistantTest
    void changedVisibleRowsAreRechecked() throws Exception
    {
       StarterPrompts starter = prompts(NOW);
-      UiApiGateway gateway = config.getRuntime().getUiApiGateway();
+      UiApiGateway gateway = RuntimeInternals.gateway(config.getRuntime());
       assertThat(starter.forUser(context(AssistantTestFixture.ANALYST, gateway), AssistantTestFixture.ANALYST, List.of(), false)).isNotEmpty();
       QContext.init(qInstance, AssistantTestFixture.sessionFor("seeder-0"));
       new DeleteAction().execute(new DeleteInput("analytics_daily_stat").withQueryFilter(new QQueryFilter()));

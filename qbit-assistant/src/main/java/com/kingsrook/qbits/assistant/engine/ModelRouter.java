@@ -180,7 +180,9 @@ public class ModelRouter
 
    /*******************************************************************************
     ** Buffer a classifier reply, with a three-second deadline and four output
-    ** tokens. Errors and non-exact answers leave the heuristic decision intact.
+    ** tokens. Errors and non-exact answers leave the heuristic decision intact,
+ ** and so does a classifier model for which no spending limit is in force
+ ** (BudgetService.limitInForce): it is not asked.
     *******************************************************************************/
    private String classify(Integer modelId, String question, AssistantTurn turn, PolicyService.EffectivePolicy policy, TurnClassification classification,
       RunningTurn running, Instant deadline, Consumer<String> notice) throws QException, InterruptedException
@@ -188,6 +190,16 @@ public class ModelRouter
       classification.inherit(runtime.getStore().getConversation(turn.getUserId(), turn.getConversationId()));
       ProviderService.Active active = runtime.getProviderService().resolveModel(modelId, classification.getClassification() == DataClassification.PHI, false);
       if(active == null || PhiRoutingGuard.check(classification, active.row(), runtime.getConfig().getHipaaMode()).isPresent())
+      {
+         return (null);
+      }
+      ///////////////////////////////////////////////////////////////////////
+      // no model is called for a person with no spending limit in force,  //
+      // and the classifier is a model call: a limit that covers the       //
+      // answering model alone (a MODEL or PROVIDER budget) does not cover //
+      // it. Without one the heuristic decides, and nothing is spent       //
+      ///////////////////////////////////////////////////////////////////////
+      if(!runtime.getBudgetService().limitInForce(turn.getUserId(), active, policy.budgets()))
       {
          return (null);
       }

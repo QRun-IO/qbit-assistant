@@ -48,6 +48,19 @@ import com.kingsrook.qqq.backend.core.model.data.QRecord;
  ** row, and the call is recorded in assistant_usage with purpose TEST.
  ** Error text comes from the provider exception, which never carries the key
  ** or the request.
+ **
+ ** The one model call that does not ask whether a spending limit is in force
+ ** (BudgetService.limitInForce), by decision: it is an administrator's
+ ** diagnostic, not the assistant answering a person. An administrator must be
+ ** able to find out that a provider and its key work before putting a limit
+ ** and people on it, and after the limits were switched off. What bounds it
+ ** instead: only a holder of assistant.admin can run it (it is a record
+ ** action on the provider and model tables, which only they can open); it
+ ** sends the fixed prompt above and nothing of a person or a record, with no
+ ** tools; it asks for at most PING_MAX_TOKENS output tokens; and every call
+ ** is a row of assistant_usage (purpose TEST), so it shows in the usage and
+ ** counts towards every budget that is in force. Testing an embedding model
+ ** goes through the embedding service, which does ask.
  *******************************************************************************/
 public final class ConnectionTest
 {

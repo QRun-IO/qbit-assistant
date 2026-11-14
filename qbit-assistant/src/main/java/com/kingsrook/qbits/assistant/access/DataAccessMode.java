@@ -20,7 +20,10 @@ package com.kingsrook.qbits.assistant.access;
 /*******************************************************************************
  ** What the assistant may do with a table or process, on top of (never instead
  ** of) the user's own permissions: NONE, READ (read tools), READ_WRITE (read
- ** and write tools; processes: run).
+ ** and write tools; processes: run). READ_WRITE grants nothing: it is "no
+ ** restriction", the assistant may propose what the signed-in person may do
+ ** themselves. It is the default, declared in code (AssistantQBitConfig); an
+ ** administrator's row can only narrow it (see DataAccessService).
  *******************************************************************************/
 public enum DataAccessMode
 {

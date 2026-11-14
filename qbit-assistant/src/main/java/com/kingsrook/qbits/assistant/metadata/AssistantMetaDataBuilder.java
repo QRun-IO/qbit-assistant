@@ -37,6 +37,7 @@ import com.kingsrook.qbits.assistant.model.AssistantMessage;
 import com.kingsrook.qbits.assistant.model.AssistantModel;
 import com.kingsrook.qbits.assistant.model.AssistantModelPrice;
 import com.kingsrook.qbits.assistant.model.AssistantPendingAction;
+import com.kingsrook.qbits.assistant.model.AssistantPendingActionClaim;
 import com.kingsrook.qbits.assistant.model.AssistantPolicy;
 import com.kingsrook.qbits.assistant.model.AssistantProfile;
 import com.kingsrook.qbits.assistant.model.AssistantProfileSkill;
@@ -252,7 +253,15 @@ public class AssistantMetaDataBuilder
 
       tables.add(readOnly(owned(base(AssistantPendingAction.TABLE_NAME, "Assistant Pending Action", "pending_actions", AssistantPendingAction.class), false))
          .withRecordLabelFormat("%s #%s").withRecordLabelFields("toolName", "id"));
-      text(tables.get(tables.size() - 1), "paramsJson");
+      text(tables.get(tables.size() - 1), "paramsJson", "beforeJson");
+
+      ///////////////////////////////////////////////////////////////////////
+      // the one decision of a pending action: its unique key is what lets //
+      // exactly one request confirm or cancel an action                   //
+      ///////////////////////////////////////////////////////////////////////
+      tables.add(readOnly(owned(base(AssistantPendingActionClaim.TABLE_NAME, "Assistant Pending Action Claim", "task_alt", AssistantPendingActionClaim.class), false))
+         .withUniqueKey(new UniqueKey("pendingActionId"))
+         .withRecordLabelFormat("%s #%s").withRecordLabelFields("decision", "pendingActionId"));
 
       tables.add(readOnly(owned(base(AssistantDataAudit.TABLE_NAME, "Assistant Data Audit", "shield", AssistantDataAudit.class), false))
          .withoutCapabilities(Capability.TABLE_DELETE)

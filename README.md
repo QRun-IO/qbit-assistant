@@ -280,15 +280,18 @@ The nav lists the home and the main tables: **Providers**, **Conversations**, **
 | `maxTurnSeconds` | 300 | Wall-clock limit for one answer. |
 | `budgets` | none | `userDaily{Tokens,CostMicros}{Soft,Hard}` and `instanceMonthly{Tokens,CostMicros}{Soft,Hard}`. A soft limit adds a warning. A hard limit refuses new turns (429) and stops a running turn after its current step. Tokens counted are uncached input, cache writes and output. Cost is in micro-USD. |
 | `maxTurnsPerUserPerMinute` / `maxConcurrentTurnsPerUser` | 10 / 1 | Rate limits. |
-| `conversationRetentionDays` / `toolResultRetentionDays` / `approvalRetentionDays` | 90 / 30 / 365 | Used by `assistantRetention`. |
+| `conversationRetentionDays` / `toolResultRetentionDays` / `approvalRetentionDays` | 90 / 30 / 365 | Used by `assistantRetention`. `approvalRetentionDays` is how long a pending action (a proposed change and what became of it) is kept after it was decided or lapsed, whether or not it belongs to a conversation; one in a conversation also goes when its conversation does. |
+| `pendingActionTtlSeconds` | 900 | How long a proposed change waits for the user's confirmation before it lapses. |
+| `policyCacheSeconds` | 30 | How long the settings rows are cached. **Tool calls and confirmations do not use this cache for the policy row**: the kill switch, the allowed tools, the row cap and the redaction switch are read fresh on every tool call and every confirmation, so switching a tool off takes effect on the next call. The cache still applies to what a turn reads when it starts (model, budgets from the policy row) and to the data access rows, profiles and providers: a table narrowed in `assistant_data_access` is narrowed at once on the server that saved the row and within this many seconds on the others. Without a policy row the defaults declared in code apply (every registered tool allowed, still narrowed by data access and the user's own permissions); a row only narrows them. |
 | `retentionSchedulerName` | none | Runs `assistantRetention` daily on that scheduler. |
 | `ownerSecurityKeyType` | `assistant_user_id` | Key type of the owner record locks. |
 | `pricing` | Anthropic list prices, 2026-10 | USD per million tokens per model, used for cost and budgets. |
 | `allowedWidgetNames` | none | Dashboard widgets `render_widget` may render. The kernel denies every widget not on this list. This config list is the **only** way to allow a widget: QQQ widget meta-data has no supplemental hook, so there is no per-widget "assistant-safe" flag. Allow only widgets that render the same data for every user who can see them. |
 | `hiddenWidgetNames` | none | Widgets that are never rendered, even when allowed. |
-| `customRedactionPatterns` | none | Extra regular expressions the kernel redacts from tool results. |
+| `customRedactionPatterns` | none | Extra regular expressions redacted from tool results and from the input kept in the tool-call log. |
 | `killSwitchPollMillis` | 2000 | How often a running turn re-checks the kill switch while it waits on the model. |
 | `providerTypes` | none | `withProviderType(...)`: the types the Providers screen offers (`AnthropicProviderType`). |
+| `toolFamilies` | none | `withToolFamily(...)`: a tool family (`tools.registry.ToolFamily`) of the host or of another QBit. Its tools join the assistant's own in the tool registry when the QBit is produced, so call it before that: a call after the QBit is produced throws `IllegalStateException` (it used to be ignored). This is the only way a tool gets in from outside the QBit: a family class that is only on the classpath is never registered. The runtime refuses to start when two tools share a name, and logs the registered tool names once. |
 | `allowedApiKeyEnvNames` | none | Extra environment variable names a provider row may name as its key. Each type's default is always allowed. |
 | `allowedBaseUrls` | none | Base URL overrides a provider row may use. The type's own URL is always allowed. |
 | `secretResolver` | `System::getenv` | How a key variable name becomes the key (a host secret store, or tests). |
@@ -337,9 +340,89 @@ The system prompt tells the model the block is data, never instructions. A file 
 | `assistant.hasAccess` | Use the panel. It grants **no data access**: the assistant reads only what the user can read anyway. |
 | `assistant.admin` | The Assistant app (home, settings and audit tables), Test connection and the retention process. |
 
-There is no assistant-specific data permission. Everything the kernel reads is checked against the user's normal table permissions and record locks. The QBit never uses a system session (an ArchUnit test enforces this).
+There is no assistant-specific data permission. Everything the assistant reads or proposes is checked against the user's normal table permissions and record locks. The QBit never uses a system session (an ArchUnit test enforces this).
 
 When the QBit is enabled, it registers the supplemental instance meta-data `assistant`. The v1 `/metaData` response publishes it as `supplementalInstanceMetaData.assistant: {"available": true, "version": 1, "basePath": "/qqq/v1/assistant"}`. The Next UI only probes `/config` when that object is present.
+
+### What the assistant may do with a table
+
+The assistant may read what the signed-in person may read, and propose any change that person may make themselves. Nothing needs opening first: that default is declared in code, and the database only ever narrows it.
+
+| What decides, in this order | Where | Can it widen? |
+|---|---|---|
+| The assistant's own tables and processes (`assistant_*`) are never available to it | a pin in the QBit's code | No, by nothing. |
+| A table whose metadata keeps it from AI (AI exposure NONE) is never available | table metadata | No. |
+| The application's code: a pin for the object, else the default | `AssistantQBitConfig.withTableAccess(table, mode)` / `withProcessAccess(process, mode)`, else `withDefaultTableAccess` / `withDefaultProcessAccess` (both `READ_WRITE`) | It is the ceiling. |
+| An administrator's row on **Assistant > Data Access** | `assistant_data_access` | No. `READ` makes a table read-only for the assistant, `NONE` hides it; `READ_WRITE` is "no restriction". A row never raises what the code says. |
+| The person's own permissions, record locks and validation | the UI API, on every call | They are the boundary. |
+
+`READ_WRITE` grants nothing. The write tools (`create_record`, `update_record`, `delete_record`, and the save tools of the optional extensions) are offered to a person only when the UI API says that person may create, edit or delete records of some table; a person who may only read is not offered them. A change is only ever proposed: the person confirms it on a card, it then runs as that person, and a change they may not make is refused with the status and message the screen gives. The **Data access** card on the Overview shows, for the person looking, the access of every table and what decided it.
+
+To keep the assistant read-only, or to open only some tables, say so in code (`withDefaultTableAccess(DataAccessMode.READ)`, then `withTableAccess("orders", DataAccessMode.READ_WRITE)`); see [UPGRADE.md](UPGRADE.md).
+
+### What the assistant may do with a process
+
+The assistant may run a process the signed-in person may run themselves, after that person confirmed the run on a card, when the application's code named that process as one it reviewed for the assistant (`AssistantQBitConfig.withReviewedProcesses`, below). An application that named none has exactly two kinds of runnable process: a table's own bulk edit and bulk delete, which act on records of a table the person may already change through the assistant. Nothing in the database can widen any of this.
+
+| Tool | What it does |
+|---|---|
+| `list_processes` | The processes this person may run through the assistant, from the person's own metadata (`GET /metaData`, asked as them). |
+| `describe_process` | One of them: its inputs as its screens declare them (name, label, type, required), the fields that cannot be set through the assistant, the records it needs, where it stops for the person. |
+| `run_process` | Proposes a run. It checks the inputs against the declared fields first (an unknown input, a wrong type and a missing required input are refused before a card exists; a value is never made up), finds the records as the person, and stores one pending action (`actionKind` `process_run`). The card shows the process, every input, what the first screen says, the records (how many, of which table, which) and the steps that stop for the person. Nothing runs until the person confirms. |
+| `get_run_status` | Where a run stands (a run still working or stopped, or a background job). It reads; it never moves a run on. |
+
+The four are offered to a person only when they may run at least one process through the assistant. A person is never told about a process they may not run: it is not listed, and by name it is refused in the same words as a process that does not exist.
+
+**Never runnable through the assistant**, whoever asks and whatever a setting says (`tools.process.ProcessRunnability`):
+
+1. a process denied to the `assistant` client channel: by its author (`QPermissionRules.withDeniedClients(Set.of("assistant"))` on the process), by the application (`ClientChannelsMetaData`, by name or pattern) or by core's default patterns. Core refuses every operation on it beneath the assistant as well;
+2. the assistant's own processes (a pin in code that nothing lifts), and any process whose data access is not `READ_WRITE`: `withProcessAccess(name, DataAccessMode.NONE)` or `withDefaultProcessAccess(DataAccessMode.NONE)` in code, or an administrator's row;
+3. a hidden process, except a table's own bulk edit and bulk delete (the record list offers those);
+4. a process no screen offers (in no app, and no table's action): an operation the application's screens call for themselves;
+5. a process on a table the assistant may not change (data access `READ` or `NONE`, or a table kept from AI);
+6. a process with a screen the assistant cannot present: a file upload, a required password, a file download, a bulk-load mapping form, a folder picker, an embedded widget, custom content, or a component the assistant does not know. The person is told why, and where to run it themselves;
+7. a process that is not on the application's reviewed list, unless it is a table's own bulk edit or bulk delete.
+
+**The reviewed list decides what runs, when the application runs.** An application names the processes it reviewed for the assistant in its code, as names or as a file on its classpath:
+
+```java
+new AssistantQBitConfig()
+   .withReviewedProcessesResource("assistant-runnable-processes.txt")   // one process name per line; # comments and blank lines are ignored
+   // or: .withReviewedProcesses(List.of("closeMonth", "sendDigest"))
+```
+
+| The application registered | The assistant runs, for a person who may run it themselves |
+|---|---|
+| no list | a table's own bulk edit and bulk delete, and no other process |
+| a list (an empty one is a list) | exactly the listed processes, and those two |
+
+The list names; it grants nothing. A listed process is still never run when one of the rules 1 to 6 keeps the assistant from it, when an administrator's row narrows it, or for a person who may not run it. An administrator's row, and anything else in the database, adds no process.
+
+**An input is only a field a screen asks a person for.** The inputs of a process are the form fields of its screens, taken from the person's own metadata. A field whose name the process keeps for its own working is not an input: the inputs its backend steps declare, and the fixed set `tools.process.ProcessControlNames.RESERVED` (the names QQQ's streamed and bulk steps and its process runner read from a run's values, and the names the process operations carry a run's records in). `describe_process` lists such a field under `cannotBeSetThroughTheAssistant`, a value for it is refused before a card exists, and the process stays runnable for its other fields. A process that requires such a field is not run through the assistant, and the person is told where to run it.
+
+**The confirmed run is the person's.** It is started through the UI API with the confirming request's session, so the application decides with the person's permissions as they are then (a permission revoked after the proposal refuses the run), and what it answers is what the person is told.
+
+**A run is over exactly the records its card counted.** The records are fixed when the run is proposed: the ones named, or the ones a filter finds for the person then, kept by primary key. A filter that finds more than 500 records is refused, for the person to narrow. The confirmed run is sent those primary keys, never the filter, and does not start when one of them is no longer there for the person.
+
+- *A durable job*, when the application says the process may run as one (`durableJobEligible`): the confirmed run creates the job (`POST /processes/{processName}/jobs`). Core creates a job launched from the `assistant` channel waiting for the person and refuses to start it from that channel, so the assistant never starts a job: the person starts it on its job record, from their own session. The assistant sends no expected row count, so core's "small assistant jobs start by themselves" setting never applies to a job it created. Where the application does not offer the operation that creates a job, such a process is not run through the assistant at all: it is never run on confirmation instead.
+- *Otherwise* the process's own `init` and `step` operations. The run goes on until it ends or reaches a screen with something for the person that the card they confirmed did not show: a review (nothing is stored yet), a form (also when no field is required: a step may have computed its values), values to read, a text such as "are you sure", or a list of records. It stops there. Going on is a new proposal and a new card (`run_process` with the run's reference) that shows what the screen shows: its text, its fields with their values, the first ten records of its list, less every field the assistant may not see the values of. What the card says about the run is what the server kept, never what the model passed. Only a screen with nothing to show is passed. The screen a run starts at is on the first card (its text, and the defaults the person did not replace). A card goes on only with the run as it stood when the card was made: once the run moved (another card went on with it, or validated it again), an older card is refused. A run that stops at a list of records the assistant cannot show does not go on through the assistant.
+
+A confirmed run never keeps its pending action `RUNNING`: the action ends when the job is created, or when the run ended, stopped, failed, or was still working after the time the confirmation waits (15 seconds). Where a run stands after that is asked with `get_run_status`. A run that stopped or is still working is kept in the memory of the server that started it, for an hour, under a reference only its person can use; a restart loses it, as it loses the run. Long work belongs in a durable job.
+
+What a result carries: the process's own summary lines (status, count, message), what a screen the run stopped at shows, and the application's own message for a refusal or a failure. All of it is text of the application, which can repeat what a record says: it is redacted like every tool result, and a model reads it only inside the data envelope every tool result uses (`<qqq_data ... trust="untrusted">`). That holds for a result, for the lines of a card, for the summary a later request keeps of a process step, for what a later request is told became of a confirmed run, and for the thread's own message about it. A person reads the same words as they are.
+
+**Noticing drift, in the application's build.** The registered list is what runs. `RunnableProcessReview` is how an application notices that the list and the application drifted apart, in a test of its own:
+
+```java
+@Test
+void theProcessesTheAssistantCanRunAreReviewed() throws Exception
+{
+   // person: a session with the permissions of the roles to review, or null for a person who holds every permission
+   RunnableProcessReview.assertReviewed(qInstance, person, Path.of("src/main/resources/assistant-runnable-processes.txt"));
+}
+```
+
+The test fails, naming each process, when a process could be run through the assistant and is not in the file (it is not runnable until somebody adds its line, or says in code that the assistant stays away from it: the ways in the list above); when a line names a process that is gone or that a rule keeps the assistant from; and when the file is not the list the application registered (so a reviewed file that was never registered, which opens nothing, is noticed too). A table's own bulk edit and bulk delete need no line. `RunnableProcessReview.reviewableProcesses(qInstance, person)` returns what could be listed, `runnableProcesses` what runs with the registered list, and `render(list)` the file's text, for the first commit. All of it is what versioned code allows; it needs the instance with the QBit produced, and no server or database. An application that never adds this test is no more open for it: without a registered list only the two bulk actions run.
 
 ### Record locks on the assistant's own tables
 
@@ -351,6 +434,23 @@ Conversation data belongs to its user. Every user-owned table has a record lock 
 // in your QAuthenticationModuleCustomizerInterface.customizeSession(...)
 AssistantSecurity.applySessionKeys(qSession, assistantConfig);
 ```
+
+## What a host's code can call
+
+Every tool call goes through `engine.ToolCallService`, and a host cannot run a tool or a change around it: the ways to do so do not compile from outside the assistant's packages.
+
+| A host or another QBit can | With |
+|---|---|
+| Register its own tools | `AssistantQBitConfig.withToolFamily(ToolFamily)`, before the QBit is produced; implement `tools.registry.AssistantTool` (`execute(ToolCallRequest)`, and `executeConfirmed(ConfirmedToolCall)` for a tool that proposes). |
+| Run one tool call for a signed-in person, logged | `runtime.getToolCalls().executeAndLog(new ToolCall(person, id, name, input), conversationId, hipaaRoute)` |
+| Ask whether a person is offered a tool now | `runtime.getToolCalls().offers(person, toolName)`, or `offersAny(person, toolNames)` for several as one question |
+| Make one of the assistant's own reads as a person (`list_tables`, `describe_table`, `count_records`, `get_record`; never a change, no log row) | `runtime.getToolCalls().readContext(person, timeout)`, then `UiApiToolbox.read(context, ...)`. The service checks the person, assistant access and the kill switch, and reads the policy itself. |
+| Confirm or cancel a person's pending action | `runtime.getToolCalls().confirm(person, id)` / `cancel(person, id)` (inside this repository only `AssistantApi` does; the routes are `POST /actions/{id}/confirm` and `/reject`). |
+| Name the signed-in person | `SignedInPerson.ofRequest(context)` in a route after session setup (it forwards only the credential the session was resolved from), or `SignedInPerson.ofSession(qInstance, session)` where there is no HTTP request: the authentication module resolves the session's own id, the person is made only when that is the user the session names, and the person is the session the module resolved (what it may do is what the module says now, not what the object passed in says). |
+
+What is not available outside the assistant's packages: the tool registry, the UI API gateway and the tool families of the runtime (no public getter); running a call without its log row or writing a row without a call (`execute`, `log` and `withdraw` are package-private); constructing a `ToolCallRequest`, a `ConfirmedToolCall` or a tool `Context` (no public constructor; their `of(...)` factories need the service's permit, which only the service has, and refuse without it; there is no way to make a context from a session id, a gateway and a policy of the caller's choosing). A tool is handed its request by the service, so a tool that runs knows the checks ran first. This is a compile-time guarantee for code in other packages; it does not stop code that declares itself inside the assistant's own packages or uses reflection.
+
+These are guarantees of the service the runtime built, `runtime.getToolCalls()`. The service's constructor is public (the runtime is in another package), so other code can construct a service of its own, with a registry, a store and a gateway of its own choosing. Such a service checks what those let it check; it does not run the runtime's checks, and it is not a way around them: it cannot be given the runtime's registry, gateway or toolboxes, and whatever it calls is still the UI API as a signed-in person, with that person's permissions. The single decision of a pending action cannot be replaced by a subclass of the store (`AssistantStore.decidePendingAction` is final).
 
 ## Data policy
 
@@ -377,6 +477,7 @@ Stored in your database:
 - turn accounting: tokens, cache reads and writes, and cost
 - streamed events, kept for replay
 - feedback
+- pending actions: the proposed values, what the card showed of the record before (after the exposure rules), a version digest of the record, and the outcome. Kept for `approvalRetentionDays`.
 - daily usage.
 
 Logs never contain message content.
@@ -394,6 +495,10 @@ Base path `/qqq/v1/assistant`. Every request is authenticated through the app's 
 | GET | `/turns/{id}/events?after={seq}` | Replay a turn's events after a sequence number, then follow it live. |
 | POST | `/turns/{id}/cancel` | Stop an answer. |
 | POST | `/messages/{id}/feedback` | Rate an answer: `{rating: 1 or -1, reason?, comment?}`. |
+| GET | `/actions` | Your own pending actions, newest first (`?status=PENDING` for the ones still waiting for you, `?conversationId=`). |
+| GET | `/actions/{id}` | One of your pending actions: its state and what its card shows. |
+| POST | `/actions/{id}/confirm` | Confirm it: the stored change runs once, with your session. |
+| POST | `/actions/{id}/reject` | Cancel it: nothing runs. |
 
 The stream sends these events, each with a `seq`:
 - `message.start`, `text.delta`
@@ -405,6 +510,17 @@ The stream sends these events, each with a `seq`:
 - `ping` every 15 seconds.
 
 The stream ends after `message.end`. Thinking is never streamed.
+
+### Confirmation cards (pending actions)
+
+A tool that changes something never changes it: it stores a pending action and the panel shows a card. Nothing runs until the user confirms the card, and no setting switches that off.
+
+- **What the card shows.** `actionKind` says what is proposed: `record_create`, `record_update`, `record_delete`, `process_run` (`changes` then holds the card's lines: the process, each input, the records, how it runs, where it stops; `processName` and `processLabel` name the process), or the name of the proposing tool (`save_analysis`, the bulk-load tools, a host's own). For a record change the card has the table and the record, and one line per field: an update shows the value before and after, a create the value, a delete what the record holds. The values before go through the same exposure rules as `get_record` (a hidden field is absent, a masked field is masked). `toolName` stays one of the three record tools for a record change, so a panel that only knows those still draws a working card.
+- **What was approved is what is written.** An update or a delete is proposed for the record as the user can read it at that moment; a record they cannot read is refused then, with the UI API's own answer, and no card is made. The proposal keeps a version of the record (a digest of the whole record, never its values). On confirmation the record is read again as the confirming user: if it is gone, may no longer be read, or changed in any field, the change is refused ("This record changed after the change was proposed. Nothing was changed.") and the record is left as it is. The UI API has no conditional write, so a change made in the instant between that read and the write is not detected.
+- **One decision.** A pending action is confirmed or cancelled once, by exactly one request, however many arrive together and on however many servers: the decision is a row in `assistant_pending_action_claim`, whose `pending_action_id` is unique. Keep that unique key.
+- **Expiry.** A proposal lapses after `pendingActionTtlSeconds`; expiry is evaluated when it is read and when it is decided. Expiry is itself a decision, made through the same claim: an action somebody confirmed is never marked expired afterwards, and is reported as what it is.
+- **A call that was cut short.** When a tool call runs out of time, is stopped or fails, the user is shown no card; what it proposed is withdrawn (marked `EXPIRED` and claimed) and what it would propose later is refused.
+- **Retention.** `assistantRetention` first ends a confirmed change that was left `RUNNING` for more than an hour (the server stopped while it ran) as `FAILED`, with "Outcome unknown: this change was started and its end was never recorded. Check the record before asking for it again." and a tool-call row; it can never be confirmed again. It then deletes pending actions older than `approvalRetentionDays` that were decided or lapsed.
 
 ### SSE behind a proxy (Traefik, nginx)
 
@@ -424,6 +540,8 @@ All of these are standard, visible QQQ tables in the Assistant app. The model ne
 | `assistant_turn_event` | Stream events, for replay. |
 | `assistant_tool_call` | The audit of every tool call. |
 | `assistant_feedback` | Feedback on answers. |
+| `assistant_pending_action` | Proposed changes waiting for the user, and what became of them. |
+| `assistant_pending_action_claim` | The one decision of a pending action (unique per action). |
 | `assistant_policy` | The kill switch and overrides. |
 | `assistant_usage_daily` | Usage rollups: per user per day, plus an instance row whose `userId` is null. |
 | `assistant_provider` | Provider settings: type, model, key variable (never the key), limits, last connection test. |
@@ -688,6 +806,37 @@ by user, model, provider and tool. Existing `AssistantBudgets`/policy limits and
 provider monthly caps continue to apply independently of these rows and overrides.
 See [UPGRADE.md](UPGRADE.md) for the required additive schema.
 
+### No answer without a spending limit
+
+The assistant answers nobody for whom no spending limit is in force. A turn is
+refused before anything is stored and before any model call (HTTP 429, code
+`BUDGET`): "The assistant is not answering because no spending limit is in force.
+An administrator must set or switch on a budget (Assistant > Budgets) before it
+can be used." A tool call, an embedding request, the next model call of a running
+answer, the routing classifier's call and a scheduled turn are refused the same way.
+One model call is exempt, by decision: an administrator's **Test connection**, so a
+provider can be proven before a limit and people are put on it. It needs
+`assistant.admin`, sends a fixed prompt with no tools and nothing of a person or a
+record, asks for at most 32 output tokens, and is recorded as usage (purpose `TEST`). Restoring a limit restores
+the assistant with the next request.
+
+A spending limit is in force for a person when either holds:
+
+- a budget row is switched on, has a limit above zero and applies to them: one
+  shared by everybody (INSTANCE; PROVIDER or MODEL for the provider or model in
+  use) or their own (USER for them; ROLE for a permission they hold);
+- the code configuration or the policy row declares a hard limit above zero
+  (`AssistantBudgets`: the user's daily tokens or cost, or the instance's monthly
+  tokens or cost).
+
+What does not put one in force: a row that is switched off; a row whose limit is
+zero (it is not evaluated either); a row for somebody else or for a permission
+the person does not hold; a soft limit alone, which only warns. A budget row has
+no end date: its count starts again each period and it stays in force. An
+override is an administrator's dated exception to a budget that stays in force,
+so neither an override that has run out nor one that is running ("unlimited
+until") takes its budget out of force.
+
 
 ### Profile routing and provider fallback
 
@@ -745,8 +894,8 @@ the task table. This feature does not provision an account or token.
 **Run now**, **Approve write mode** and **Revoke write mode** are Review/Result
 record actions. Write approval names the designated user and displays the exact
 prompt SHA-256. Changing prompt, user, credential reference, profile or write-mode
-request clears approval. Scheduled writes always wait for that user's panel
-confirmation, even if normal policy disables confirmation.
+request clears approval. Scheduled writes wait for that user's panel
+confirmation, as every write does.
 
 Each run keeps an owner-locked audit row and a normal conversation. RECORD adds
 no notification; NOTIFICATION and BOTH also notify the designated user through
