@@ -101,6 +101,16 @@ import static org.assertj.core.api.Assertions.assertThat;
  *******************************************************************************/
 class ChatToolSetTest extends BaseAssistantTest
 {
+   ///////////////////////////////////////////////////////////////////////////
+   // The file changed a third time, with "one confirmation for a set", and //
+   // the cached request prefix changes once with it. It differs from the   //
+   // file before in exactly one way: the description of run_process, in    //
+   // each of the three scenarios that offer it, now says that the user     //
+   // confirms ONE card and the run then goes to its end, and that the same //
+   // change to several records is one call of the table's own bulk action. //
+   // The replacement was made in the file as text; nothing was generated.  //
+   ///////////////////////////////////////////////////////////////////////////
+
    private static final String EXPECTED = "/tool-registry/chat-tools-before-registry.txt";
 
    private static final Set<String> RESTRICTED = Set.of(UiApiToolbox.LIST_TABLES, UiApiToolbox.QUERY_RECORDS, UiApiToolbox.CREATE_RECORD, "navigate",

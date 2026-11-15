@@ -249,7 +249,7 @@ class ToolCallChecksTest extends BaseAssistantTest
     *******************************************************************************/
    private static List<Map<String, String>> requestsFor(String tableName)
    {
-      return (UiApiTestServer.SCHEDULED_REQUESTS.stream().filter(request -> request.get("path").contains("/table/" + tableName)).toList());
+      return (UiApiTestServer.SCHEDULED_REQUESTS.stream().filter(request -> request.get("path").contains("/table/" + tableName) && !request.get("path").contains("/metaData/")).toList());
    }
 
 
