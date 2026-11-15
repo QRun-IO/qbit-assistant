@@ -78,7 +78,7 @@ public class UiApiToolFamily implements ToolFamily
       Map.entry(UiApiToolbox.COUNT_RECORDS, EXPOSE_THEN_READ),
       Map.entry(UiApiToolbox.GET_RECORD, READ_THEN_EXPOSE),
       Map.entry(UiApiToolbox.SEARCH_RECORDS, EXPOSE_THEN_READ),
-      Map.entry(UiApiToolbox.RENDER_WIDGET, List.of(TOOL_SWITCH, SPECD_OPERATION, PERSON_PERMISSIONS)),
+      Map.entry(UiApiToolbox.RENDER_WIDGET, List.of(TOOL_SWITCH, SPECD_OPERATION, DATA_ACCESS, PERSON_PERMISSIONS)),
       Map.entry(UiApiToolbox.RECORD_HISTORY, READ_THEN_EXPOSE),
       Map.entry(UiApiToolbox.CREATE_RECORD, PROPOSED_WRITE),
       Map.entry(UiApiToolbox.UPDATE_RECORD, PROPOSED_WRITE),
