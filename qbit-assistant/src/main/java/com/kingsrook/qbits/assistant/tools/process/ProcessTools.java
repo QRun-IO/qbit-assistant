@@ -1213,7 +1213,7 @@ public class ProcessTools
          ////////////////////////////////////////////////////////////////////
          render.put("recordCount", selection.count());
          render.put("records", ActionKinds.recordLinks(tableName, plan.get("records")));
-         render.put("before", selection.before());
+         render.put("recordsBefore", selection.before());
       }
 
       /////////////////////////////////////////////////////////////////////////

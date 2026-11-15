@@ -25,6 +25,10 @@ Built so far in this repository (each entry says where the code differs from the
   - The assistant refuses to answer anybody for whom no spending limit is in force (owner decision of
     2026-11-12, not in this document): `BudgetService.limitInForce`.
 
+- One confirmation for a set, no card for what cannot happen, compact answers and the output ceiling: `docs/one-card-for-a-set.md`.
+  It changes what sections 2.3, 3.4, 4.4 and 4.5 below say (a run is confirmed once and goes to its end when its screens show what the
+  card showed; the assistant creates no job; several records are one card through a table's bulk action); its section 6 lists each change.
+
 Owner direction (2026-11-11): build all of it. The assistant in a QQQ application must be able to do
 everything the signed-in person can do, not only read, and the same abilities must be reachable from a
 person's own local agent over MCP.

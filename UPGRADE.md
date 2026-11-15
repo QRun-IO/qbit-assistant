@@ -1,5 +1,37 @@
 # Upgrading qbit-assistant
 
+## One confirmation runs a set to its end (Unreleased, UI API extension assistant 1.11.0)
+
+**After this upgrade a person confirms a run over a set of records once, and it runs to its end: through a table's own bulk edit or bulk delete, or through a process on the host's reviewed list. It comes back to them only when the process would do something their card did not show.** Design and safety argument: `docs/one-card-for-a-set.md`.
+
+### What a host must change
+
+Nothing, for a host on core's defaults: no configuration, no schema change, no permission, no settings row.
+
+One case needs a setting in the host's code. **If the application hands runs of 500 records or fewer to a background job** (it lowered core's `durableThresholdRows` below the sets it wants the assistant to run, or marked a process the assistant may run `alwaysDurable`), core creates that job waiting unless the host lets jobs that came through the assistant start by themselves:
+
+```java
+DurableJobsMetaData.of(qInstance).withAssistantAutoStartMaxRows(500);   // the largest set the assistant runs is 500 records
+```
+
+Without it such a run ends on its card as "did not run": the assistant cancels the waiting job, as the person, instead of leaving it to wait (a waiting job needs a second action from the person, and two of them have core refuse the person's next run). With core's default threshold (1,000 rows) no run through the assistant is handed to a job, and nothing needs setting.
+
+### What changes for a person
+
+- One card for a set, and one confirmation. The card shows the process, what its screens say, every input with its value, and the records (how many, a few by name; the whole list is on the card for a panel that draws it).
+- A run comes back with a new card only when the process counts other records than the card, reports a warning or an error for a record, shows values or records that did not exist when the card was made, or (a host's own process) says something at its review that the card did not.
+- A person who may not make a change is told so, and is no longer offered a card that would be refused.
+- A card proposed before the upgrade and confirmed after it is refused with "propose it again" (cards live 15 minutes).
+
+### What changes for a host's own process on the reviewed list
+
+- It runs through its own `init` and `step` operations also when it may run as a durable job. The assistant no longer calls `POST /processes/{processName}/jobs`.
+- Its forms are filled with the values of the card and passed; its review is passed when it counts the records of the card and, after the full validation the review offers, has only lines that are fine. A line of status INFO at its review brings the run back to the person with a new card: put what a person must know before confirming into the process's help text or inputs (both are on the first card) if one confirmation should be enough.
+
+### API
+
+- UI API extension `assistant` 1.11.0 (additive): `AssistantActionV1` gains `recordCount`, `records` and `recordsBefore` for a run over a set. A panel that does not know them draws the card's lines as before.
+
 ## The assistant runs a process the signed-in person may run (Unreleased, UI API extension assistant 1.10.0)
 
 **After this upgrade, with nothing else changed, the assistant can run two kinds of process for a person who may run them themselves, once that person confirmed the run on a card: a table's own bulk edit and its bulk delete, on a table the assistant may already change for that person.** Every other process stays closed until the application's code names it on a reviewed list. No DDL changes.

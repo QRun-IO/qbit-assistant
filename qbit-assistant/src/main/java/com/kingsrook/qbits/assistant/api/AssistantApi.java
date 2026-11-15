@@ -1351,7 +1351,7 @@ public class AssistantApi
                Map<String, Object> before = action.getBeforeJson() == null ? null : storedObject(action.getBeforeJson());
                if(before != null)
                {
-                  map.put("before", before);
+                  map.put("recordsBefore", before);
                }
             }
          }

@@ -260,7 +260,7 @@ class OneCardForASetTest extends BaseAssistantTest
          .anyMatch(line -> line.startsWith("Records=29 Page records: Stale page 1, Stale page 2, Stale page 3, Stale page 4, Stale page 5 and 24 more (where Title starts with Stale)"));
       assertThat((List<Map<String, Object>>) card.get("records")).as("the card lists the whole set, by name, with links").hasSize(29)
          .allSatisfy(record -> assertThat(String.valueOf(record.get("href"))).startsWith("/app/")).extracting(record -> record.get("label")).contains("Stale page 1", "Stale page 29");
-      Map<String, Object> before = (Map<String, Object>) card.get("before");
+      Map<String, Object> before = (Map<String, Object>) card.get("recordsBefore");
       assertThat(before).containsEntry("count", 29).containsEntry("sampleCap", ProcessTools.MAX_BEFORE_SAMPLE);
       assertThat((List<Map<String, Object>>) before.get("sample")).as("a capped sample of what the pages were").hasSize(ProcessTools.MAX_BEFORE_SAMPLE)
          .first().satisfies(one -> assertThat((Map<String, Object>) one.get("values")).containsEntry("title", "Stale page 1").containsEntry("metaDescription", "Old 1"));
@@ -344,7 +344,7 @@ class OneCardForASetTest extends BaseAssistantTest
       ToolCallOutcome proposed = call(RUNNER, ProcessTools.RUN, Map.of("process", BULK_EDIT, "values", Map.of("metaDescription", "Reviewed"), "filter", startsWith("Bulk page")));
       assertThat(proposed.result().getRender()).containsEntry("summary", "Run Page Bulk Edit on 300 Page records").containsEntry("recordCount", 300);
       assertThat((List<Map<String, Object>>) proposed.result().getRender().get("records")).hasSize(300);
-      Map<String, Object> before = (Map<String, Object>) proposed.result().getRender().get("before");
+      Map<String, Object> before = (Map<String, Object>) proposed.result().getRender().get("recordsBefore");
       assertThat(before).containsEntry("count", 300);
       assertThat((List<Map<String, Object>>) before.get("sample")).hasSize(ProcessTools.MAX_BEFORE_SAMPLE)
          .first().satisfies(one -> assertThat((Map<String, Object>) one.get("values")).as("the field that changes, as it was").containsEntry("metaDescription", "Before 1").doesNotContainKey("content"));
