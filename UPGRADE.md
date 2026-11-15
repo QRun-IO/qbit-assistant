@@ -1,5 +1,21 @@
 # Upgrading qbit-assistant
 
+## render_widget renders only widgets the host allowed (Unreleased)
+
+**After this upgrade the assistant renders no dashboard widget until the application names it in code.** Until now `render_widget` rendered any widget the signed-in person may see, including one that shows rows of a table the assistant may not read.
+
+What a host changes, only if it wants the assistant to render widgets:
+
+```java
+new AssistantQBitConfig()
+   .withAllowedWidgetNames(Set.of("openOrdersByStatus"))                  // nothing else is renderable
+   .withWidgetTables("openOrdersByStatus", Set.of("order", "customer"));  // the tables its renderer reads
+```
+
+- Name the tables each allowed widget reads. The widget is then closed whenever the assistant may not read one of them (a `NONE` row of an administrator, a pin, a table kept from AI). A widget allowed without tables is rendered whatever the data access says: do that only for a widget that shows nothing of a table.
+- Allow only widgets that render the same data for every person who can see them.
+- No schema change, no permission change, no settings row.
+
 ## The assistant runs a process the signed-in person may run (Unreleased, UI API extension assistant 1.10.0)
 
 **After this upgrade, with nothing else changed, the assistant can run two kinds of process for a person who may run them themselves, once that person confirmed the run on a card: a table's own bulk edit and its bulk delete, on a table the assistant may already change for that person.** Every other process stays closed until the application's code names it on a reviewed list. No DDL changes.

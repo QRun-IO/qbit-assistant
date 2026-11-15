@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Supplier;
 import com.kingsrook.qbits.assistant.persistence.TranscriptRedactor;
 import com.kingsrook.qbits.assistant.access.DataAccessMode;
 import com.kingsrook.qbits.assistant.access.DataAccessService;
@@ -164,6 +165,8 @@ public class UiApiToolbox
    private final AiRedactor        redactor;
    private final int               maxCellChars;
    private final AnalysisTools     analysis;
+
+   private Supplier<WidgetRules> widgetRules = () -> WidgetRules.NONE;
 
 
 
@@ -878,11 +881,39 @@ public class UiApiToolbox
 
 
    /*******************************************************************************
+    ** Which widgets render_widget may render, as the host declared it in code.
+    **
+    ** @param allowed the widgets a host allowed; a widget not named is refused
+    ** @param hidden  widgets a host took away again; one named here is refused
+    **                also when it is allowed
+    ** @param tables  for an allowed widget, the tables it reads: it is rendered
+    **                only while the assistant may read every one of them
+    *******************************************************************************/
+   public record WidgetRules(Set<String> allowed, Set<String> hidden, Map<String, Set<String>> tables)
+   {
+      public static final WidgetRules NONE = new WidgetRules(Set.of(), Set.of(), Map.of());
+   }
+
+
+
+   /*******************************************************************************
+    ** The widget rules of the host, read on every call. Without them no widget
+    ** is renderable.
+    *******************************************************************************/
+   public UiApiToolbox withWidgetRules(Supplier<WidgetRules> rules)
+   {
+      this.widgetRules = rules == null ? () -> WidgetRules.NONE : rules;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
     ** The host's check of scheduled delivery (what is missing for a schedule to
     ** run and be emailed; empty when nothing is). Null: only what the instance
     ** itself shows is checked.
     *******************************************************************************/
-   public UiApiToolbox withScheduledDeliveryCheck(java.util.function.Supplier<List<String>> check)
+   public UiApiToolbox withScheduledDeliveryCheck(Supplier<List<String>> check)
    {
       analysis.setScheduledDeliveryCheck(check);
       return (this);
@@ -1495,10 +1526,46 @@ public class UiApiToolbox
 
    /*******************************************************************************
     ** POST /widget/{widgetName}.
+    **
+    ** The renderer of a widget is code of the application, and what it shows
+    ** can be rows of any table: the assistant cannot tell, and the UI API
+    ** decides only whether the person may see the widget. So the rules of the
+    ** assistant decide first, before the application is asked: a widget is
+    ** rendered only when the host allowed it by name (none is, by default),
+    ** did not hide it, and the assistant may read every table the host said
+    ** it reads. Everything else is refused with one answer, which does not
+    ** say whether the widget exists.
     *******************************************************************************/
    private void renderWidget(Context context, Outcome outcome, Map<String, Object> in) throws QException
    {
-      String name = requiredString(in, "name");
+      String      name  = requiredString(in, "name");
+      WidgetRules rules = widgetRules.get() == null ? WidgetRules.NONE : widgetRules.get();
+      String      check = null;
+      if(rules.allowed() == null || !rules.allowed().contains(name))
+      {
+         check = "widget:notAllowed";
+      }
+      else if(rules.hidden() != null && rules.hidden().contains(name))
+      {
+         check = "widget:hidden";
+      }
+      else
+      {
+         for(String tableName : rules.tables() == null || rules.tables().get(name) == null ? Set.<String>of() : rules.tables().get(name))
+         {
+            DataAccessService.Decision decision = dataAccess.forTable(tableName);
+            if(qInstance.getTable(tableName) == null || !decision.mode().allowsRead())
+            {
+               check = "dataAccess:table:" + decision.mode();
+               break;
+            }
+         }
+      }
+      if(check != null)
+      {
+         deny(outcome.result.withWidgetName(name), check, "The widget \"" + shortText(name) + "\" is not available to the assistant.");
+         return;
+      }
       if(qInstance.getWidget(name) == null)
       {
          throw (new AiToolException(AiToolOutcome.NOT_FOUND, "No widget named " + name + "."));

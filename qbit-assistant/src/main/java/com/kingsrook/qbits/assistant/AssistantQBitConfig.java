@@ -159,6 +159,7 @@ public class AssistantQBitConfig implements QBitConfig
 
    private Set<String>               hiddenWidgetNames        = new LinkedHashSet<>();
    private Set<String>               allowedWidgetNames       = new LinkedHashSet<>();
+   private Map<String, Set<String>>  widgetTables             = new LinkedHashMap<>();
 
    ////////////////////////////////////////////////////////////////////////////
    // tools sent with strict: true. Empty by default: Anthropic compiles all //
@@ -1644,11 +1645,57 @@ public class AssistantQBitConfig implements QBitConfig
 
 
    /*******************************************************************************
-    ** Fluent setter for allowedWidgetNames
+    ** Fluent setter for allowedWidgetNames: the dashboard widgets render_widget
+    ** may render. A widget that is not named here is refused, whoever asks
+    ** (the list is empty by default, so no widget is renderable until a host
+    ** names one). Name the tables a widget reads with {@link #withWidgetTables}.
     *******************************************************************************/
    public AssistantQBitConfig withAllowedWidgetNames(Set<String> allowedWidgetNames)
    {
       this.allowedWidgetNames = allowedWidgetNames;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for widgetTables
+    *******************************************************************************/
+   public Map<String, Set<String>> getWidgetTables()
+   {
+      return (this.widgetTables);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for widgetTables
+    *******************************************************************************/
+   public void setWidgetTables(Map<String, Set<String>> widgetTables)
+   {
+      this.widgetTables = widgetTables;
+   }
+
+
+
+   /*******************************************************************************
+    ** Declare the tables an allowed widget reads. The renderer of a widget is
+    ** code of the application: the assistant cannot see which tables it reads,
+    ** so the host says so here. The widget is then rendered through the
+    ** assistant only while the assistant may read every one of those tables
+    ** (their data access is not NONE: the code default, a pin, a row of an
+    ** administrator, a table kept from AI by its metadata, the tables of the
+    ** assistant itself). A widget allowed without tables is rendered whatever
+    ** the data access says: allow one that way only when it shows nothing of
+    ** a table.
+    *******************************************************************************/
+   public AssistantQBitConfig withWidgetTables(String widgetName, Set<String> tableNames)
+   {
+      if(this.widgetTables == null)
+      {
+         this.widgetTables = new LinkedHashMap<>();
+      }
+      this.widgetTables.put(widgetName, tableNames == null ? Set.of() : new LinkedHashSet<>(tableNames));
       return (this);
    }
 

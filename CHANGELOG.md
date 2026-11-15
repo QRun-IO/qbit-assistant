@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased - render_widget follows the assistant's data access; no widget is rendered until a host allows it
+
+- **A widget is rendered only when the host allowed it by name.** `render_widget` asked the application to render any widget the person may see. A widget is code of the application and can show rows of any table, so it could show a model the rows of a table the assistant may not read (data access `NONE`, a table kept from AI by its metadata). The tool now applies the assistant's own rules before the application is asked: a widget that is not in `AssistantQBitConfig.withAllowedWidgetNames` is refused (the list is empty by default: no widget is renderable), and so is one in `withHiddenWidgetNames`. The README already said the list governs the tool; since the tool moved from the core tool kernel to the UI API it did not.
+- **A host says which tables a widget reads, and data access then decides.** New: `AssistantQBitConfig.withWidgetTables(widgetName, tableNames)`. An allowed widget with tables is rendered only while the assistant may read every one of them, so an administrator's `NONE` row, a pin in code and a table kept from AI each close the widget too. The refusal is one answer for every reason and does not say whether the widget exists.
+- The tool is still offered as before (its definition and the cached request prefix do not change); a call for a widget that is not allowed is a DENIED result with a log row. Not offering the tool at all while no widget is allowed is left for later: it changes the tool set of every request.
+- Tests: `RenderWidgetAccessTest` (the default is closed and the application is not asked; allowed; hidden wins; a widget whose table is closed by a pin, read-only, or missing).
+
 ## Unreleased - The assistant runs a process the signed-in person may run; four review findings closed
 
 Builds package A4 of the actions design (`docs/actions-and-mcp.md`, section 4), with four findings of an independent review, each described by the guarantee it gives. **One behaviour change needs a host's attention before deploying: a table's own bulk edit and bulk delete become runnable through the assistant, and any other process once the host lists it (see `UPGRADE.md`).**
