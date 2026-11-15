@@ -213,7 +213,7 @@ class ProcessToolsTest extends BaseAssistantTest
    void aProcessIsDescribedWithItsInputsAndItsStops() throws Exception
    {
       Map<String, Object> digest = data(call(RUNNER, ProcessTools.DESCRIBE, input("process", "sendDigest")));
-      assertThat(digest).containsEntry("label", "Send Digest").containsEntry("runs", "when the user confirms");
+      assertThat(digest).containsEntry("label", "Send Digest").containsEntry("runs", "when the user confirms, to its end on that one confirmation");
       List<Map<String, Object>> inputs = (List<Map<String, Object>>) ((List<Map<String, Object>>) digest.get("steps")).get(0).get("inputs");
       assertThat(inputs).extracting(field -> field.get("name")).containsExactly("note", "copies", "sendOn", "urgent");
       assertThat(inputs.get(0)).containsEntry("required", true).containsEntry("type", "STRING");
@@ -276,7 +276,7 @@ class ProcessToolsTest extends BaseAssistantTest
          .containsEntry("processLabel", "Send Digest").containsEntry("summary", "Run Send Digest");
       List<Map<String, Object>> card = (List<Map<String, Object>>) render.get("changes");
       assertThat(card).extracting(line -> line.get("label") + "=" + line.get("value"))
-         .containsExactly("Process=Send Digest", "Note=Monthly numbers", "Copies=3", "Send On=2026-12-01", "Urgent=true", "Runs=When you confirm.");
+         .containsExactly("Process=Send Digest", "Note=Monthly numbers", "Copies=3", "Send On=2026-12-01", "Urgent=true", "Runs=When you confirm, to its end.");
 
       AssistantPendingAction pending = pendingActions(RUNNER).get(0);
       assertThat(pending.getStatus()).isEqualTo(AssistantPendingAction.STATUS_PENDING);
@@ -369,10 +369,11 @@ class ProcessToolsTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** A run stops at a review, before anything is stored. Going on is a new
-    ** proposal with a card of its own, whose review text is what the server
-    ** kept of the run; confirming it stores. Only the run's person can go on
-    ** with it.
+    ** A run whose card named no records stops at a review, before anything is
+    ** stored: there is nothing on the card the review could be the same as.
+    ** Going on is a new proposal with a card of its own, whose review text is
+    ** what the server kept of the run; confirming it stores. Only the run's
+    ** person can go on with it.
     *******************************************************************************/
    @Test
    @SuppressWarnings("unchecked")
@@ -380,7 +381,7 @@ class ProcessToolsTest extends BaseAssistantTest
    {
       ToolCallOutcome proposed = call(RUNNER, ProcessTools.RUN, input("process", "archivePosts"));
       assertThat((List<Map<String, Object>>) proposed.result().getRender().get("changes")).extracting(line -> line.get("label") + "=" + line.get("value"))
-         .contains("Stops for you=At \"Review\", before anything is stored. You confirm again to go on.");
+         .contains("Stops for you=At its review, before anything is stored. You confirm again to go on.");
       Map<String, Object> confirmed = api(RUNNER).confirmAction(proposed.extras().getPendingActionId());
       assertThat(confirmed).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED);
       Map<String, Object> stopped = json(String.valueOf(confirmed.get("message")));
@@ -447,7 +448,7 @@ class ProcessToolsTest extends BaseAssistantTest
    {
       ToolCallOutcome byId = call(RUNNER, ProcessTools.RUN, input("process", "publishPosts", "recordIds", List.of("5", "6")));
       assertThat(byId.result().getRender()).containsEntry("summary", "Run Publish Posts on 2 Blog Post records").containsEntry("tableLabel", "Blog Post");
-      assertThat((List<Map<String, Object>>) byId.result().getRender().get("changes")).extracting(line -> line.get("label") + "=" + line.get("value")).contains("Records=2 Blog Post records: ids 5, 6");
+      assertThat((List<Map<String, Object>>) byId.result().getRender().get("changes")).extracting(line -> line.get("label") + "=" + line.get("value")).contains("Records=2 Blog Post records: Draft: GitOps, Draft: Backups");
       assertThat(api(RUNNER).confirmAction(byId.extras().getPendingActionId())).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED);
       assertThat(ProcessFixture.RAN).singleElement().satisfies(ran -> assertThat(ran).containsEntry("records", 2).containsEntry("user", RUNNER));
 
@@ -458,7 +459,7 @@ class ProcessToolsTest extends BaseAssistantTest
       ProcessFixture.RAN.clear();
       ToolCallOutcome byFilter = call(RUNNER, ProcessTools.RUN, input("process", "publishPosts", "filter", filter("AND", "status", "EQUALS", List.of("DRAFT"))));
       assertThat((List<Map<String, Object>>) byFilter.result().getRender().get("changes")).extracting(line -> line.get("label") + "=" + line.get("value"))
-         .contains("Records=2 Blog Post records: where Status equals DRAFT");
+         .contains("Records=2 Blog Post records: Draft: GitOps, Draft: Backups (where Status equals DRAFT)");
       QContext.init(qInstance, AssistantTestFixture.sessionFor("seeder-0"));
       new InsertAction().execute(new InsertInput("blog_post").withRecords(new ArrayList<>(List.of(new QRecord().withValue("title", "Another draft").withValue("status", "DRAFT")))));
       QContext.clear();
@@ -519,12 +520,13 @@ class ProcessToolsTest extends BaseAssistantTest
    /*******************************************************************************
     ** A table's own bulk edit (core's process, hidden, offered by the record
     ** list) is run the same way: only fields the assistant may see can be
-    ** set, the run stops at core's review with nothing stored, and the records
-    ** change only after the second card.
+    ** set, and the one confirmation takes it through core's form and review
+    ** to its end, because both say what the card said: these records, these
+    ** values, every record validated and none with a warning or an error.
     *******************************************************************************/
    @Test
    @SuppressWarnings("unchecked")
-   void aTablesBulkEditRunsOverTheRecordsOnlyAfterItsReview() throws Exception
+   void aTablesBulkEditRunsOverItsRecordsOnOneConfirmation() throws Exception
    {
       assertThat(names(call(RUNNER, ProcessTools.LIST, Map.of()))).contains("blog_post.bulkEdit", "blog_post.bulkDelete").doesNotContain("blog_post.bulkInsert");
       String described = call(RUNNER, ProcessTools.DESCRIBE, input("process", "blog_post.bulkEdit")).result().getModelContent();
@@ -535,17 +537,13 @@ class ProcessToolsTest extends BaseAssistantTest
       ToolCallOutcome proposed = call(RUNNER, ProcessTools.RUN, input("process", "blog_post.bulkEdit", "values", Map.of("status", "ARCHIVED"), "recordIds", List.of("5", "6")));
       assertThat(proposed.result().getOutcome()).as(proposed.result().getModelContent()).isEqualTo(AiToolOutcome.OK);
       assertThat((List<Map<String, Object>>) proposed.result().getRender().get("changes")).extracting(line -> line.get("label") + "=" + line.get("value"))
-         .contains("Status=ARCHIVED", "Records=2 Blog Post records: ids 5, 6");
+         .contains("Status=ARCHIVED", "Records=2 Blog Post records: Draft: GitOps, Draft: Backups");
+      assertThat(status("5")).as("nothing is stored before the person confirms").isEqualTo("DRAFT");
 
-      Map<String, Object> stopped = json(String.valueOf(api(RUNNER).confirmAction(proposed.extras().getPendingActionId()).get("message")));
-      assertThat(stopped).as(String.valueOf(stopped)).containsEntry("status", "STOPPED_FOR_REVIEW");
-      assertThat(String.valueOf(stopped.get("review"))).startsWith("2 records.");
-      assertThat(status("5")).as("nothing is stored at the review").isEqualTo("DRAFT");
-
-      ToolCallOutcome goingOn = call(RUNNER, ProcessTools.RUN, input("run", String.valueOf(stopped.get("run"))));
-      Map<String, Object> done = api(RUNNER).confirmAction(goingOn.extras().getPendingActionId());
+      Map<String, Object> done = api(RUNNER).confirmAction(proposed.extras().getPendingActionId());
       assertThat(done).as(String.valueOf(done.get("message"))).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED);
       assertThat(String.valueOf(done.get("resultSummary"))).startsWith("Blog Post Bulk Edit finished");
+      assertThat((Map<String, Object>) json(String.valueOf(done.get("message"))).get("counts")).containsEntry("ok", 2).containsEntry("failed", 0);
       assertThat(status("5")).isEqualTo("ARCHIVED");
       assertThat(status("6")).isEqualTo("ARCHIVED");
       assertThat(status("1")).as("a record that was not on the card").isEqualTo("PUBLISHED");
@@ -744,51 +742,53 @@ class ProcessToolsTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** A run stops at a later screen that says something ("are you sure"): the
-    ** card the person confirmed did not show it, so nothing after it runs
-    ** until a second card that shows the text is confirmed.
+    ** A later screen that only says something ("are you sure") is on the card
+    ** the person confirms: the card shows its text, so the run passes it for
+    ** them and goes to its end on that one confirmation.
     *******************************************************************************/
    @Test
-   @SuppressWarnings("unchecked")
-   void aRunStopsAtALaterScreenWithATextUntilACardShowedIt() throws Exception
+   void aLaterScreenThatOnlySaysSomethingIsOnTheCardAndIsPassed() throws Exception
    {
       ToolCallOutcome proposed = call(RUNNER, ProcessTools.RUN, input("process", "confirmClose"));
-      assertThat(lines(proposed)).contains("Stops to show you=\"Are You Sure\". You confirm again to go on.");
-      Map<String, Object> stopped = json(String.valueOf(api(RUNNER).confirmAction(proposed.extras().getPendingActionId()).get("message")));
-      assertThat(stopped).containsEntry("status", "WAITING").containsEntry("step", "Are You Sure");
-      assertThat((List<Map<String, Object>>) stopped.get("shows")).extracting(line -> line.get("label") + "=" + line.get("value")).containsExactly("Says=" + ProcessFixture.SURE_TEXT);
-      assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).as("nothing after the screen ran").containsExactly("prepare");
-
-      ToolCallOutcome goingOn = call(RUNNER, ProcessTools.RUN, input("run", String.valueOf(stopped.get("run"))));
-      assertThat(lines(goingOn)).containsExactly("Process=Confirm Close", "Goes on from=Are You Sure", "Says=" + ProcessFixture.SURE_TEXT, "Then=The run goes on.");
-      assertThat(ProcessFixture.RAN).as("proposing to go on runs nothing").hasSize(1);
-      assertThat(api(RUNNER).confirmAction(goingOn.extras().getPendingActionId())).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED);
+      assertThat(lines(proposed)).containsExactly("Process=Confirm Close", "Says=" + ProcessFixture.SURE_TEXT, "Runs=When you confirm, to its end.");
+      assertThat(ProcessFixture.RAN).as("proposing runs nothing").isEmpty();
+      Map<String, Object> done = api(RUNNER).confirmAction(proposed.extras().getPendingActionId());
+      assertThat(done).as(String.valueOf(done.get("message"))).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED);
+      assertThat(String.valueOf(done.get("resultSummary"))).startsWith("Confirm Close finished");
       assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).containsExactly("prepare", "apply");
    }
 
 
 
    /*******************************************************************************
-    ** A run stops at a later form, also when none of its fields is required:
-    ** a step may have computed its values, and the person sees them on the
-    ** second card, where they keep or change them.
+    ** A run stops at a later form when a step computed a value for one of its
+    ** fields that the card did not show, also when none of its fields is
+    ** required: the person sees the value on the second card, where they keep
+    ** or change it. A value the person gave on the first card does not make
+    ** the screen theirs when the process has another one.
     *******************************************************************************/
    @Test
    @SuppressWarnings("unchecked")
    void aRunStopsAtALaterFormWhoseValuesAStepComputed() throws Exception
    {
+      ToolCallOutcome given = call(RUNNER, ProcessTools.RUN, input("process", "adjustTotals", "values", Map.of("amount", 50)));
+      assertThat(lines(given)).containsExactly("Process=Adjust Totals", "Amount=50", "Runs=When you confirm, to its end.");
+      Map<String, Object> other = json(String.valueOf(api(RUNNER).confirmAction(given.extras().getPendingActionId()).get("message")));
+      assertThat(other).as("the process computed 42, the card said 50").containsEntry("status", "WAITING").containsEntry("whyItCameBack", "\"Amount\" has a value the card did not show.");
+      assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).as("nothing after the form ran").containsExactly("compute");
+      ProcessFixture.RAN.clear();
+
       ToolCallOutcome proposed = call(RUNNER, ProcessTools.RUN, input("process", "adjustTotals"));
-      assertThat(lines(proposed)).contains("Stops to show you=\"Adjust\". You confirm again to go on.");
       Map<String, Object> stopped = json(String.valueOf(api(RUNNER).confirmAction(proposed.extras().getPendingActionId()).get("message")));
-      assertThat(stopped).containsEntry("status", "WAITING");
+      assertThat(stopped).containsEntry("status", "WAITING").containsEntry("whyItCameBack", "\"Amount\" has a value the card did not show.");
       assertThat((List<Map<String, Object>>) stopped.get("inputs")).extracting(field -> field.get("name")).containsExactly("amount");
       assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).containsExactly("compute");
 
       String          run  = String.valueOf(stopped.get("run"));
       ToolCallOutcome kept = call(RUNNER, ProcessTools.RUN, input("run", run));
-      assertThat(lines(kept)).containsExactly("Process=Adjust Totals", "Goes on from=Adjust", "Amount=42", "Then=The run goes on.");
+      assertThat(lines(kept)).containsExactly("Process=Adjust Totals", "Goes on from=Adjust", "Why it came back=\"Amount\" has a value the card did not show.", "Amount=42", "Then=The run goes on.");
       ToolCallOutcome changed = call(RUNNER, ProcessTools.RUN, input("run", run, "values", Map.of("amount", 50)));
-      assertThat(lines(changed)).containsExactly("Process=Adjust Totals", "Goes on from=Adjust", "Amount=50", "Then=The run goes on.");
+      assertThat(lines(changed)).containsExactly("Process=Adjust Totals", "Goes on from=Adjust", "Why it came back=\"Amount\" has a value the card did not show.", "Amount=50", "Then=The run goes on.");
 
       assertThat(api(RUNNER).confirmAction(changed.extras().getPendingActionId())).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED);
       assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).containsExactly("compute", "apply");
@@ -806,13 +806,15 @@ class ProcessToolsTest extends BaseAssistantTest
    @Test
    void aRunStopsAtALaterScreenWithValuesToRead() throws Exception
    {
-      ToolCallOutcome     proposed = call(RUNNER, ProcessTools.RUN, input("process", "readTotals"));
-      Map<String, Object> stopped  = json(String.valueOf(api(RUNNER).confirmAction(proposed.extras().getPendingActionId()).get("message")));
+      ToolCallOutcome proposed = call(RUNNER, ProcessTools.RUN, input("process", "readTotals"));
+      assertThat(lines(proposed)).as("the card says so").contains("Stops to show you=\"Totals\". You confirm again to go on.");
+      Map<String, Object> stopped = json(String.valueOf(api(RUNNER).confirmAction(proposed.extras().getPendingActionId()).get("message")));
       assertThat(stopped).containsEntry("status", "WAITING");
       assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).containsExactly("compute");
 
       ToolCallOutcome goingOn = call(RUNNER, ProcessTools.RUN, input("run", String.valueOf(stopped.get("run"))));
-      assertThat(lines(goingOn)).containsExactly("Process=Read Totals", "Goes on from=Totals", "Total=1,234.00", "Then=The run goes on.");
+      assertThat(lines(goingOn)).containsExactly("Process=Read Totals", "Goes on from=Totals", "Why it came back=It shows values to read that were not known when the card was made.", "Total=1,234.00",
+         "Then=The run goes on.");
       assertThat(api(RUNNER).confirmAction(goingOn.extras().getPendingActionId())).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED);
       assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).containsExactly("compute", "apply");
    }
@@ -835,7 +837,8 @@ class ProcessToolsTest extends BaseAssistantTest
       assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).containsExactly("load");
 
       ToolCallOutcome goingOn = call(RUNNER, ProcessTools.RUN, input("run", String.valueOf(stopped.get("run"))));
-      assertThat(lines(goingOn)).hasSize(ProcessTools.MAX_SHOWN_ROWS + 5).startsWith("Process=List Changes", "Goes on from=Changes", "Lists=12 records", "Record 1=Title: Post 1; Status: DRAFT")
+      assertThat(lines(goingOn)).hasSize(ProcessTools.MAX_SHOWN_ROWS + 6)
+         .startsWith("Process=List Changes", "Goes on from=Changes", "Why it came back=It lists records that were not known when the card was made.", "Lists=12 records", "Record 1=Title: Post 1; Status: DRAFT")
          .endsWith("Record 10=Title: Post 10; Status: DRAFT", "And=2 more, not shown here", "Then=The run goes on.");
       assertThat(String.valueOf(goingOn.result().getRender())).doesNotContain(ProcessFixture.SECRET);
       assertThat(goingOn.result().getModelContent()).doesNotContain(ProcessFixture.SECRET);
@@ -846,58 +849,23 @@ class ProcessToolsTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** Only a screen with nothing to show is passed. And the screen a run
-    ** starts at is on the first card: its text, and a field's default the
-    ** person did not replace.
+    ** A screen with nothing to show is passed. And what a screen says and
+    ** asks for is on the card: its text, and a field's default the person did
+    ** not replace.
     *******************************************************************************/
    @Test
    void aScreenWithNothingToShowIsPassedAndTheFirstScreenIsOnTheFirstCard() throws Exception
    {
       ToolCallOutcome through = call(RUNNER, ProcessTools.RUN, input("process", "passThrough"));
-      assertThat(lines(through)).containsExactly("Process=Pass Through", "Runs=When you confirm.");
+      assertThat(lines(through)).containsExactly("Process=Pass Through", "Runs=When you confirm, to its end.");
       assertThat(String.valueOf(api(RUNNER).confirmAction(through.extras().getPendingActionId()).get("resultSummary"))).startsWith("Pass Through finished");
       assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).containsExactly("prepare", "apply");
 
       ProcessFixture.RAN.clear();
       ToolCallOutcome notice = call(RUNNER, ProcessTools.RUN, input("process", "noticeFirst"));
-      assertThat(lines(notice)).containsExactly("Process=Notice First", "Says=" + ProcessFixture.NOTICE_TEXT, "Copies=2 (its default)", "Runs=When you confirm.");
+      assertThat(lines(notice)).containsExactly("Process=Notice First", "Says=" + ProcessFixture.NOTICE_TEXT, "Copies=2 (its default)", "Runs=When you confirm, to its end.");
       assertThat(String.valueOf(api(RUNNER).confirmAction(notice.extras().getPendingActionId()).get("resultSummary"))).startsWith("Notice First finished");
       assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).containsExactly("send");
-   }
-
-
-
-   /*******************************************************************************
-    ** A card goes on only with the run as it stood when the card was made: two
-    ** cards at one review, and the run validated again under the second, do
-    ** not let the first store under a review the person no longer has.
-    *******************************************************************************/
-   @Test
-   void aCardGoesOnOnlyWithTheRunAsItStoodWhenTheCardWasMade() throws Exception
-   {
-      ToolCallOutcome     proposed = call(RUNNER, ProcessTools.RUN, input("process", "blog_post.bulkEdit", "values", Map.of("status", "ARCHIVED"), "recordIds", List.of("5", "6")));
-      Map<String, Object> stopped  = json(String.valueOf(api(RUNNER).confirmAction(proposed.extras().getPendingActionId()).get("message")));
-      assertThat(stopped).containsEntry("status", "STOPPED_FOR_REVIEW").containsEntry("canValidateFully", true);
-      String run = String.valueOf(stopped.get("run"));
-
-      ToolCallOutcome store    = call(RUNNER, ProcessTools.RUN, input("run", run));
-      ToolCallOutcome validate = call(RUNNER, ProcessTools.RUN, input("run", run, "validateFully", true));
-      assertThat(store.result().getOutcome()).isEqualTo(AiToolOutcome.OK);
-      assertThat(validate.result().getOutcome()).as(validate.result().getModelContent()).isEqualTo(AiToolOutcome.OK);
-
-      Map<String, Object> validated = api(RUNNER).confirmAction(validate.extras().getPendingActionId());
-      assertThat(json(String.valueOf(validated.get("message")))).as(String.valueOf(validated.get("message"))).containsEntry("status", "STOPPED_FOR_REVIEW").containsEntry("canValidateFully", false)
-         .containsEntry("run", run);
-      assertThat(status("5")).as("validating stores nothing").isEqualTo("DRAFT");
-
-      Map<String, Object> stale = api(RUNNER).confirmAction(store.extras().getPendingActionId());
-      assertThat(stale).as("the card made before the run was validated again").containsEntry("status", AssistantPendingAction.STATUS_FAILED).containsEntry("outcome", "INVALID_INPUT");
-      assertThat(String.valueOf(stale.get("message"))).contains("no longer waiting where this card showed it").contains("nothing went on");
-      assertThat(status("5")).isEqualTo("DRAFT");
-
-      ToolCallOutcome fresh = call(RUNNER, ProcessTools.RUN, input("run", run));
-      assertThat(api(RUNNER).confirmAction(fresh.extras().getPendingActionId())).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED);
-      assertThat(status("5")).isEqualTo("ARCHIVED");
    }
 
 

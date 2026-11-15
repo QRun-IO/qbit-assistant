@@ -19,6 +19,9 @@ package com.kingsrook.qbits.assistant.tools.process;
 
 import java.io.Serializable;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -29,6 +32,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -42,6 +46,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import com.kingsrook.qbits.assistant.access.DataAccessService;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
+import com.kingsrook.qbits.assistant.tools.TablePermissions;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.tools.registry.ActionKinds;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
@@ -90,47 +95,55 @@ import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
  **   type and a missing required input are refused before a card exists; no
  **   value is ever made up), finds the records the run is over as the person,
  **   and stores ONE pending action of the kind process_run. Its card shows the
- **   process, every input, what the first screen says, the records (how many,
- **   of which table, and which) and the steps that will stop for the person.
- **   An input is only ever a field one of the process's screens asks a person
- **   for: a field whose name the process keeps for its own working
- **   ({@link ProcessControlNames}) is not one, and the person is told so.
- ** - the records are fixed when the run is proposed: the ones named, or the
- **   ones a filter finds for the person then (at most MAX_RECORD_IDS; a
- **   filter that finds more is refused). The confirmed run is over exactly
- **   those records, never over what the filter would find later.
- ** - the confirmed run is the person's: it is started through the UI API with
- **   the confirming request's own session, so the application decides, with
- **   the person's permissions as they are then, and what it answers is what
- **   the person is told.
- ** - get_run_status reports where a run stands; it never moves one on.
- **
- ** Two ways a confirmed run starts, chosen by the process's own metadata:
- ** - a durable job, when the application says the process may run as one
- **   (durableJobEligible): POST /processes/{processName}/jobs. Core creates a
- **   job launched from the assistant channel waiting for the person, and
- **   refuses to start it from that channel (DurableJobs.launch and control),
- **   so the assistant creates the job and never starts it: the person starts
- **   it from their own session, on the job's record. This class sends no
- **   expected row count, so core's "small jobs start by themselves" setting
- **   for the assistant never applies to a job it launched.
- ** - otherwise the process's own init and step operations, as its screens
- **   call them. The run goes on until it ends or reaches a screen that has
- **   something for the person which the card they confirmed did not show: a
- **   review (nothing is stored yet), a form, values to read, a text, a list
- **   of records. It stops there. Going on is a new proposal, and a new card
- **   that shows what that screen shows: run_process with the run's reference.
- **   Only a screen with nothing to show is passed. A card is for the run as
- **   it stood when the card was made (the run's version): once the run
- **   moved, an older card no longer goes on with it.
- **   A process that may run as a durable job is never run this way: where
- **   the application does not offer the operation that creates a job, the run
- **   is refused.
+ **   process, what every screen says, every input with the value it will have
+ **   (given, or the field's default) and the records: how many, of which
+ **   table, and which, by name. An input is only ever a field one of the
+ **   process's screens asks a person for: a field whose name the process keeps
+ **   for its own working ({@link ProcessControlNames}) is not one, and the
+ **   person is told so.
+ ** - no card for what cannot happen: a table's own bulk edit or bulk delete is
+ **   proposed only to a person the application lets change or delete records
+ **   of that table ({@link TablePermissions}); a person who may not is told so,
+ **   and there is no card.
+ ** - the records are frozen when the run is proposed, by primary key and by
+ **   version: the ones named, or the ones a filter finds for the person then
+ **   (at most MAX_RECORD_IDS; a filter that finds more is refused), each read
+ **   as the person, with one digest over all of them as they were read. The
+ **   confirmed run is over exactly those records as they were: it does not
+ **   start when one is gone, changed or can no longer be read.
+ ** - the confirmed run is the person's: it goes through the process's own init
+ **   and step operations of the UI API, as the person's screens call them,
+ **   with the confirming request's own session. So whatever the application
+ **   does to a person's own request for a process, it does to this one, and
+ **   what it answers is what the person is told. The assistant calls no
+ **   operation that creates or starts a background job.
+ ** - one confirmation runs the process to its end. A screen of the process is
+ **   passed for the person when, and only when, it shows nothing that their
+ **   card did not ({@link #screenDiffers}, {@link #reviewDiffers}): its text
+ **   and its inputs were on the card with the values the process has for them
+ **   now; a review counts exactly the records of the card and, with every
+ **   record validated first where the process can, warns of nothing and has
+ **   no error. Anything else (other values, values to read, a list of
+ **   records, a different count, a warning, an error, a line of a reviewed
+ **   process's own) stops the run where it is: going on is a new proposal and
+ **   a new card that shows what that screen shows (run_process with the run's
+ **   reference). A card is for the run as it stood when the card was made (the
+ **   run's version): once the run moved, an older card no longer goes on.
+ ** - when the application itself hands the work to a background job (core
+ **   diverts the storing step of a large or always-durable process), the job
+ **   is the confirming person's, created by the application from their own
+ **   request. Whether it starts by itself is the application's decision
+ **   (core's assistantAutoStartMaxRows); the assistant starts no job. The job
+ **   is waited for like any step, and its outcome (rows done, rows failed and
+ **   why) is the run's outcome. A job the application created waiting is
+ **   cancelled and the run reported as not done, so that no card says "done"
+ **   for work that waits and no waiting job is left behind.
+ ** - get_run_status reports where a run or a job stands; it never moves one.
  **
  ** A confirmed run never holds its pending action open: the action ends as
- ** soon as the job is created, the run stopped, ended, failed, or was still
- ** working when the time this class waits ({@link #setWaitMillis}) was up.
- ** Where a run stands after that is asked with get_run_status.
+ ** soon as the run ended, stopped, failed, or was still working when the
+ ** time this class waits ({@link #setWaitMillis}) was up. Where a run stands
+ ** after that is asked with get_run_status.
  **
  ** What a result carries: the process's own summary lines (status, count,
  ** message), what a screen the run stopped at shows (its text, its fields
@@ -162,8 +175,8 @@ public class ProcessTools
    static final String INIT_PATH    = "/processes/{processName}/init";
    static final String STEP_PATH    = "/processes/{processName}/{processUUID}/step/{stepName}";
    static final String STATUS_PATH  = "/processes/{processName}/{processUUID}/status/{jobUUID}";
-   static final String LAUNCH_PATH  = "/processes/{processName}/jobs";
    static final String JOB_PATH     = "/jobs/{jobId}";
+   static final String JOB_CANCEL_PATH = "/jobs/{jobId}/cancel";
    static final String COUNT_PATH   = "/table/{tableName}/count";
    static final String QUERY_PATH   = "/table/{tableName}/query";
    static final String RECORDS_PATH = "/processes/{processName}/{processUUID}/records";
@@ -178,16 +191,29 @@ public class ProcessTools
       RUN, new String[] { "POST", INIT_PATH },
       STATUS, new String[] { "GET", STATUS_PATH });
 
-   static final String PATH_JOB         = "job";
    static final String PATH_INTERACTIVE = "interactive";
 
-   static final int      MAX_RECORD_IDS = 500;
+   ///////////////////////////////////////////////////////////////////////////
+   // what a card of this version shows: every screen's text and every      //
+   // input with the value it will have. A stored proposal that does not    //
+   // say so was made before that, and is proposed again, never run         //
+   ///////////////////////////////////////////////////////////////////////////
+   static final int COVERS = 2;
+
+   public static final int MAX_RECORD_IDS    = 500;
+   public static final int MAX_BEFORE_SAMPLE = 20;
+   public static final int MAX_NAMED         = 5;
+
    static final int      MAX_SHOWN_ROWS = 10;
    static final int      MAX_HOPS       = 25;
    static final int      MAX_RUNS       = 500;
    static final Duration RUN_KEPT       = Duration.ofHours(1);
 
    static final String CHECK_RESERVED = "process:reservedInput";
+
+   private static final String      VALIDATE_FIRST = "validate";
+   private static final Set<String> JOB_ENDED      = Set.of("COMPLETED", "COMPLETED_WITH_ERRORS", "FAILED", "CANCELLED");
+   private static final Set<String> JOB_WORKING    = Set.of("QUEUED", "PLANNING", "RUNNING", "PAUSING", "CANCELLING");
 
    private static final String ENABLED_FIELDS = "bulkEditEnabledFields";
 
@@ -196,6 +222,7 @@ public class ProcessTools
    private final UiApiGateway      gateway;
    private final AiExposurePolicy  exposurePolicy;
    private final AiRedactor        redactor;
+   private final UiApiToolbox      records;
 
    private final Map<String, Run> runs = new ConcurrentHashMap<>();
 
@@ -208,14 +235,18 @@ public class ProcessTools
     ** @param gateway the runtime's own gateway, for the one question asked when
     **                the tools are offered ("may this person run any process");
     **                a tool call uses the gateway of its context
+    ** @param records the record tools, for what a card may show of a record
+    **                the person read (its name, its values after the exposure
+    **                rules of get_record); it reads nothing here
     *******************************************************************************/
-   public ProcessTools(QInstance qInstance, DataAccessService dataAccess, UiApiGateway gateway, AiExposurePolicy exposurePolicy, AiRedactor redactor)
+   public ProcessTools(QInstance qInstance, DataAccessService dataAccess, UiApiGateway gateway, AiExposurePolicy exposurePolicy, AiRedactor redactor, UiApiToolbox records)
    {
       this.qInstance = qInstance;
       this.dataAccess = dataAccess;
       this.gateway = gateway;
       this.exposurePolicy = exposurePolicy;
       this.redactor = redactor;
+      this.records = records;
    }
 
 
@@ -261,11 +292,20 @@ public class ProcessTools
       // shown: what the screen the run stopped at shows, as card lines.   //
       // cannotShow: what of that screen cannot be put on a card, in       //
       //    words; such a run does not go on through the assistant.        //
+      // count: how many records the card counted; null when it named none. //
+      // validated: every record was validated for the review already.      //
+      // reviewAgain: the card the person confirmed last said the run stops //
+      //    for their review again (it validates every record): it does.   //
+      // differs: why the run came back to its person, in words.            //
       ///////////////////////////////////////////////////////////////////////
       private int                       version;
       private Map<String, Object>       values = new LinkedHashMap<>();
       private List<Map<String, Object>> shown  = List.of();
       private String                    cannotShow;
+      private Integer                   count;
+      private boolean                   validated;
+      private boolean                   reviewAgain;
+      private String                    differs;
 
 
 
@@ -383,10 +423,14 @@ public class ProcessTools
     **
     ** @param recordIds the records: the ones named, or the ones the filter found
     **                  for the person when the run was proposed
+    ** @param labels    their names, as the person may see them, in the same order
     ** @param count     how many records that is
     ** @param words     the selection in words, for the card
+    ** @param version   one digest over all of them as the person read them
+    ** @param before    what the card keeps of them as they were: how many, and
+    **                  a capped sample with their values
     *******************************************************************************/
-   private record Selection(String tableName, List<String> recordIds, int count, String words)
+   private record Selection(String tableName, List<String> recordIds, List<String> labels, int count, String words, String version, Map<String, Object> before)
    {
    }
 
@@ -438,8 +482,11 @@ public class ProcessTools
       run.put("properties", properties);
       run.put("required", List.of());
       run.put("$defs", AiFilterBuilder.buildSchemaDefinitions());
-      byName.put(RUN, tool(RUN, "Propose running a process for the user. Nothing runs until the user confirms it on a card in the panel, which shows the process, every input and the records "
-         + "it runs over. A process that works on records needs recordIds or a filter (the filter is of the process's table, as in query_records).", run));
+      byName.put(RUN, tool(RUN, "Propose running a process for the user. Nothing runs until the user confirms it on ONE card in the panel, which shows the process, every input and the records "
+         + "it runs over; the confirmed run then goes to its end on that one confirmation, and comes back to the user only if the process would do something the card did not show. "
+         + "A process that works on records needs recordIds or a filter (the filter is of the process's table, as in query_records). "
+         + "For the same change to several records of one table (delete them, or set the same values on them), use the table's own bulk action from list_processes "
+         + "(named <table>.bulkDelete or <table>.bulkEdit) with all of the records in ONE call: one card for the whole set, never one card per record.", run));
 
       byName.put(STATUS, tool(STATUS, "Report where a run stands: a run that was still working or stopped for the user (pass run), or a background job (pass jobId). It changes nothing.",
          AiJsonSchema.object(AiJsonSchema.properties("run", AiJsonSchema.string("The run reference from a run_process result."), "jobId", AiJsonSchema.integer("The id of a background job.")), List.of())));
@@ -557,8 +604,8 @@ public class ProcessTools
     ** What is run is the stored proposal: the process, the values and the
     ** records the card showed. It is refused when the process may no longer be
     ** run through the assistant, when one of the records it was proposed for
-    ** is no longer there for the person, and, for a card to go on, when the
-    ** run moved since the card was made.
+    ** is gone, changed or no longer readable for the person, and, for a card
+    ** to go on, when the run moved since the card was made.
     *******************************************************************************/
    UiApiToolbox.Outcome executeConfirmed(UiApiToolbox.Context context, String userId, String toolCallId, String toolName, Map<String, Object> plan)
    {
@@ -573,7 +620,7 @@ public class ProcessTools
          }
          String name = string(plan.get("process"));
          result.withProcessName(name).withTableName(string(plan.get("table")) == null ? tableOf(name) : string(plan.get("table")));
-         call.operation = "POST " + (PATH_JOB.equals(plan.get("path")) ? LAUNCH_PATH : (plan.get("resume") == null ? INIT_PATH : STEP_PATH));
+         call.operation = "POST " + (plan.get("resume") == null ? INIT_PATH : STEP_PATH);
          if(available(result, name, true))
          {
             if(plan.get("resume") == null)
@@ -663,7 +710,7 @@ public class ProcessTools
             row.put("table", table.getName());
             row.put("worksOnRecords", recordsNeeded(process, table));
          }
-         row.put("runs", runsAs(path(listed)));
+         row.put("runs", runsAs(listed));
          rows.add(row);
       }
       return (rows);
@@ -697,7 +744,7 @@ public class ProcessTools
          data.put("table", table.getName());
          data.put("worksOnRecords", recordsNeeded(process, table));
       }
-      data.put("runs", runsAs(path(described)));
+      data.put("runs", runsAs(described));
       List<Map<String, Object>> steps  = new ArrayList<>();
       int                       inputs = 0;
       for(Map<String, Object> step : steps(described))
@@ -735,9 +782,13 @@ public class ProcessTools
          Map<String, Object> row = new LinkedHashMap<>();
          row.put("step", step.get("name"));
          row.put("label", step.get("label"));
-         if(review)
+         if(review && table == null)
          {
             row.put("stopsForReview", true);
+         }
+         else if(review)
+         {
+            row.put("review", "Passed for the user on their one confirmation when it counts exactly the records of their card and has no warning and no error; otherwise the run comes back to them.");
          }
          if(stops)
          {
@@ -827,14 +878,7 @@ public class ProcessTools
       Map<String, Object>       values  = checked(map(in.get("values")), fields, kept, problems);
       List<Map<String, Object>> screens = steps(described);
 
-      ///////////////////////////////////////////////////////////////////////
-      // the screen a run starts at is on this card when all it shows can  //
-      // be said now: its text and its fields. Values it would read from   //
-      // the run, and records it would list, are not known yet: the run    //
-      // then stops at it, and a second card shows them                    //
-      ///////////////////////////////////////////////////////////////////////
-      QFrontendStepMetaData first       = screens.isEmpty() ? null : process.getFrontendStep(string(screens.get(0).get("name")));
-      boolean               firstOnCard = onTheFirstCard(process, first);
+      QFrontendStepMetaData first = screens.isEmpty() ? null : process.getFrontendStep(string(screens.get(0).get("name")));
       if(first != null && ProcessRunnability.isFirstStep(process, first.getName()) && !bulkEdit)
       {
          for(Map<String, Object> field : usable(process, table, first, list(screens.get(0).get("formFields"))))
@@ -855,89 +899,88 @@ public class ProcessTools
       }
 
       ///////////////////////////////////////////////////////////////////////
-      // a process that may run as a durable job is created as one that    //
-      // waits for the person, or it is not run: it is never run on        //
-      // confirmation instead                                              //
+      // no card for what cannot happen: a table's own bulk action changes //
+      // or deletes records of its table, so it is proposed only to a      //
+      // person the application lets do that                               //
       ///////////////////////////////////////////////////////////////////////
-      String path = path(described);
-      if(PATH_JOB.equals(path) && !call.context.gateway().isInvocable("POST", LAUNCH_PATH))
+      if(table != null && ProcessRunnability.isTableBulkAction(process)
+         && !mayChange(call, table, name.endsWith(ProcessRunnability.BULK_DELETE_SUFFIX) ? TablePermissions.Change.DELETE : TablePermissions.Change.EDIT))
       {
-         deny(call.result, "uiApi:notSpecd", label + " runs as a background job, and this application does not offer the operation that creates one (POST " + LAUNCH_PATH + "), "
-            + "so it is not run through the assistant. The user can run it in the application: " + AiLinkBuilder.objectHref(name));
          return (null);
       }
 
-      Selection selection = selection(call, process, table, label, in);
+      Selection selection = selection(call, process, table, label, in, bulkEdit ? values.keySet() : null);
       if(call.result.getOutcome() != null)
       {
          return (null);
       }
 
+      ///////////////////////////////////////////////////////////////////////
+      // the card: the process, what every screen says, every input with   //
+      // the value it will have, and the records. A screen that shows      //
+      // nothing but that is passed for the person when they confirm       //
+      ///////////////////////////////////////////////////////////////////////
       List<Map<String, Object>> card = new ArrayList<>();
       card.add(line("process", "Process", label));
-      if(firstOnCard)
+      List<Map<String, Object>> defaults = new ArrayList<>();
+      List<String>              shows    = new ArrayList<>();
+      List<String>              asks     = new ArrayList<>();
+      boolean                   reviews  = false;
+      for(Map<String, Object> step : screens)
       {
-         for(String text : helpTexts(first))
+         QFrontendStepMetaData screen = process.getFrontendStep(string(step.get("name")));
+         for(String text : helpTexts(screen))
          {
             card.add(line("says", "Says", shortText(text)));
          }
-      }
-      values.forEach((field, value) -> card.add(line(field, String.valueOf(fields.get(field).get("label")), String.valueOf(value))));
-      if(firstOnCard && !bulkEdit)
-      {
-         for(Map<String, Object> field : usable(process, table, first, list(screens.get(0).get("formFields"))))
+         reviews |= ProcessRunnability.has(screen, QComponentType.VALIDATION_REVIEW_SCREEN);
+         if(stopsToShow(process, screen))
          {
-            if(!values.containsKey(String.valueOf(field.get("name"))) && field.get("defaultValue") != null)
+            shows.add("\"" + step.get("label") + "\"");
+         }
+         if(ProcessRunnability.has(screen, QComponentType.BULK_EDIT_FORM))
+         {
+            continue;
+         }
+         for(Map<String, Object> field : usable(process, table, screen, list(step.get("formFields"))))
+         {
+            String fieldName = String.valueOf(field.get("name"));
+            if(values.containsKey(fieldName))
             {
-               card.add(line(String.valueOf(field.get("name")), String.valueOf(field.get("label")), field.get("defaultValue") + " (its default)"));
+               continue;
+            }
+            if(field.get("defaultValue") != null)
+            {
+               defaults.add(line(fieldName, String.valueOf(field.get("label")), field.get("defaultValue") + " (its default)"));
+            }
+            else if(Boolean.TRUE.equals(field.get("isRequired")) && !ProcessRunnability.isFirstStep(process, string(step.get("name"))))
+            {
+               asks.add(String.valueOf(field.get("label")));
             }
          }
       }
+      values.forEach((field, value) -> card.add(line(field, String.valueOf(fields.get(field).get("label")), String.valueOf(value))));
+      card.addAll(defaults);
       if(selection != null)
       {
          card.add(line("records", "Records", records(selection.count(), table) + ": " + selection.words()));
       }
-      card.add(line("runs", "Runs", PATH_JOB.equals(path) ? "As a background job. It is created waiting, and starts when you start it on its job record."
-         : "When you confirm."));
-      if(PATH_INTERACTIVE.equals(path))
+      card.add(line("runs", "Runs", "When you confirm, to its end."));
+      if(!shows.isEmpty())
       {
-         List<String> stops = new ArrayList<>();
-         List<String> shows = new ArrayList<>();
-         List<String> asks  = new ArrayList<>();
-         for(Map<String, Object> step : screens)
-         {
-            QFrontendStepMetaData screen = process.getFrontendStep(string(step.get("name")));
-            if(ProcessRunnability.has(screen, QComponentType.VALIDATION_REVIEW_SCREEN))
-            {
-               stops.add("\"" + step.get("label") + "\"");
-            }
-            else if(stopsToShow(process, screen))
-            {
-               shows.add("\"" + step.get("label") + "\"");
-            }
-            if(!bulkEdit && !ProcessRunnability.isFirstStep(process, string(step.get("name"))))
-            {
-               for(Map<String, Object> field : usable(process, table, screen, list(step.get("formFields"))))
-               {
-                  if(Boolean.TRUE.equals(field.get("isRequired")) && !values.containsKey(String.valueOf(field.get("name"))) && field.get("defaultValue") == null)
-                  {
-                     asks.add(String.valueOf(field.get("label")));
-                  }
-               }
-            }
-         }
-         if(!stops.isEmpty())
-         {
-            card.add(line("stops", "Stops for you", "At " + String.join(", ", stops) + ", before anything is stored. You confirm again to go on."));
-         }
-         if(!shows.isEmpty())
-         {
-            card.add(line("shows", "Stops to show you", String.join(", ", shows) + ". You confirm again to go on."));
-         }
-         if(!asks.isEmpty())
-         {
-            card.add(line("asks", "May stop to ask for", String.join(", ", asks)));
-         }
+         card.add(line("shows", "Stops to show you", String.join(", ", shows) + ". You confirm again to go on."));
+      }
+      if(!asks.isEmpty())
+      {
+         card.add(line("asks", "May stop to ask for", String.join(", ", asks)));
+      }
+      if(reviews && selection == null)
+      {
+         card.add(line("stops", "Stops for you", "At its review, before anything is stored. You confirm again to go on."));
+      }
+      else if(reviews || selection != null)
+      {
+         card.add(line("returns", "Comes back to you", "Only if the process would do something this card does not show: other records, a warning or an error for a record, a value this card does not name."));
       }
 
       Map<String, Object> plan = new LinkedHashMap<>();
@@ -946,20 +989,28 @@ public class ProcessTools
       plan.put("values", values);
       if(selection != null)
       {
+         List<Map<String, Object>> named = new ArrayList<>();
+         for(int i = 0; i < selection.recordIds().size(); i++)
+         {
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("id", selection.recordIds().get(i));
+            one.put("label", selection.labels().get(i));
+            named.add(one);
+         }
          plan.put("table", selection.tableName());
          plan.put("recordIds", selection.recordIds());
          plan.put("count", selection.count());
+         plan.put("setVersion", selection.version());
+         plan.put("records", named);
       }
-      if(firstOnCard)
-      {
-         plan.put("shown", first.getName());
-      }
-      plan.put("path", path);
+      plan.put("covers", COVERS);
+      plan.put("path", PATH_INTERACTIVE);
       plan.put("card", card);
 
       String summary = "Run " + label + (selection == null ? "" : " on " + records(selection.count(), table));
-      return (store(call, name, table == null ? null : table.getName(), plan, summary, "POST " + (PATH_JOB.equals(path) ? LAUNCH_PATH : INIT_PATH), card,
-         "Nothing has run. Tell the user in one or two sentences what will run and on what, and ask them to confirm it in the panel. Do not call the tool again for this."));
+      return (store(call, name, table == null ? null : table.getName(), plan, summary, "POST " + INIT_PATH, card, selection,
+         "Nothing has run. Tell the user in one or two sentences what will run and on what (how many records, and a few by name: never list them all, never list ids), "
+            + "and ask them to confirm the one card in the panel. Do not call the tool again for this."));
    }
 
 
@@ -994,8 +1045,10 @@ public class ProcessTools
       String                    cannotShow;
       List<String>              missing;
       List<Map<String, Object>> shown;
+      String                    differs;
       synchronized(run)
       {
+         differs = run.differs;
          state = run.state;
          stepName = run.step;
          review = run.review;
@@ -1066,6 +1119,10 @@ public class ProcessTools
       {
          card.add(line("review", "Review", review));
       }
+      if(StringUtils.hasContent(differs))
+      {
+         card.add(line("why", "Why it came back", differs));
+      }
       Set<String> given = new HashSet<>();
       for(Map<String, Object> shownLine : shown)
       {
@@ -1100,24 +1157,30 @@ public class ProcessTools
       plan.put("path", PATH_INTERACTIVE);
       plan.put("card", card);
       String summary = (fully ? "Validate every record of " : "Go on with ") + run.label;
-      return (store(call, run.processName, table == null ? null : table.getName(), plan, summary, "POST " + STEP_PATH, card,
+      return (store(call, run.processName, table == null ? null : table.getName(), plan, summary, "POST " + STEP_PATH, card, null,
          "Nothing has gone on yet. Tell the user in one sentence what happens when they confirm, and ask them to confirm it in the panel. Do not call the tool again for this."));
    }
 
 
 
    /*******************************************************************************
-    ** Keep a proposed run as a pending action and make its card.
+    ** Keep a proposed run as a pending action and make its card. A run over a
+    ** set keeps what its records were with it, the way a change to one record
+    ** does: the digest of the set, and a capped sample of the records' values.
+    **
+    ** @param selection the records the run is over; null for a run over none,
+    **                  and for a card to go on
     *******************************************************************************/
    @SuppressWarnings("checkstyle:ParameterNumber")
-   private Integer store(Call call, String processName, String tableName, Map<String, Object> plan, String summary, String operation, List<Map<String, Object>> card, String next) throws QException
+   private Integer store(Call call, String processName, String tableName, Map<String, Object> plan, String summary, String operation, List<Map<String, Object>> card, Selection selection, String next)
+      throws QException
    {
       if(call.context.pendingActions() == null)
       {
          throw (new QException("The run could not be proposed."));
       }
       Integer actionId = call.context.pendingActions().propose(new UiApiToolbox.ProposedWrite(call.result.getToolCallId(), RUN, operation, tableName, null, plan, summary,
-         ActionKinds.PROCESS_RUN, null, null));
+         ActionKinds.PROCESS_RUN, selection == null ? null : selection.before(), selection == null ? null : selection.version()));
       if(actionId == null)
       {
          throw (new QException("The run could not be proposed."));
@@ -1142,6 +1205,16 @@ public class ProcessTools
       }
       render.put("summary", summary);
       render.put("changes", card);
+      if(selection != null)
+      {
+         ////////////////////////////////////////////////////////////////////
+         // the whole set, by name, for the card to list (it scrolls); the //
+         // card's own lines name a few                                    //
+         ////////////////////////////////////////////////////////////////////
+         render.put("recordCount", selection.count());
+         render.put("records", ActionKinds.recordLinks(tableName, plan.get("records")));
+         render.put("before", selection.before());
+      }
 
       /////////////////////////////////////////////////////////////////////////
       // a card can say what a process or a record said (a review, a screen's //
@@ -1190,7 +1263,7 @@ public class ProcessTools
          {
             return;
          }
-         advance(call, run, map(response.json()), false, 0, null);
+         advance(call, run, map(response.json()), false, 0);
       }
    }
 
@@ -1198,7 +1271,8 @@ public class ProcessTools
 
    /*******************************************************************************
     ** GET /jobs/{jobId}: a background job of the person's, as the application
-    ** shows it to them.
+    ** shows it to them: where it stands, how many rows it did and how many
+    ** failed, and the lines of its summary (why rows failed), never its rows.
     *******************************************************************************/
    private void jobStatus(Call call, String jobId) throws QException
    {
@@ -1211,14 +1285,35 @@ public class ProcessTools
       {
          return;
       }
-      Map<String, Object> job = map(response.json());
+      Map<String, Object> out    = jobData(call, jobId, map(response.json()));
+      String              status = out.get("status") == null ? "unknown" : String.valueOf(out.get("status")).toLowerCase(Locale.ROOT).replace('_', ' ');
+      call.result.withOutcome(AiToolOutcome.OK).withSummary("Job " + jobId + " is " + status).withPermissionCheck("uiApi:GET " + JOB_PATH + ":" + call.httpStatus)
+         .withModelContent(AiDataEnvelope.wrap(STATUS, null, JsonUtils.toJson(out)));
+   }
+
+
+
+   /*******************************************************************************
+    ** What is told of a background job: its state, its counts and the lines of
+    ** its summary (status, count, message), all text of the application
+    ** redacted. Never anything else of it: a job's summary can hold rows.
+    *******************************************************************************/
+   private Map<String, Object> jobData(Call call, Object jobId, Map<String, Object> job)
+   {
       Map<String, Object> out = new LinkedHashMap<>();
       out.put("jobId", jobId);
-      for(String key : List.of("status", "statusReason", "label"))
+      for(String key : List.of("status", "statusReason", "label", "message"))
       {
          if(job.get(key) != null)
          {
-            out.put(key, call.clean(String.valueOf(job.get(key))));
+            out.put(key, shortText(call.clean(String.valueOf(job.get(key)))));
+         }
+      }
+      for(String key : List.of("rowsTotal", "rowsDone", "rowsFailed"))
+      {
+         if(job.get(key) instanceof Number)
+         {
+            out.put(key, job.get(key));
          }
       }
       Map<String, Object> progress = new LinkedHashMap<>();
@@ -1233,63 +1328,89 @@ public class ProcessTools
       {
          out.put("progress", progress);
       }
-      String status = out.get("status") == null ? "unknown" : String.valueOf(out.get("status")).toLowerCase(Locale.ROOT).replace('_', ' ');
-      call.result.withOutcome(AiToolOutcome.OK).withSummary("Job " + jobId + " is " + status).withPermissionCheck("uiApi:GET " + JOB_PATH + ":" + call.httpStatus)
-         .withModelContent(AiDataEnvelope.wrap(STATUS, null, JsonUtils.toJson(out)));
+      List<Map<String, Object>> lines = summaryLines(call, job.get("summary"), new ArrayList<>());
+      if(!lines.isEmpty())
+      {
+         out.put("summary", lines);
+      }
+      return (out);
    }
 
 
 
-   ////////////////////////////////////////////////////////////////////////////
-   // the confirmed run                                                      //
-   ////////////////////////////////////////////////////////////////////////////
+   /*******************************************************************************
+    ** The summary lines of a process (or of a job that ran one): for each line
+    ** its status, its count and its message, redacted. Anything that is not
+    ** such a line is left out.
+    **
+    ** @param texts gets the message of every line
+    *******************************************************************************/
+   private List<Map<String, Object>> summaryLines(Call call, Object summary, List<String> texts)
+   {
+      List<Map<String, Object>> lines = new ArrayList<>();
+      for(Object item : list(summary))
+      {
+         Map<String, Object> source  = map(item);
+         String              message = string(source.get("message"));
+         if(message == null)
+         {
+            continue;
+         }
+         Map<String, Object> line = new LinkedHashMap<>();
+         line.put("status", source.get("status") == null ? null : String.valueOf(source.get("status")));
+         line.put("count", source.get("count") instanceof Number ? source.get("count") : null);
+         line.put("message", shortText(call.clean(message)));
+         lines.add(line);
+         texts.add(counted(source, String.valueOf(line.get("message"))));
+      }
+      return (lines);
+   }
 
 
 
    /*******************************************************************************
-    ** Start a confirmed run: as a job the person starts, or through the
-    ** process's own init, as far as it goes without the person. The run is
-    ** over the records the card counted: each of them is looked for again, as
-    ** the person, and the run does not start when one is no longer there.
+    ** Start a confirmed run through the process's own init, as the person, and
+    ** take it as far as their card covers. The run is over the records the
+    ** card counted, as they were: each of them is read again, as the person,
+    ** and the run does not start when one is gone, changed or unreadable.
     *******************************************************************************/
    private void start(Call call, String userId, String name, Map<String, Object> plan) throws QException
    {
       QProcessMetaData process = qInstance.getProcess(name);
       String           label   = plan.get("label") == null ? name : String.valueOf(plan.get("label"));
+      if(!Integer.valueOf(COVERS).equals(ValueUtils.getValueAsInteger(plan.get("covers"))) || !PATH_INTERACTIVE.equals(plan.get("path")))
+      {
+         throw (AiToolException.invalidInput("This run was proposed by an earlier version of the assistant, whose card showed less; nothing ran. Propose it again."));
+      }
       guard(process, map(plan.get("values")));
       Map<String, Object> values = processValues(process, map(plan.get("values")));
       String              table  = string(plan.get("table"));
       List<String>        ids    = list(plan.get("recordIds")).stream().map(String::valueOf).toList();
+      Integer             count  = null;
 
       if(table != null)
       {
-         if(ids.isEmpty())
+         String proposed = string(plan.get("setVersion"));
+         if(ids.isEmpty() || proposed == null || qInstance.getTable(table) == null)
          {
             throw (AiToolException.invalidInput("This run was proposed without the records it is over; nothing ran. Propose it again."));
          }
-         Integer count = count(call, table, idFilter(qInstance.getTable(table), ids));
-         if(count == null)
+         QTableMetaData            tableMetaData = qInstance.getTable(table);
+         List<Map<String, Object>> found         = read(call, tableMetaData, idFilter(tableMetaData, ids));
+         if(found == null)
          {
             return;
          }
-         if(!count.equals(ValueUtils.getValueAsInteger(plan.get("count"))) || count != ids.size())
+         count = found.size();
+         boolean same = count.equals(ValueUtils.getValueAsInteger(plan.get("count"))) && count == ids.size() && proposed.equals(setVersion(table, versions(tableMetaData, found)));
+         if(!same)
          {
+            String what = count == ids.size() ? "one or more of the " + ids.size() + " records were changed" : plan.get("count") + " then, " + count + " of them now";
             call.result.withOutcome(AiToolOutcome.INVALID_INPUT).withPermissionCheck(CHECK_STALE).withSummary("The records changed after the run was proposed. Nothing ran.")
-               .withModelContent("The records this run was proposed for changed after it was proposed (" + plan.get("count") + " then, " + count + " of them now). Nothing ran. "
-                  + "Propose the run again from the records as they are now.");
+               .withModelContent("The records this run was proposed for changed after it was proposed (" + what + "). Nothing ran. "
+                  + "Propose the run again from the records as they are now: the user confirms a new card.");
             return;
          }
-      }
-
-      if(PATH_JOB.equals(plan.get("path")))
-      {
-         if(!call.context.gateway().isInvocable("POST", LAUNCH_PATH))
-         {
-            deny(call.result, "uiApi:notSpecd", label + " runs as a background job, and this application does not offer the operation that creates one. Nothing ran.");
-            return;
-         }
-         launch(call, name, label, values, ids);
-         return;
       }
 
       UiApiCall init = new UiApiCall("POST", INIT_PATH).withPathParam("processName", name).withFormParam("values", JsonUtils.toJson(values)).withFormParam("stepTimeoutMillis", stepTimeout());
@@ -1306,50 +1427,9 @@ public class ProcessTools
       synchronized(run)
       {
          run.values = new LinkedHashMap<>(values);
-         advance(call, run, map(response.json()), true, waitMillis, string(plan.get("shown")));
+         run.count = count;
+         advance(call, run, map(response.json()), true, waitMillis);
       }
-   }
-
-
-
-   /*******************************************************************************
-    ** Create the durable job of a confirmed run. Core creates a job launched
-    ** from the assistant channel waiting for the person and refuses to start
-    ** it from that channel; nothing here starts one.
-    *******************************************************************************/
-   private void launch(Call call, String name, String label, Map<String, Object> values, List<String> ids) throws QException
-   {
-      Map<String, Object> body = new LinkedHashMap<>();
-      body.put("values", values);
-      if(!ids.isEmpty())
-      {
-         body.put("recordIds", ids);
-      }
-      body.put("label", label + " (assistant)");
-      UiApiResult response = call.invoke(new UiApiCall("POST", LAUNCH_PATH).withPathParam("processName", name).withJsonBody(body));
-      if(call.refused(response))
-      {
-         return;
-      }
-      Map<String, Object> json   = map(response.json());
-      Long                jobId  = ValueUtils.getValueAsLong(json.get("jobId"));
-      String              status = json.get("status") == null ? "QUEUED" : shortText(call.clean(String.valueOf(json.get("status"))));
-      String              href   = jobId == null ? null : AiLinkBuilder.recordHref(DurableJobsTables.TABLE_JOB, jobId);
-      String summary = "AWAITING_CONFIRMATION".equals(status)
-         ? "Job " + jobId + " for " + label + " is created and waits for you: open it and start it. The assistant cannot start a job."
-         : "Job " + jobId + " for " + label + " is " + status.toLowerCase(Locale.ROOT).replace('_', ' ') + ".";
-      Map<String, Object> out = new LinkedHashMap<>();
-      out.put("status", status);
-      out.put("jobId", jobId);
-      if(href != null)
-      {
-         out.put("jobHref", href);
-         call.result.getRecordRefs().add(new AiRecordRef().withTableName(DurableJobsTables.TABLE_JOB).withTableLabel("Job").withId(jobId).withLabel("Job " + jobId).withHref(href));
-      }
-      out.put("summary", summary);
-      out.put("next", "Use get_run_status with jobId to see where the job stands.");
-      call.result.withOutcome(AiToolOutcome.OK).withSummary(shortText(summary)).withPermissionCheck("uiApi:" + call.operation + ":" + call.httpStatus)
-         .withModelContent(AiDataEnvelope.wrap(call.result.getToolName(), null, JsonUtils.toJson(out)));
    }
 
 
@@ -1382,6 +1462,8 @@ public class ProcessTools
          if(run.state == State.REVIEW)
          {
             values.put("doFullValidation", Boolean.TRUE.equals(plan.get("validateFully")));
+            run.reviewAgain = Boolean.TRUE.equals(plan.get("validateFully"));
+            run.validated |= run.reviewAgain;
          }
          runs.remove(run.id);
          run.state = State.RUNNING;
@@ -1392,7 +1474,7 @@ public class ProcessTools
          {
             return;
          }
-         advance(call, run, map(response.json()), true, waitMillis, null);
+         advance(call, run, map(response.json()), true, waitMillis);
       }
    }
 
@@ -1403,21 +1485,21 @@ public class ProcessTools
     ** went to the background (for as long as waitFor allows), and at each
     ** screen either end, stop for the person, or go on.
     **
-    ** A screen is passed only when the person has nothing to read on it that
-    ** the card they confirmed did not show: it shows nothing at all, or it is
-    ** the screen the run starts at and its content was on that card (onCard).
-    ** At every other screen the run stops, and what the screen shows is kept
-    ** for the card that proposes going on.
+    ** A screen is passed for the person only when it shows nothing that the
+    ** card they confirmed did not ({@link #screenDiffers}); a review, only
+    ** when it counts exactly the records of the card and warns of nothing
+    ** ({@link #reviewDiffers}), after every record was validated where the
+    ** process can. At every other screen the run stops where it is, and what
+    ** the screen shows is kept for the card that proposes going on.
     **
     ** @param mayStep false for a status check, which reads: it reports a run
     **                that could go on as waiting, and never steps
     ** @param waitFor how long a working step is waited for, in milliseconds
-    ** @param onCard  the screen whose content the confirmed card showed (the
-    **                one the run starts at), or null
     *******************************************************************************/
-   private void advance(Call call, Run run, Map<String, Object> first, boolean mayStep, long waitFor, String onCard) throws QException
+   private void advance(Call call, Run run, Map<String, Object> first, boolean mayStep, long waitFor) throws QException
    {
       QProcessMetaData    process  = qInstance.getProcess(run.processName);
+      QTableMetaData      table    = process.getTableName() == null ? null : qInstance.getTable(process.getTableName());
       long                deadline = System.currentTimeMillis() + waitFor;
       Map<String, Object> response = first;
       int                 stepped  = 0;
@@ -1469,7 +1551,7 @@ public class ProcessTools
          QFrontendStepMetaData screen = next == null ? null : process.getFrontendStep(next);
          if(next == null || (screen != null && (ProcessRunnability.isLastStep(process, next) || ProcessRunnability.has(screen, QComponentType.PROCESS_SUMMARY_RESULTS))))
          {
-            ended(call, run, state);
+            ended(call, run, state, deadline);
             return;
          }
          if(screen == null || screen.getComponents() != null && screen.getComponents().stream().anyMatch(component -> !ProcessRunnability.DRIVABLE.contains(component.getType())))
@@ -1481,31 +1563,52 @@ public class ProcessTools
          }
          run.shown = List.of();
          run.cannotShow = null;
+         run.differs = null;
+         Map<String, Object> answerValues;
          if(ProcessRunnability.has(screen, QComponentType.VALIDATION_REVIEW_SCREEN))
          {
-            run.review = call.clean(review(state));
-            run.canValidateFully = !Boolean.FALSE.equals(ValueUtils.getValueAsBoolean(state.get("supportsFullValidation"))) && !Boolean.TRUE.equals(ValueUtils.getValueAsBoolean(state.get("doFullValidation")));
-            keep(run, State.REVIEW, next);
-            stopped(call, run);
-            return;
-         }
-         List<String> missing = new ArrayList<>();
-         for(QFieldMetaData field : fieldsOf(screen.getFormFields()))
-         {
-            if(field.getIsRequired() && !ProcessRunnability.has(screen, QComponentType.BULK_EDIT_FORM) && run.values.get(field.getName()) == null && state.get(field.getName()) == null
-               && field.getDefaultValue() == null)
+            ////////////////////////////////////////////////////////////////////
+            // a review: nothing is stored yet. It is passed for the person   //
+            // only when it says what their card said; every record is        //
+            // validated first where the process can, so that is known        //
+            ////////////////////////////////////////////////////////////////////
+            String differs = mayStep ? reviewDiffers(process, run, state) : "";
+            if(differs != null && !VALIDATE_FIRST.equals(differs))
             {
-               missing.add(field.getName());
+               run.review = call.clean(review(state));
+               run.canValidateFully = !Boolean.FALSE.equals(ValueUtils.getValueAsBoolean(state.get("supportsFullValidation"))) && !Boolean.TRUE.equals(ValueUtils.getValueAsBoolean(state.get("doFullValidation")));
+               run.differs = differs.isEmpty() ? null : differs;
+               run.reviewAgain = false;
+               keep(run, State.REVIEW, next);
+               stopped(call, run);
+               return;
             }
+            run.validated |= differs != null;
+            answerValues = new LinkedHashMap<>();
+            answerValues.put("doFullValidation", differs != null);
          }
-         boolean confirmed = mayStep && next.equals(onCard) && onTheFirstCard(process, screen);
-         if(!missing.isEmpty() || !mayStep || (!confirmed && shows(screen)))
+         else
          {
-            run.missing = missing;
-            show(call, run, process, screen, state);
-            keep(run, missing.isEmpty() ? State.WAITING : State.NEEDS_INPUT, next);
-            stopped(call, run);
-            return;
+            List<String> missing = new ArrayList<>();
+            for(QFieldMetaData field : fieldsOf(screen.getFormFields()))
+            {
+               if(field.getIsRequired() && !ProcessRunnability.has(screen, QComponentType.BULK_EDIT_FORM) && run.values.get(field.getName()) == null && state.get(field.getName()) == null
+                  && field.getDefaultValue() == null)
+               {
+                  missing.add(field.getName());
+               }
+            }
+            String differs = missing.isEmpty() && mayStep ? screenDiffers(process, table, screen, state, run) : null;
+            if(!missing.isEmpty() || !mayStep || differs != null)
+            {
+               run.missing = missing;
+               run.differs = differs;
+               show(call, run, process, screen, state);
+               keep(run, missing.isEmpty() ? State.WAITING : State.NEEDS_INPUT, next);
+               stopped(call, run);
+               return;
+            }
+            answerValues = valuesFor(screen, run.values);
          }
 
          ///////////////////////////////////////////////////////////////////////
@@ -1514,7 +1617,7 @@ public class ProcessTools
          // that are this screen's own                                        //
          ///////////////////////////////////////////////////////////////////////
          UiApiResult answer = call.invoke(new UiApiCall("POST", STEP_PATH).withPathParam("processName", run.processName).withPathParam("processUUID", run.processUUID).withPathParam("stepName", next)
-            .withFormParam("values", JsonUtils.toJson(valuesFor(screen, run.values))).withFormParam("stepTimeoutMillis", stepTimeout()));
+            .withFormParam("values", JsonUtils.toJson(answerValues)).withFormParam("stepTimeoutMillis", stepTimeout()));
          if(call.refused(answer))
          {
             runs.remove(run.id);
@@ -1526,6 +1629,159 @@ public class ProcessTools
       }
       runs.remove(run.id);
       throw (new QException("The process did not end or stop within " + MAX_HOPS + " steps."));
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether a screen (not a review) shows something the person's card did
+    ** not: null when it shows nothing more, so it may be passed for them; else
+    ** what it shows, in words.
+    **
+    ** The card showed every screen's text and every input of every form with
+    ** the value it will have (given, or the field's default). So a screen
+    ** differs when it lets the person read values or lists records (not known
+    ** when the card was made), when the process now has another value for one
+    ** of its inputs than the card showed (a step computed it), or when it
+    ** holds a value in a field the assistant cannot set. A form of fields to
+    ** change is the card's own only where nothing else can have filled it: the
+    ** step a run starts at, or the first screen of a table's own bulk edit
+    ** (of whose fields only the ones the card names are applied).
+    *******************************************************************************/
+   private String screenDiffers(QProcessMetaData process, QTableMetaData table, QFrontendStepMetaData screen, Map<String, Object> state, Run run)
+   {
+      if(!shows(screen))
+      {
+         return (null);
+      }
+      if(!fieldsOf(screen.getViewFields()).isEmpty())
+      {
+         return ("It shows values to read that were not known when the card was made.");
+      }
+      if(listsRecords(screen))
+      {
+         return ("It lists records that were not known when the card was made.");
+      }
+      if(ProcessRunnability.has(screen, QComponentType.BULK_EDIT_FORM))
+      {
+         List<QFrontendStepMetaData> screens = ProcessRunnability.frontendSteps(process);
+         boolean own = ProcessRunnability.isFirstStep(process, screen.getName())
+            || (ProcessRunnability.isTableBulkAction(process) && screens.get(0).getName().equals(screen.getName()));
+         return (own ? null : "It is a form of fields to change, after a step that may have filled it.");
+      }
+      Set<String> reserved = ProcessControlNames.of(process);
+      for(QFieldMetaData field : fieldsOf(screen.getFormFields()))
+      {
+         Object now = state.get(field.getName());
+         if(now == null || !StringUtils.hasContent(String.valueOf(now)) || hidden(table, screen, field.getName()))
+         {
+            continue;
+         }
+         if(reserved.contains(field.getName()))
+         {
+            return ("\"" + label(field) + "\" has a value, and the assistant cannot set or show that field.");
+         }
+         Object onCard = run.values.containsKey(field.getName()) ? run.values.get(field.getName()) : field.getDefaultValue();
+         if(!sameValue(now, onCard))
+         {
+            return ("\"" + label(field) + "\" has a value the card did not show.");
+         }
+      }
+      return (null);
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether a review says something the person's card did not: null when it
+    ** says the same, so it may be passed for them; {@link #VALIDATE_FIRST}
+    ** when every record must be validated before that can be known; else what
+    ** differs, in words (empty when the card simply named no records to
+    ** compare with, which is a review the person reads).
+    **
+    ** The same means: the process counts exactly as many records as the card,
+    ** and (once every record was validated, where the process can) every one
+    ** of them is fine: no line with a warning or an error, and the lines that
+    ** are fine count all of them. A line that only informs is the card's own
+    ** for a table's bulk edit or bulk delete (it repeats the values of the
+    ** card); for any other process it is something the card did not say.
+    *******************************************************************************/
+   private static String reviewDiffers(QProcessMetaData process, Run run, Map<String, Object> state)
+   {
+      if(run.count == null || run.reviewAgain)
+      {
+         return ("");
+      }
+      Integer counted = ValueUtils.getValueAsInteger(state.get("recordCount"));
+      if(counted == null)
+      {
+         return ("The process does not say how many records it will work on; the card counted " + run.count + ".");
+      }
+      if(!counted.equals(run.count))
+      {
+         return ("The process counts " + counted + " records; the card counted " + run.count + ".");
+      }
+      boolean validated = Boolean.TRUE.equals(ValueUtils.getValueAsBoolean(state.get("doFullValidation")));
+      if(!validated && !run.validated && !Boolean.FALSE.equals(ValueUtils.getValueAsBoolean(state.get("supportsFullValidation"))))
+      {
+         return (VALIDATE_FIRST);
+      }
+      List<Object> lines = list(state.get("validationSummary"));
+      int          fine  = 0;
+      for(Object item : lines)
+      {
+         Map<String, Object> line   = map(item);
+         String              status = String.valueOf(line.get("status")).toUpperCase(Locale.ROOT);
+         Integer             count  = line.get("count") == null ? null : ValueUtils.getValueAsInteger(line.get("count"));
+         if("OK".equals(status))
+         {
+            fine += count == null ? 0 : count;
+         }
+         else if("INFO".equals(status))
+         {
+            if(!ProcessRunnability.isTableBulkAction(process))
+            {
+               return ("The review says something the card did not.");
+            }
+         }
+         else
+         {
+            return ("The review has " + ("WARNING".equals(status) ? "a warning" : "an error") + (count == null ? "" : " for " + count + (count == 1 ? " record" : " records")) + ".");
+         }
+      }
+      if((validated || !lines.isEmpty()) && fine != run.count)
+      {
+         return ("The review finds " + fine + " of the " + run.count + " records fine to go on with.");
+      }
+      return (null);
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether a value the process has is the value a card showed: the same
+    ** text, or the same number.
+    *******************************************************************************/
+   static boolean sameValue(Object now, Object onCard)
+   {
+      if(onCard == null)
+      {
+         return (false);
+      }
+      String a = String.valueOf(now).strip();
+      String b = String.valueOf(onCard).strip();
+      if(a.equalsIgnoreCase(b))
+      {
+         return (true);
+      }
+      try
+      {
+         return (new BigDecimal(a).compareTo(new BigDecimal(b)) == 0);
+      }
+      catch(NumberFormatException e)
+      {
+         return (false);
+      }
    }
 
 
@@ -1575,38 +1831,14 @@ public class ProcessTools
 
 
    /*******************************************************************************
-    ** Whether all a screen shows can be said on the card that proposes the
-    ** run. It shows a text and form fields only (values it reads from the run
-    ** and records it lists are not known before the run), and nothing can have
-    ** changed its fields before the person sees them:
-    ** - it is the step the run starts at: nothing ran before it; or
-    ** - it is the form of a table's own bulk edit, the first screen of that
-    **   process: of its fields only the ones the card names are applied, with
-    **   the values of the card, whatever ran before it.
-    *******************************************************************************/
-   private static boolean onTheFirstCard(QProcessMetaData process, QFrontendStepMetaData screen)
-   {
-      if(screen == null || !fieldsOf(screen.getViewFields()).isEmpty() || listsRecords(screen))
-      {
-         return (false);
-      }
-      if(ProcessRunnability.isFirstStep(process, screen.getName()))
-      {
-         return (true);
-      }
-      List<QFrontendStepMetaData> screens = ProcessRunnability.frontendSteps(process);
-      return (ProcessRunnability.isTableBulkAction(process) && ProcessRunnability.has(screen, QComponentType.BULK_EDIT_FORM) && screens.get(0).getName().equals(screen.getName()));
-   }
-
-
-
-   /*******************************************************************************
-    ** Whether a run stops at a screen to show the person what it shows (a
-    ** review is a stop of its own, and a result ends the run).
+    ** Whether a run certainly stops at a screen to show the person what it
+    ** shows: values to read, or a list of records, which are not known when
+    ** the card is made (a review is a stop of its own, and a result ends the
+    ** run).
     *******************************************************************************/
    private static boolean stopsToShow(QProcessMetaData process, QFrontendStepMetaData screen)
    {
-      return (shows(screen) && !onTheFirstCard(process, screen) && !ProcessRunnability.isLastStep(process, screen.getName())
+      return (screen != null && (!fieldsOf(screen.getViewFields()).isEmpty() || listsRecords(screen)) && !ProcessRunnability.isLastStep(process, screen.getName())
          && !ProcessRunnability.has(screen, QComponentType.PROCESS_SUMMARY_RESULTS) && !ProcessRunnability.has(screen, QComponentType.VALIDATION_REVIEW_SCREEN));
    }
 
@@ -1763,46 +1995,193 @@ public class ProcessTools
 
 
    /*******************************************************************************
-    ** A run that ended: the process's own summary lines, and links to the
-    ** records it names in tables the assistant may read.
+    ** A run that ended: the process's own summary lines (how many records it
+    ** changed, how many it could not and why), and links to the records it
+    ** names in tables the assistant may read. A run whose work the application
+    ** handed to a background job has that job's outcome ({@link #job}).
     *******************************************************************************/
-   private void ended(Call call, Run run, Map<String, Object> state)
+   private void ended(Call call, Run run, Map<String, Object> state, long deadline) throws QException
    {
       runs.remove(run.id);
-      List<Map<String, Object>> lines = new ArrayList<>();
-      List<String>              texts = new ArrayList<>();
+      Long jobId = state.get("durableJobId") == null ? null : ValueUtils.getValueAsLong(state.get("durableJobId"));
+      if(jobId != null)
+      {
+         job(call, run, jobId, deadline);
+         return;
+      }
+      List<Object> results = new ArrayList<>();
       for(Object item : list(state.get("processResults")))
       {
-         Map<String, Object> source  = map(item);
-         String              message = string(source.get("message"));
-         if(message == null && source.get("linkText") != null)
+         Map<String, Object> source = map(item);
+         if(source.get("message") == null && source.get("linkText") != null)
          {
-            message = (Objects.toString(source.get("linkPreText"), "") + " " + source.get("linkText") + " " + Objects.toString(source.get("linkPostText"), "")).strip();
-            String        table = string(source.get("tableName"));
-            Serializable  id    = source.get("recordId") instanceof Serializable serializable ? serializable : null;
+            String       table = string(source.get("tableName"));
+            Serializable id    = source.get("recordId") instanceof Serializable serializable ? serializable : null;
             if(table != null && id != null && qInstance.getTable(table) != null && dataAccess.forTable(table).mode().allowsRead())
             {
                call.result.getRecordRefs().add(new AiRecordRef().withTableName(table).withTableLabel(label(qInstance.getTable(table))).withId(id)
                   .withLabel(call.clean(String.valueOf(source.get("linkText")))).withHref(AiLinkBuilder.recordHref(table, id)));
             }
+            source = new LinkedHashMap<>(source);
+            source.put("message", (Objects.toString(source.get("linkPreText"), "") + " " + source.get("linkText") + " " + Objects.toString(source.get("linkPostText"), "")).strip());
          }
-         if(message == null)
-         {
-            continue;
-         }
-         Map<String, Object> line = new LinkedHashMap<>();
-         line.put("status", source.get("status"));
-         line.put("count", source.get("count"));
-         line.put("message", shortText(call.clean(message)));
-         lines.add(line);
-         texts.add(String.valueOf(line.get("message")));
+         results.add(source);
       }
-      String summary = run.label + " finished" + (texts.isEmpty() ? "." : ": " + String.join(" ", texts));
-      Map<String, Object> out = new LinkedHashMap<>();
+      List<String>              texts = new ArrayList<>();
+      List<Map<String, Object>> lines = summaryLines(call, results, texts);
+      String                    summary = run.label + " finished" + (texts.isEmpty() ? "." : ": " + String.join(" ", texts));
+      Map<String, Object>       out     = new LinkedHashMap<>();
       out.put("status", "FINISHED");
       out.put("process", run.processName);
       out.put("summary", lines);
+      out.put("counts", counts(lines));
       call.result.withOutcome(AiToolOutcome.OK).withSummary(shortText(summary)).withPermissionCheck("uiApi:" + call.operation + ":" + call.httpStatus)
+         .withModelContent(AiDataEnvelope.wrap(call.result.getToolName(), null, JsonUtils.toJson(out)));
+   }
+
+
+
+   /*******************************************************************************
+    ** A summary line's message as a person reads it: with its count in front
+    ** ("29 records were deleted.") when the line is one of those that count
+    ** records (it has a wording for one and for many), as the application's
+    ** own screen shows it.
+    *******************************************************************************/
+   private static String counted(Map<String, Object> line, String message)
+   {
+      boolean counts = line.get("count") instanceof Number
+         && (line.get("pluralFutureMessage") != null || line.get("pluralPastMessage") != null || line.get("singularFutureMessage") != null || line.get("singularPastMessage") != null);
+      return (counts ? line.get("count") + " " + message : message);
+   }
+
+
+
+   /*******************************************************************************
+    ** How many records a run's summary lines say went well, failed and went
+    ** with a warning.
+    *******************************************************************************/
+   private static Map<String, Object> counts(List<Map<String, Object>> lines)
+   {
+      int ok       = 0;
+      int failed   = 0;
+      int warnings = 0;
+      for(Map<String, Object> line : lines)
+      {
+         int    count  = line.get("count") instanceof Number number ? number.intValue() : 0;
+         String status = String.valueOf(line.get("status")).toUpperCase(Locale.ROOT);
+         if("OK".equals(status))
+         {
+            ok += count;
+         }
+         else if("ERROR".equals(status))
+         {
+            failed += count;
+         }
+         else if("WARNING".equals(status))
+         {
+            warnings += count;
+         }
+      }
+      Map<String, Object> counts = new LinkedHashMap<>();
+      counts.put("ok", ok);
+      counts.put("failed", failed);
+      counts.put("warnings", warnings);
+      return (counts);
+   }
+
+
+
+   /*******************************************************************************
+    ** The outcome of a run whose work the application handed to a background
+    ** job (core diverts the storing step of a large process to a durable job,
+    ** created from the person's own request, so the job is theirs). The job is
+    ** waited for like a working step, for as long as the confirmation waits,
+    ** and what is told is what the application shows its owner: where it
+    ** stands, the rows done and failed, and why rows failed.
+    **
+    ** The assistant starts no job. One the application created waiting (it
+    ** does not let a job that came through the assistant start by itself:
+    ** core's assistantAutoStartMaxRows) is not what the person confirmed, and
+    ** left waiting it would count against the jobs the application lets the
+    ** assistant have for them. It is cancelled, as the person, and the run is
+    ** reported as not done: the card never says "done" for work that waits.
+    *******************************************************************************/
+   private void job(Call call, Run run, Long jobId, long deadline) throws QException
+   {
+      String href = AiLinkBuilder.recordHref(DurableJobsTables.TABLE_JOB, jobId);
+      call.result.getRecordRefs().add(new AiRecordRef().withTableName(DurableJobsTables.TABLE_JOB).withTableLabel("Job").withId(jobId).withLabel("Job " + jobId).withHref(href));
+      Map<String, Object> job = Map.of();
+      while(call.context.gateway().isInvocable("GET", JOB_PATH))
+      {
+         UiApiResult response = call.invoke(new UiApiCall("GET", JOB_PATH).withPathParam("jobId", String.valueOf(jobId)));
+         if(!response.isSuccess())
+         {
+            break;
+         }
+         job = map(response.json());
+         if(!JOB_WORKING.contains(String.valueOf(job.get("status"))) || System.currentTimeMillis() >= deadline || !pause())
+         {
+            break;
+         }
+      }
+
+      Map<String, Object> out    = jobData(call, jobId, job);
+      String              status = string(job.get("status")) == null ? "RUNNING" : String.valueOf(job.get("status"));
+      Number              done   = job.get("rowsDone") instanceof Number number ? number : null;
+      Number              failed = job.get("rowsFailed") instanceof Number number ? number : null;
+      String              rows   = done == null ? "" : ": " + done + (done.intValue() == 1 ? " row" : " rows") + " done" + (failed == null || failed.intValue() == 0 ? "" : ", " + failed + " failed");
+      List<String>        why    = new ArrayList<>();
+      summaryLines(call, job.get("summary"), new ArrayList<>()).forEach(line ->
+      {
+         if("ERROR".equals(String.valueOf(line.get("status")).toUpperCase(Locale.ROOT)))
+         {
+            why.add(String.valueOf(line.get("message")));
+         }
+      });
+      String        reasons = why.isEmpty() ? "" : " " + String.join(" ", why);
+      AiToolOutcome outcome = AiToolOutcome.OK;
+      String        summary;
+      switch(status)
+      {
+         case "COMPLETED" -> summary = run.label + " finished as background job " + jobId + rows + ".";
+         case "COMPLETED_WITH_ERRORS" -> summary = run.label + " finished as background job " + jobId + " with errors" + rows + "." + reasons;
+         case "FAILED", "CANCELLED" ->
+         {
+            outcome = AiToolOutcome.ERROR;
+            summary = run.label + ("FAILED".equals(status) ? " failed" : " was cancelled") + " as background job " + jobId + rows + "." + reasons;
+         }
+         case "AWAITING_CONFIRMATION" ->
+         {
+            /////////////////////////////////////////////////////////////////
+            // a job that waits for a second action is not what the person //
+            // confirmed, and one left waiting counts against the jobs the //
+            // application lets the assistant have for them: it is         //
+            // cancelled (the one job control core allows this channel,    //
+            // and only its owner), and the run is reported as not done    //
+            /////////////////////////////////////////////////////////////////
+            boolean cancelled = false;
+            if(call.context.gateway().isInvocable("POST", JOB_CANCEL_PATH))
+            {
+               cancelled = call.invoke(new UiApiCall("POST", JOB_CANCEL_PATH).withPathParam("jobId", String.valueOf(jobId))).isSuccess();
+            }
+            outcome = AiToolOutcome.ERROR;
+            out.put("status", cancelled ? "CANCELLED" : "AWAITING_CONFIRMATION");
+            out.put("next", "Nothing changed. Tell the user plainly that it did not run and why; do not propose it again, it would end the same way.");
+            summary = run.label + " did not run: this application hands a run of this size to a background job and does not let a job that came through the assistant start by itself. "
+               + (cancelled ? "The job (" + jobId + ") was cancelled and nothing changed."
+               : "The job (" + jobId + ") waits on its job record, where its owner can start or cancel it; nothing has changed.")
+               + " An administrator can allow such jobs to start, or you can run " + run.label + " in the application.";
+         }
+         default ->
+         {
+            out.put("next", "The job has not ended. Call get_run_status with jobId to see how it ends; tell the user it is a background job of theirs, and never say it finished.");
+            summary = run.label + " was handed to background job " + jobId + ", which is " + status.toLowerCase(Locale.ROOT).replace('_', ' ') + rows + ".";
+         }
+      }
+      out.put("process", run.processName);
+      out.put("jobHref", href);
+      out.put("ended", JOB_ENDED.contains(status));
+      call.result.withOutcome(outcome).withSummary(shortText(summary)).withPermissionCheck("uiApi:" + call.operation + ":" + call.httpStatus)
          .withModelContent(AiDataEnvelope.wrap(call.result.getToolName(), null, JsonUtils.toJson(out)));
    }
 
@@ -1855,9 +2234,14 @@ public class ProcessTools
             out.put("step", where);
             out.put("review", run.review);
             out.put("canValidateFully", run.canValidateFully);
-            out.put("next", "Nothing is stored yet. Tell the user what the review says. When they want to go on, call run_process with this run (validateFully true to validate every "
-               + "record first): they confirm it on a new card.");
-            summary = run.label + " stopped for your review at \"" + where + "\" (run " + run.id + "); nothing is stored yet" + (StringUtils.hasContent(run.review) ? ": " + run.review : ".");
+            if(StringUtils.hasContent(run.differs))
+            {
+               out.put("whyItCameBack", run.differs);
+            }
+            out.put("next", "Nothing is stored yet. Tell the user what the review says" + (StringUtils.hasContent(run.differs) ? " and why it came back to them" : "")
+               + ". When they want to go on, call run_process with this run" + (run.canValidateFully ? " (validateFully true to validate every record first)" : "") + ": they confirm it on a new card.");
+            summary = run.label + " stopped for your review at \"" + where + "\" (run " + run.id + "); nothing is stored yet" + (StringUtils.hasContent(run.differs) ? ". " + run.differs : "")
+               + (StringUtils.hasContent(run.review) ? (StringUtils.hasContent(run.differs) ? " " : ": ") + run.review : ".");
          }
          case NEEDS_INPUT ->
          {
@@ -1899,6 +2283,10 @@ public class ProcessTools
                }
                out.put("shows", shownLines(run));
                out.put("inputs", fields);
+               if(StringUtils.hasContent(run.differs))
+               {
+                  out.put("whyItCameBack", run.differs);
+               }
                out.put("next", "The run waits at a step. Tell the user what the step shows. To go on, call run_process with this run (and values for its inputs, when the user wants to change one): "
                   + "the user confirms it on a new card that shows the step.");
                summary = run.label + " waits at \"" + where + "\" (run " + run.id + ").";
@@ -1949,7 +2337,7 @@ public class ProcessTools
       {
          if(map(item).get("message") != null)
          {
-            parts.add(String.valueOf(map(item).get("message")));
+            parts.add(counted(map(item), String.valueOf(map(item).get("message"))));
          }
       }
       return (shortText(String.join(" ", parts)));
@@ -2296,13 +2684,18 @@ public class ProcessTools
 
 
    /*******************************************************************************
-    ** The records a proposed run is over, found as the person; null when the
+    ** The records a proposed run is over, read as the person; null when the
     ** process takes none, or when the application refused (the refusal is then
-    ** on the result). A filter is resolved here, once: the run is over the
-    ** records it finds now, by primary key, and a filter that finds more than
-    ** MAX_RECORD_IDS is refused, for the person to narrow.
+    ** on the result). They are frozen here, once: the run is over the records
+    ** found now, by primary key and as they are now (one digest over all of
+    ** them), and a filter that finds more than MAX_RECORD_IDS is refused, for
+    ** the person to narrow.
+    **
+    ** @param changed for a bulk edit, the fields the run changes: the sample
+    **                kept of the records as they were holds these; null keeps
+    **                every value the assistant may show
     *******************************************************************************/
-   private Selection selection(Call call, QProcessMetaData process, QTableMetaData table, String label, Map<String, Object> in) throws QException
+   private Selection selection(Call call, QProcessMetaData process, QTableMetaData table, String label, Map<String, Object> in, Set<String> changed) throws QException
    {
       List<Object> ids       = list(in.get("recordIds"));
       boolean      hasIds    = !ids.isEmpty();
@@ -2372,40 +2765,104 @@ public class ProcessTools
          throw (AiToolException.invalidInput("Nothing was proposed: " + label + " works on " + (min == null ? "at most " + max : (max == null ? "at least " + min : min + " to " + max))
             + " records, and " + count + " match."));
       }
-      String words = hasIds ? (named.size() == 1 ? "id " : "ids ") + String.join(", ", named.subList(0, Math.min(5, named.size()))) + (named.size() > 5 ? " and " + (named.size() - 5) + " more" : "")
-         : words(table, filter);
-      if(!hasIds)
+      if(!hasIds && count > MAX_RECORD_IDS)
       {
-         if(count > MAX_RECORD_IDS)
+         throw (AiToolException.invalidInput("Nothing was proposed: the filter finds " + count + " " + label(table) + " records, and a run through the assistant is over at most " + MAX_RECORD_IDS
+            + " records chosen by a filter. Ask the user to narrow the filter, or to run " + label + " in the application."));
+      }
+
+      ///////////////////////////////////////////////////////////////////////
+      // the records themselves, read as the person: which they are, what  //
+      // they are called, and what they are now                            //
+      ///////////////////////////////////////////////////////////////////////
+      List<Map<String, Object>> found = read(call, table, filter);
+      if(found == null)
+      {
+         return (null);
+      }
+      Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
+      for(Map<String, Object> record : found)
+      {
+         byId.put(String.valueOf(map(record.get("values")).get(table.getPrimaryKeyField())).strip(), record);
+      }
+      if(byId.size() != count || (hasIds && !byId.keySet().equals(new HashSet<>(named))))
+      {
+         throw (AiToolException.invalidInput("Nothing was proposed: the records changed while they were read (" + count + " counted, " + byId.size() + " found). Propose the run again."));
+      }
+      List<String> order = hasIds ? named : new ArrayList<>(byId.keySet());
+
+      List<String>              labels  = new ArrayList<>();
+      List<Map<String, Object>> sample  = new ArrayList<>();
+      boolean                   unnamed = true;
+      for(String id : order)
+      {
+         Map<String, Object> record = byId.get(id);
+         String              name   = records == null ? id : records.shownLabel(call.context, record, id, call.redactions);
+         unnamed &= id.equals(name);
+         labels.add(name);
+         if(sample.size() < MAX_BEFORE_SAMPLE && records != null)
          {
-            throw (AiToolException.invalidInput("Nothing was proposed: the filter finds " + count + " " + label(table) + " records, and a run through the assistant is over at most " + MAX_RECORD_IDS
-               + " records chosen by a filter. Ask the user to narrow the filter, or to run " + label + " in the application."));
-         }
-         named = ids(call, table, filter);
-         if(named == null)
-         {
-            return (null);
-         }
-         if(named.size() != count)
-         {
-            throw (AiToolException.invalidInput("Nothing was proposed: the records the filter finds changed while they were read (" + count + " counted, " + named.size() + " found). Propose the run again."));
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("id", id);
+            one.put("label", name);
+            one.put("values", records.shownValues(call.context, table, record, changed, call.redactions));
+            sample.add(one);
          }
       }
-      return (new Selection(table.getName(), named, count, words));
+      Map<String, Object> before = new LinkedHashMap<>();
+      before.put("count", count);
+      before.put("sampleCap", MAX_BEFORE_SAMPLE);
+      before.put("sample", sample);
+
+      ///////////////////////////////////////////////////////////////////////
+      // in words: a few of them by name (by primary key only when that is //
+      // all a record is called), and how they were chosen                  //
+      ///////////////////////////////////////////////////////////////////////
+      String few   = String.join(", ", labels.subList(0, Math.min(MAX_NAMED, labels.size()))) + (labels.size() > MAX_NAMED ? " and " + (labels.size() - MAX_NAMED) + " more" : "");
+      String words = (unnamed ? (labels.size() == 1 ? "id " : "ids ") : "") + few + (hasIds ? "" : " (" + words(table, filter) + ")");
+      return (new Selection(table.getName(), order, labels, count, words, setVersion(table.getName(), versions(table, found)), before));
    }
 
 
 
    /*******************************************************************************
-    ** POST /table/{tableName}/query as the person: the primary keys of the
-    ** records a filter finds for them now; null when the application refused
-    ** (the refusal is then on the result).
+    ** Whether the person may make a kind of change to records of a table, as
+    ** the application tells their own screens (GET /metaData/table/{tableName},
+    ** asked as them). When they may not, the result is the refusal: nothing is
+    ** proposed, and there is no card. An application that cannot be asked
+    ** refuses nothing here; it decides when the run is confirmed.
     *******************************************************************************/
-   private List<String> ids(Call call, QTableMetaData table, QQueryFilter filter) throws QException
+   private boolean mayChange(Call call, QTableMetaData table, TablePermissions.Change change) throws QException
+   {
+      if(!call.context.gateway().isInvocable("GET", TablePermissions.PATH))
+      {
+         return (true);
+      }
+      UiApiResult response = call.invoke(new UiApiCall("GET", TablePermissions.PATH).withPathParam("tableName", table.getName()));
+      if(call.refused(response))
+      {
+         return (false);
+      }
+      if(TablePermissions.certainlyRefused(map(response.json()), change))
+      {
+         deny(call.result, TablePermissions.CHECK + change.flag(), TablePermissions.refusal(label(table), change));
+         return (false);
+      }
+      return (true);
+   }
+
+
+
+   /*******************************************************************************
+    ** POST /table/{tableName}/query as the person: the records a filter finds
+    ** for them now (at most MAX_RECORD_IDS + 1); null when the application
+    ** refused (the refusal is then on the result).
+    *******************************************************************************/
+   private List<Map<String, Object>> read(Call call, QTableMetaData table, QQueryFilter filter) throws QException
    {
       if(!call.context.gateway().isInvocable("POST", QUERY_PATH))
       {
-         throw (AiToolException.invalidInput("Nothing was proposed: this application does not let the assistant read which records a filter finds. Pass recordIds."));
+         throw (AiToolException.invalidInput("Nothing ran and nothing was proposed: this application does not let the assistant read the records a run is over (POST " + QUERY_PATH + ")."));
       }
       UiApiResult response = call.invoke(new UiApiCall("POST", QUERY_PATH).withPathParam("tableName", table.getName())
          .withJsonBody("{\"filter\":" + JsonUtils.toJson(filter.clone().withLimit(MAX_RECORD_IDS + 1)) + "}"));
@@ -2413,7 +2870,7 @@ public class ProcessTools
       {
          return (null);
       }
-      List<String> ids = new ArrayList<>();
+      List<Map<String, Object>> found = new ArrayList<>();
       for(Object item : list(map(response.json()).get("records")))
       {
          String id = string(map(map(item).get("values")).get(table.getPrimaryKeyField()));
@@ -2421,9 +2878,47 @@ public class ProcessTools
          {
             throw (new QException("The records could not be read."));
          }
-         ids.add(id.strip());
+         found.add(map(item));
       }
-      return (ids.stream().distinct().toList());
+      return (found);
+   }
+
+
+
+   /*******************************************************************************
+    ** The version of each record read, by primary key (sorted): a digest of
+    ** the record as the person can read it, as a change to one record keeps.
+    *******************************************************************************/
+   private static Map<String, String> versions(QTableMetaData table, List<Map<String, Object>> found) throws QException
+   {
+      Map<String, String> versions = new TreeMap<>();
+      for(Map<String, Object> record : found)
+      {
+         String id = String.valueOf(map(record.get("values")).get(table.getPrimaryKeyField())).strip();
+         versions.put(id, UiApiToolbox.recordVersion(table.getName(), id, record));
+      }
+      return (versions);
+   }
+
+
+
+   /*******************************************************************************
+    ** One digest over a set of records as they were read: which records they
+    ** are and what each of them is. It says whether a set is still what it
+    ** was, and nothing else.
+    *******************************************************************************/
+   static String setVersion(String tableName, Map<String, String> versions) throws QException
+   {
+      try
+      {
+         StringBuilder canonical = new StringBuilder(tableName).append('\n');
+         versions.forEach((id, version) -> canonical.append(id).append('=').append(version).append('\n'));
+         return (HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(canonical.toString().getBytes(StandardCharsets.UTF_8))));
+      }
+      catch(NoSuchAlgorithmException e)
+      {
+         throw (new QException("The version of the records could not be worked out.", e));
+      }
    }
 
 
@@ -2521,22 +3016,12 @@ public class ProcessTools
 
 
    /*******************************************************************************
-    ** How a process runs when confirmed: as a durable job when the application
-    ** says it may run as one, else through its own steps.
+    ** How a confirmed process runs, for the model.
     *******************************************************************************/
-   private static String path(Map<String, Object> described)
+   private static String runsAs(Map<String, Object> described)
    {
-      return (Boolean.TRUE.equals(described.get("durableJobEligible")) ? PATH_JOB : PATH_INTERACTIVE);
-   }
-
-
-
-   /*******************************************************************************
-    ** How a process runs, for the model.
-    *******************************************************************************/
-   private static String runsAs(String path)
-   {
-      return (PATH_JOB.equals(path) ? "as a background job the user starts on its job record" : "when the user confirms");
+      return ("when the user confirms, to its end on that one confirmation" + (Boolean.TRUE.equals(described.get("durableJobEligible"))
+         ? " (the application may hand a large run to a background job of the user's)" : ""));
    }
 
 

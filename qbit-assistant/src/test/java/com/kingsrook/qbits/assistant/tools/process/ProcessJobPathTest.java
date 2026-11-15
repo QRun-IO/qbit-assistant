@@ -20,8 +20,9 @@ package com.kingsrook.qbits.assistant.tools.process;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.concurrent.atomic.AtomicInteger;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
+import com.kingsrook.qbits.assistant.RuntimeInternals;
 import com.kingsrook.qbits.assistant.api.AssistantApi;
 import com.kingsrook.qbits.assistant.model.AssistantPendingAction;
 import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
@@ -29,6 +30,7 @@ import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
 import com.kingsrook.qbits.assistant.testing.ToolCalls;
 import com.kingsrook.qbits.assistant.testing.UiApiTestServer;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCallOutcome;
+import com.kingsrook.qbits.assistant.tools.registry.ToolFamily;
 import com.kingsrook.qbits.assistant.uiapi.CoreUiApiGateway;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
@@ -36,29 +38,35 @@ import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.exceptions.QException;
-import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
 /*******************************************************************************
- ** A process the application says may run as a durable job is run as one:
- ** the confirmed run creates the job, and never starts it. Core creates a job
- ** launched from the assistant channel waiting for the person and refuses to
- ** start it from that channel; the assistant sends nothing that would make
- ** core start it, and calls no operation that starts one.
+ ** When the application hands the work of a confirmed run to a background
+ ** job (core diverts the storing step of a large or always-durable process to
+ ** a durable job), the job is the confirming person's, the assistant starts
+ ** nothing and controls nothing, and the run's outcome is the job's: rows
+ ** done, rows failed and why.
  **
  ** The application here is the fixture's own UI API with two things in front
- ** of it: backgroundSync is reported as eligible to run as a job, and the job
- ** operations answer as core answers the assistant channel (the fixture has
- ** no durable jobs tables). Every other call goes to the real UI API.
+ ** of it, as a host with durable jobs answers (the fixture has no durable
+ ** jobs tables): the init of backgroundSync answers as core's diverted step
+ ** does (the process ended, with the id of the job it became), and the job is
+ ** read as its owner reads it, state by state. Every other call goes to the
+ ** real UI API.
  *******************************************************************************/
 class ProcessJobPathTest extends BaseAssistantTest
 {
    private static final String RUNNER = "author-runner";
 
+   private static final String DIVERTED = "{\"type\":\"COMPLETE\",\"processUUID\":\"p-41\",\"values\":{\"durableJobId\":41,\"processResults\":[{\"status\":\"INFO\","
+      + "\"message\":\"This is running as a background job (job 41) over 3 rows. You can leave this page.\"}]}}";
+
    private final List<UiApiCall> jobCalls = new CopyOnWriteArrayList<>();
+   private final List<String>    states   = new CopyOnWriteArrayList<>();
+   private final AtomicInteger   reads    = new AtomicInteger();
    private CoreUiApiGateway      core;
 
 
@@ -89,7 +97,7 @@ class ProcessJobPathTest extends BaseAssistantTest
          @Override
          public boolean isInvocable(String method, String pathTemplate)
          {
-            return (pathTemplate.equals(ProcessTools.LAUNCH_PATH) || pathTemplate.startsWith("/jobs") || core.isInvocable(method, pathTemplate));
+            return (pathTemplate.startsWith("/jobs") || core.isInvocable(method, pathTemplate));
          }
 
 
@@ -98,29 +106,18 @@ class ProcessJobPathTest extends BaseAssistantTest
           **
           *******************************************************************************/
          @Override
-         @SuppressWarnings("unchecked")
          public UiApiResult invoke(UiApiCall call) throws QException
          {
-            if(call.getPathTemplate().equals(ProcessTools.LAUNCH_PATH) || call.getPathTemplate().startsWith("/jobs"))
+            if(call.getPathTemplate().contains("/jobs"))
             {
                jobCalls.add(call);
-               return (new UiApiResult(200, call.getPathTemplate().equals(ProcessTools.LAUNCH_PATH) ? "{\"jobId\":41,\"status\":\"AWAITING_CONFIRMATION\"}"
-                  : "{\"id\":41,\"status\":\"AWAITING_CONFIRMATION\",\"statusReason\":\"Waiting for you to confirm it in the app.\",\"label\":\"Background Sync (assistant)\","
-                     + "\"progress\":{\"percent\":0,\"note\":\"a text\"},\"summary\":{\"rows\":[\"RECORD_DATA\"]}}"));
+               return (new UiApiResult(200, states.get(Math.min(reads.getAndIncrement(), states.size() - 1))));
             }
-            UiApiResult result = core.invoke(call);
-            if(result.isSuccess() && call.getPathTemplate().startsWith("/metaData"))
+            if(call.getPathTemplate().equals(ProcessTools.INIT_PATH) && "backgroundSync".equals(call.getPathParams().get("processName")))
             {
-               Map<String, Object> json = result.json();
-               Object              one  = call.getPathTemplate().equals("/metaData") ? ((Map<String, Object>) json.getOrDefault("processes", Map.of())).get("backgroundSync")
-                  : ("backgroundSync".equals(call.getPathParams().get("processName")) ? json : null);
-               if(one instanceof Map<?, ?> process)
-               {
-                  ((Map<String, Object>) process).put("durableJobEligible", true);
-                  return (new UiApiResult(result.status(), JsonUtils.toJson(json)));
-               }
+               return (new UiApiResult(200, DIVERTED));
             }
-            return (result);
+            return (core.invoke(call));
          }
       });
    }
@@ -137,50 +134,121 @@ class ProcessJobPathTest extends BaseAssistantTest
       UiApiTestServer.serve(qInstance, config);
       ProcessFixture.grant(RUNNER);
       ProcessFixture.RAN.clear();
+      jobCalls.clear();
+      states.clear();
+      reads.set(0);
    }
 
 
 
    /*******************************************************************************
-    ** The card says the run is a background job that the person starts; the
-    ** confirmed run creates the job with the values and records of the card,
-    ** sends no expected row count, starts nothing, and ends its action. The
-    ** job's state is then read with get_run_status, without its result rows.
+    ** A job the application started by itself is waited for like any step, and
+    ** its outcome is on the card: how many rows were done, how many failed and
+    ** why. The reasons are the lines of the job's summary; nothing else of the
+    ** job (its rows) is passed on. The assistant only ever read the job, as
+    ** the person.
     *******************************************************************************/
    @Test
-   @SuppressWarnings("unchecked")
-   void aDurableJobIsCreatedForThePersonToStartAndNeverStartedByTheAssistant() throws Exception
+   void aJobTheApplicationStartedIsWaitedForAndItsOutcomeIsOnTheCard() throws Exception
    {
-      assertThat(String.valueOf(json(call(ProcessTools.DESCRIBE, Map.of("process", "backgroundSync")).result().getModelContent()).get("runs")))
-         .isEqualTo("as a background job the user starts on its job record");
+      states.add(job("RUNNING", 1, 0, null));
+      states.add(job("COMPLETED_WITH_ERRORS", 3, 1, "[{\"status\":\"OK\",\"count\":2,\"message\":\"2 posts were synced.\"},"
+         + "{\"status\":\"ERROR\",\"count\":1,\"message\":\"1 post could not be synced: it is locked.\"},{\"rows\":[\"RECORD_DATA\"]}]"));
 
       ToolCallOutcome proposed = call(ProcessTools.RUN, Map.of("process", "backgroundSync", "recordIds", List.of("1", "2", "3")));
       assertThat(proposed.result().getOutcome()).as(proposed.result().getModelContent()).isEqualTo(AiToolOutcome.OK);
-      assertThat((List<Map<String, Object>>) proposed.result().getRender().get("changes")).extracting(line -> line.get("label") + "=" + line.get("value"))
-         .containsExactly("Process=Background Sync", "Records=3 Blog Post records: ids 1, 2, 3",
-            "Runs=As a background job. It is created waiting, and starts when you start it on its job record.");
-      assertThat(jobCalls).as("nothing is created before the person confirms").isEmpty();
+      assertThat(jobCalls).as("nothing is asked of a job before the person confirms").isEmpty();
 
-      QContext.init(qInstance, AssistantTestFixture.sessionFor(RUNNER));
-      Map<String, Object> confirmed = new AssistantApi(config.getRuntime(), QContext.getQSession()).confirmAction(proposed.extras().getPendingActionId());
+      Map<String, Object> confirmed = confirm(proposed);
       assertThat(confirmed).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED).containsEntry("outcome", "OK");
-      assertThat(String.valueOf(confirmed.get("resultSummary"))).isEqualTo("Job 41 for Background Sync is created and waits for you: open it and start it. The assistant cannot start a job.");
+      assertThat(String.valueOf(confirmed.get("resultSummary")))
+         .isEqualTo("Background Sync finished as background job 41 with errors: 3 rows done, 1 failed. 1 post could not be synced: it is locked.");
+      assertThat(String.valueOf(confirmed.get("message"))).contains("\"rowsFailed\":1").contains("2 posts were synced.").doesNotContain("RECORD_DATA");
       assertThat(String.valueOf(confirmed.get("href"))).startsWith("/app/");
-
-      assertThat(jobCalls).as("one call: the launch. Nothing starts the job").singleElement().satisfies(launch ->
+      assertThat(jobCalls).as("the job was read, as the person, and nothing else was asked of it").hasSize(2).allSatisfy(read ->
       {
-         assertThat(launch.operation()).isEqualTo("POST " + ProcessTools.LAUNCH_PATH);
-         assertThat(launch.getPathParams()).containsEntry("processName", "backgroundSync");
-         assertThat(launch.getSessionUUID()).as("as the person").isEqualTo(RUNNER);
-         Map<String, Object> body = (Map<String, Object>) launch.getJsonBody();
-         assertThat(body).containsEntry("recordIds", List.of("1", "2", "3")).doesNotContainKey("expectedRows").doesNotContainKey("filter");
+         assertThat(read.operation()).isEqualTo("GET " + ProcessTools.JOB_PATH);
+         assertThat(read.getSessionUUID()).isEqualTo(RUNNER);
       });
-      assertThat(ProcessFixture.RAN).as("the process itself did not run").isEmpty();
+   }
 
+
+
+   /*******************************************************************************
+    ** An application that does not let a job that came through the assistant
+    ** start by itself (core's default) creates it waiting for a second action.
+    ** That is not what the person confirmed. The assistant starts nothing: it
+    ** cancels the job, as the person, so that none is left waiting (two of
+    ** them would have the application refuse the person's next run), and the
+    ** card says the run did not happen and why. It never says "done".
+    *******************************************************************************/
+   @Test
+   void aJobTheApplicationCreatedWaitingIsCancelledAndTheCardSaysItDidNotRun() throws Exception
+   {
+      states.add(job("AWAITING_CONFIRMATION", 0, 0, null));
+
+      Map<String, Object> confirmed = confirm(call(ProcessTools.RUN, Map.of("process", "backgroundSync", "recordIds", List.of("1", "2", "3"))));
+      assertThat(confirmed).containsEntry("status", AssistantPendingAction.STATUS_FAILED).containsEntry("outcome", "ERROR");
+      assertThat(String.valueOf(confirmed.get("resultSummary"))).startsWith("Background Sync did not run: this application hands a run of this size to a background job")
+         .contains("The job (41) was cancelled and nothing changed.").doesNotContain("finished");
+      assertThat(jobCalls).extracting(UiApiCall::operation).as("read, then cancelled; nothing starts the job").containsExactly("GET " + ProcessTools.JOB_PATH, "POST " + ProcessTools.JOB_CANCEL_PATH);
+      assertThat(jobCalls).allSatisfy(asked -> assertThat(asked.getSessionUUID()).as("as the person").isEqualTo(RUNNER));
+      assertThat(ProcessFixture.RAN).as("the process itself did not run").isEmpty();
+   }
+
+
+
+   /*******************************************************************************
+    ** A job that is still working when the confirmation has waited as long as
+    ** it waits ends the action as running in the background, never as done;
+    ** how it ended is read with get_run_status, with its counts and reasons.
+    *******************************************************************************/
+   @Test
+   void aJobThatOutlastsTheWaitIsReportedAsRunningAndReadLater() throws Exception
+   {
+      for(ToolFamily family : RuntimeInternals.ownToolFamilies(config.getRuntime()))
+      {
+         if(family instanceof ProcessToolFamily processes)
+         {
+            processes.processTools().setWaitMillis(120);
+         }
+      }
+      states.add(job("RUNNING", 1, 0, null));
+
+      Map<String, Object> confirmed = confirm(call(ProcessTools.RUN, Map.of("process", "backgroundSync", "recordIds", List.of("1", "2", "3"))));
+      assertThat(confirmed).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED).containsEntry("outcome", "OK");
+      assertThat(String.valueOf(confirmed.get("resultSummary"))).isEqualTo("Background Sync was handed to background job 41, which is running: 1 row done.");
+      assertThat(String.valueOf(confirmed.get("message"))).contains("never say it finished");
+
+      states.clear();
+      states.add(job("FAILED", 2, 2, "[{\"status\":\"ERROR\",\"count\":2,\"message\":\"2 posts are locked.\"}]"));
       ToolCallOutcome status = call(ProcessTools.STATUS, Map.of("jobId", 41));
-      assertThat(status.result().getSummary()).isEqualTo("Job 41 is awaiting confirmation");
-      assertThat(status.result().getModelContent()).contains("\"percent\":0").doesNotContain("RECORD_DATA").doesNotContain("a text");
-      assertThat(jobCalls).extracting(UiApiCall::operation).containsExactly("POST " + ProcessTools.LAUNCH_PATH, "GET " + ProcessTools.JOB_PATH);
+      assertThat(status.result().getSummary()).isEqualTo("Job 41 is failed");
+      assertThat(status.result().getModelContent()).contains("\"rowsFailed\":2").contains("2 posts are locked.").contains("\"percent\":50").doesNotContain("a text");
+      assertThat(jobCalls).extracting(UiApiCall::operation).as("only reads").containsOnly("GET " + ProcessTools.JOB_PATH);
+   }
+
+
+
+   /*******************************************************************************
+    ** A job as the application shows it to its owner.
+    *******************************************************************************/
+   private static String job(String status, int done, int failed, String summary)
+   {
+      return ("{\"jobId\":41,\"status\":\"" + status + "\",\"label\":\"Background Sync\",\"rowsTotal\":3,\"rowsDone\":" + done + ",\"rowsFailed\":" + failed
+         + ",\"progress\":{\"percent\":50,\"note\":\"a text\"}" + (summary == null ? "" : ",\"summary\":" + summary) + "}");
+   }
+
+
+
+   /*******************************************************************************
+    ** Confirm a proposal as the person.
+    *******************************************************************************/
+   private Map<String, Object> confirm(ToolCallOutcome proposed) throws Exception
+   {
+      assertThat(proposed.result().getOutcome()).as(proposed.result().getModelContent()).isEqualTo(AiToolOutcome.OK);
+      QContext.init(qInstance, AssistantTestFixture.sessionFor(RUNNER));
+      return (new AssistantApi(config.getRuntime(), QContext.getQSession()).confirmAction(proposed.extras().getPendingActionId()));
    }
 
 
@@ -191,16 +259,5 @@ class ProcessJobPathTest extends BaseAssistantTest
    private ToolCallOutcome call(String tool, Map<String, Object> input) throws Exception
    {
       return (config.getRuntime().getToolCalls().executeAndLog(ToolCalls.call(config, RUNNER, tool, input), null, false));
-   }
-
-
-
-   /*******************************************************************************
-    ** The JSON object in a text.
-    *******************************************************************************/
-   @SuppressWarnings("unchecked")
-   private static Map<String, Object> json(String text) throws Exception
-   {
-      return (new ObjectMapper().readValue(text.substring(text.indexOf('{'), text.lastIndexOf('}') + 1), Map.class));
    }
 }
