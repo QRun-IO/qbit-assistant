@@ -70,6 +70,7 @@ import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldType;
 import com.kingsrook.qqq.backend.core.model.metadata.permissions.PermissionLevel;
 import com.kingsrook.qqq.backend.core.model.metadata.permissions.QPermissionRules;
+import com.kingsrook.qqq.backend.core.model.metadata.processes.QBackendStepMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.processes.QComponentType;
 import com.kingsrook.qqq.backend.core.model.metadata.processes.QFrontendComponentMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.processes.QFrontendStepMetaData;
@@ -112,6 +113,8 @@ class OneCardForASetTest extends BaseAssistantTest
    private static final String BULK_DELETE = "page.bulkDelete";
    private static final String BULK_EDIT   = "page.bulkEdit";
    private static final String RETIRE      = "retirePages";
+   private static final String LONG_NOTICE = "longNotice";
+   private static final String LONG_TEXT   = "These are the terms of the change. ".repeat(80) + "The last sentence is the one that matters.";
 
    static final List<Map<String, Object>> RETIRED = new CopyOnWriteArrayList<>();
 
@@ -149,6 +152,12 @@ class OneCardForASetTest extends BaseAssistantTest
          .withFormField(new QFieldMetaData("reason", QFieldType.STRING).withLabel("Reason").withIsRequired(true))
          .withFormField(new QFieldMetaData("notify", QFieldType.BOOLEAN).withLabel("Notify Owners").withDefaultValue(false)));
       qInstance.addProcess(retire);
+      QProcessMetaData notice = new QProcessMetaData().withName(LONG_NOTICE).withLabel("Long Notice").withPermissionRules(new QPermissionRules().withLevel(PermissionLevel.HAS_ACCESS_PERMISSION))
+         .withStep(new QBackendStepMetaData().withName("prepare").withCode(new QCodeReference(ProcessFixture.Work.class)))
+         .withStep(new QFrontendStepMetaData().withName("terms").withLabel("Terms").withComponent(new QFrontendComponentMetaData().withType(QComponentType.HELP_TEXT).withValue("text", LONG_TEXT)))
+         .withStep(new QBackendStepMetaData().withName("apply").withCode(new QCodeReference(ProcessFixture.Work.class)));
+      qInstance.addProcess(notice);
+      qInstance.getApp("content").withChild(notice);
       qInstance.getTable("page").withCustomizer(TableCustomizers.PRE_DELETE_RECORD, new QCodeReference(NoLockedPages.class));
    }
 
@@ -162,6 +171,7 @@ class OneCardForASetTest extends BaseAssistantTest
    {
       List<String> reviewed = new ArrayList<>(ProcessFixture.REVIEWED);
       reviewed.add(RETIRE);
+      reviewed.add(LONG_NOTICE);
       config.withReviewedProcesses(reviewed);
       config.withUiApiGateway(new UiApiGateway()
       {
@@ -211,6 +221,7 @@ class OneCardForASetTest extends BaseAssistantTest
       {
          ProcessFixture.grant(person);
          AssistantTestFixture.grant(person, RETIRE + ".hasAccess");
+         AssistantTestFixture.grant(person, LONG_NOTICE + ".hasAccess");
       }
       List<QRecord> pages = new ArrayList<>();
       for(int i = 1; i <= 29; i++)
@@ -540,6 +551,25 @@ class OneCardForASetTest extends BaseAssistantTest
       assertThat(early).as("the card made before the run was validated").containsEntry("status", AssistantPendingAction.STATUS_FAILED);
       assertThat(String.valueOf(early.get("message"))).contains("no longer waiting where this card showed it");
       assertThat(titles("Stale")).hasSize(29);
+   }
+
+
+
+   /*******************************************************************************
+    ** A screen is passed only when the card showed all of it. A screen that
+    ** says more than a card shows (its card has the start of the text) is not
+    ** passed: the run stops there, before the step after it.
+    *******************************************************************************/
+   @Test
+   void aScreenThatSaysMoreThanACardShowsIsNotPassed() throws Exception
+   {
+      assertThat(LONG_TEXT.length()).isGreaterThan(ProcessTools.MAX_CARD_TEXT);
+      ToolCallOutcome proposed = call(RUNNER, ProcessTools.RUN, Map.of("process", LONG_NOTICE));
+      assertThat(lines(proposed)).anyMatch(line -> line.startsWith("Says=These are the terms of the change.") && line.endsWith("...") && !line.contains("the one that matters"));
+
+      Map<String, Object> stopped = json(String.valueOf(api(RUNNER).confirmAction(proposed.extras().getPendingActionId()).get("message")));
+      assertThat(stopped).containsEntry("status", "WAITING").containsEntry("whyItCameBack", "It says more than a card shows.");
+      assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).as("nothing after the screen ran").containsExactly("prepare");
    }
 
 

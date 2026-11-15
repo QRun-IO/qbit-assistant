@@ -55,7 +55,7 @@ Then each screen the process reaches is **passed for the person only when it sho
 
 | The screen | Passed when | Otherwise |
 |---|---|---|
-| A text, a form | Every field's value in the run is the value the card showed (given or default), no required field is empty, and no field the assistant cannot set holds a value | Stops; the new card shows the screen as the server read it and why it came back |
+| A text, a form | The card showed all of its text (a text longer than 2,000 characters is not all on a card), every field's value in the run is the value the card showed (given or default), no required field is empty, and no field the assistant cannot set holds a value | Stops; the new card shows the screen as the server read it and why it came back |
 | A form of fields to change (bulk edit form) | It is the step the run starts at, or the first screen of a table's own bulk edit | Stops |
 | Values to read, a list of records | Never: they did not exist when the card was made | Stops |
 | A review | The card named a set; the process counts exactly that many records; every record was validated first where the process can (the assistant asks for the full validation the review offers); no line has a warning or an error; the lines that are fine count all of the records; and a line that only informs is passed for a table's own bulk action (it repeats the card's values) but not for any other process | Stops, with nothing stored; the new card shows what the review says and why |

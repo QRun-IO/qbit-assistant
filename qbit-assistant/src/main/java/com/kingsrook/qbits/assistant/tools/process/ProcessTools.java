@@ -203,6 +203,7 @@ public class ProcessTools
    public static final int MAX_RECORD_IDS    = 500;
    public static final int MAX_BEFORE_SAMPLE = 20;
    public static final int MAX_NAMED         = 5;
+   public static final int MAX_CARD_TEXT     = 2000;
 
    static final int      MAX_SHOWN_ROWS = 10;
    static final int      MAX_HOPS       = 25;
@@ -931,7 +932,7 @@ public class ProcessTools
          QFrontendStepMetaData screen = process.getFrontendStep(string(step.get("name")));
          for(String text : helpTexts(screen))
          {
-            card.add(line("says", "Says", shortText(text)));
+            card.add(line("says", "Says", cardText(text)));
          }
          reviews |= ProcessRunnability.has(screen, QComponentType.VALIDATION_REVIEW_SCREEN);
          if(stopsToShow(process, screen))
@@ -1640,8 +1641,9 @@ public class ProcessTools
     **
     ** The card showed every screen's text and every input of every form with
     ** the value it will have (given, or the field's default). So a screen
-    ** differs when it lets the person read values or lists records (not known
-    ** when the card was made), when the process now has another value for one
+    ** differs when it says more than a card shows (a text longer than
+    ** MAX_CARD_TEXT), when it lets the person read values or lists records (not
+    ** known when the card was made), when the process now has another value for one
     ** of its inputs than the card showed (a step computed it), or when it
     ** holds a value in a field the assistant cannot set. A form of fields to
     ** change is the card's own only where nothing else can have filled it: the
@@ -1653,6 +1655,10 @@ public class ProcessTools
       if(!shows(screen))
       {
          return (null);
+      }
+      if(helpTexts(screen).stream().anyMatch(text -> !cardText(text).equals(text.replaceAll("\\s+", " ").strip())))
+      {
+         return ("It says more than a card shows.");
       }
       if(!fieldsOf(screen.getViewFields()).isEmpty())
       {
@@ -3148,6 +3154,20 @@ public class ProcessTools
    private static String string(Object value)
    {
       return (value == null || !StringUtils.hasContent(String.valueOf(value)) ? null : String.valueOf(value));
+   }
+
+
+
+   /*******************************************************************************
+    ** What a screen says, as the first card shows it: all of it, on one line,
+    ** up to MAX_CARD_TEXT characters. A screen that says more than that is not
+    ** passed for the person ({@link #screenDiffers}): its card showed only the
+    ** start of it.
+    *******************************************************************************/
+   private static String cardText(String text)
+   {
+      String line = text == null ? "" : text.replaceAll("\\s+", " ").strip();
+      return (line.length() <= MAX_CARD_TEXT ? line : line.substring(0, MAX_CARD_TEXT - 3) + "...");
    }
 
 
