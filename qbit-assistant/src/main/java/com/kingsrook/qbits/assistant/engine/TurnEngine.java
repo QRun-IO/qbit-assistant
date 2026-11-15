@@ -25,6 +25,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -130,6 +131,22 @@ public class TurnEngine implements Runnable
    private static final Set<AiToolOutcome> ERROR_OUTCOMES = Set.of(AiToolOutcome.DENIED, AiToolOutcome.NOT_FOUND, AiToolOutcome.INVALID_INPUT, AiToolOutcome.ERROR);
 
    private final ToolCallScope              toolScope = new TurnToolScope();
+
+   public static final String STATUS_INCOMPLETE = "INCOMPLETE";
+
+   static final String CUT_OFF_RESULT = "Not run: this tool call was cut off at the output limit of one reply before it was complete, so nothing was done for it. "
+      + "Issue it again by itself, with only the input it needs. Do not repeat the calls that did run.";
+   static final String CONTINUE_TEXT  = "[Your reply stopped at the output limit of one reply. Go on from exactly where it stopped; do not repeat what you already wrote, and finish briefly.]";
+   static final String UNFINISHED_NOTE = "[This answer stopped at the output limit before it was finished. The steps listed for it did run; anything else it was about to do did not.]";
+   static final String ANSWER_FULL_NOTE = "[This answer already shows the user as many records as one answer shows; more are not shown. Do not open records one by one: "
+      + "say how many there are, name a few, and offer the full list.]";
+
+   private final Set<String> chipsShown = new LinkedHashSet<>();
+   private final Set<String> cardsShown = new LinkedHashSet<>();
+   private boolean           answerIsFull;
+   private boolean           toldAnswerIsFull;
+   private int               ceilingHits;
+   private int               cutOffCalls;
    private final AssistantRuntime           runtime;
    private final AssistantQBitConfig        config;
    private final AssistantStore             store;
@@ -350,6 +367,16 @@ public class TurnEngine implements Runnable
             {
                history.add(message);
             }
+            else if(STATUS_INCOMPLETE.equals(message.getStatus()))
+            {
+               ////////////////////////////////////////////////////////////////
+               // an answer that stopped at the output ceiling: what it said //
+               // and did is part of the conversation, so "continue" goes on //
+               // from it. Only this request's copy is marked                //
+               ////////////////////////////////////////////////////////////////
+               message.setPartsJson(MessageParts.fromJson(message.getPartsJson()).addText("\n" + UNFINISHED_NOTE).toJson());
+               history.add(message);
+            }
          }
          annotateDecidedActions(history);
 
@@ -369,11 +396,7 @@ public class TurnEngine implements Runnable
          }
          ModelRequest request = runtime.getContextBuilder().build(session, model, route.effort(), history, userText, pageContext, toolPolicy, profileText,
             turn.getId() == null ? null : String.valueOf(turn.getId()), attachments.parts(), person == null ? null : person.credentials());
-         Integer maxPerRequest = active.row() == null ? null : active.row().getMaxOutputTokensPerRequest();
-         if(maxPerRequest != null && (request.getMaxTokens() == null || request.getMaxTokens() > maxPerRequest))
-         {
-            request.setMaxTokens(maxPerRequest);
-         }
+         request.setMaxTokens(outputCeiling(config, active.row() == null ? null : active.row().getMaxOutputTokensPerRequest()));
          if(caps != null && Boolean.FALSE.equals(caps.getParallelToolCalls()))
          {
             request.setParallelToolCalls(false);
@@ -419,21 +442,47 @@ public class TurnEngine implements Runnable
                notice("warning", "The assistant declined to answer this request.");
                break;
             }
-            if(ModelResponse.STOP_MAX_TOKENS.equals(stopReason))
-            {
-               notice("warning", "The answer was cut off because it got too long. Ask for a shorter answer or a narrower question.");
-               break;
-            }
             if(ModelResponse.STOP_CONTEXT.equals(stopReason))
             {
                notice("warning", "This conversation is too long for the assistant. Start a new conversation.");
                break;
             }
 
-            List<ModelPart> toolUses = response.getToolUses();
+            ///////////////////////////////////////////////////////////////////////
+            // a reply that stopped at the output ceiling: the tool calls it     //
+            // had completely formed are run like any other, the one it was      //
+            // still writing never is, and the turn goes on from there for a     //
+            // bounded number of times. It never ends COMPLETE with work cut off //
+            ///////////////////////////////////////////////////////////////////////
+            boolean         cutOff      = ModelResponse.STOP_MAX_TOKENS.equals(stopReason);
+            List<ModelPart> toolUses    = response.getToolUses();
+            Set<String>     unfinished  = cutOff ? unfinishedToolUses(response) : Set.of();
+            boolean         mayContinue = true;
+            if(cutOff)
+            {
+               ceilingHits++;
+               cutOffCalls += unfinished.size();
+               mayContinue = ceilingHits <= (config.getMaxOutputContinuations() == null ? 0 : config.getMaxOutputContinuations());
+            }
             if(toolUses.isEmpty())
             {
-               break;
+               if(!cutOff)
+               {
+                  break;
+               }
+               if(!mayContinue || response.getParts() == null || response.getParts().isEmpty())
+               {
+                  status = STATUS_INCOMPLETE;
+                  notice("warning", cutOffText());
+                  break;
+               }
+               for(ModelMessage message : request.getMessages())
+               {
+                  message.setCacheHint(CacheHint.NONE);
+               }
+               request.getMessages().add(new ModelMessage().withRole(ModelMessage.Role.ASSISTANT).withParts(new ArrayList<>(response.getParts())).withProviderState(response.getProviderState()));
+               request.getMessages().add(new ModelMessage().withRole(ModelMessage.Role.USER).withParts(new ArrayList<>(List.of(ModelPart.text(CONTINUE_TEXT)))).withCacheHint(CacheHint.SHORT));
+               continue;
             }
             if(toolLimitReached)
             {
@@ -455,7 +504,7 @@ public class TurnEngine implements Runnable
                break;
             }
 
-            ToolBatch batch = executeTools(toolUses);
+            ToolBatch batch = executeTools(toolUses, unfinished);
             toolLimitReached = batch.limitReached;
 
             for(ModelMessage message : request.getMessages())
@@ -472,6 +521,12 @@ public class TurnEngine implements Runnable
                errorCode = cancelStop.errorCode;
                errorText = cancelStop.message;
                stopReason = ModelResponse.STOP_CANCELLED;
+               break;
+            }
+            if(cutOff && !mayContinue)
+            {
+               status = STATUS_INCOMPLETE;
+               notice("warning", cutOffText());
                break;
             }
          }
@@ -907,11 +962,7 @@ public class TurnEngine implements Runnable
          {
             request.setParallelToolCalls(false);
          }
-         Integer maxTokens = active.row() == null ? null : active.row().getMaxOutputTokensPerRequest();
-         if(maxTokens != null && (request.getMaxTokens() == null || request.getMaxTokens() > maxTokens))
-         {
-            request.setMaxTokens(maxTokens);
-         }
+         request.setMaxTokens(outputCeiling(config, active.row() == null ? null : active.row().getMaxOutputTokensPerRequest()));
       }
       AssistantModelProvider provider = active.provider();
       Long selectedCap = ProviderService.capMicros(active.row());
@@ -1075,7 +1126,8 @@ public class TurnEngine implements Runnable
     ** Run a batch of tool calls through the tool-call service, which checks
     ** each one (a tool that is not offered is refused there) and runs it as the
     ** user. The limits of a turn are this engine's: how many calls, how many at
-    ** once, how long each may take.
+    ** once, how long each may take. A call the reply was cut off in (unfinished)
+    ** is never handed to the service: it gets an error result that says so.
     **
     ** Every call that was started has its tool-call log row when this method
     ** is left, however it is left: a call that ran past its time limit, one
@@ -1083,9 +1135,12 @@ public class TurnEngine implements Runnable
     ** in (the rows are written, then the interruption is passed on). The row
     ** is of what the call in fact did when its worker has finished.
     *******************************************************************************/
-   private ToolBatch executeTools(List<ModelPart> toolUses) throws QException, InterruptedException
+   private ToolBatch executeTools(List<ModelPart> toolUses, Set<String> unfinished) throws QException, InterruptedException
    {
       int                    allowed       = Math.max(0, config.getMaxToolCallsPerTurn() - toolCallCount);
+      int                    admitted      = 0;
+      boolean[]              notRun        = new boolean[toolUses.size()];
+      boolean[]              overLimit     = new boolean[toolUses.size()];
       boolean                limitReached  = false;
       AiToolResult[]         results       = new AiToolResult[toolUses.size()];
       UiApiToolbox.Outcome[] outcomes      = new UiApiToolbox.Outcome[toolUses.size()];
@@ -1103,11 +1158,22 @@ public class TurnEngine implements Runnable
       {
          ModelPart use = toolUses.get(i);
          transcript.input(use.getInput());
-         if(i >= allowed)
+         if(unfinished.contains(use.getToolUseId()))
          {
-            limitReached = true;
+            ////////////////////////////////////////////////////////////////
+            // a call the reply was cut off in: it is never run, and does //
+            // not count as a step                                        //
+            ////////////////////////////////////////////////////////////////
+            notRun[i] = true;
             continue;
          }
+         if(admitted >= allowed)
+         {
+            limitReached = true;
+            overLimit[i] = true;
+            continue;
+         }
+         admitted++;
          toolCallCount++;
          phase("tool", use.getToolName());
          emit(TurnEvent.TOOL_START, map("messageId", assistantMessage.getId(), "toolCallId", use.getToolUseId(), "name", use.getToolName(), "summary", ToolLabels.running(use.getToolName())));
@@ -1272,7 +1338,12 @@ public class TurnEngine implements Runnable
       for(int i = 0; i < toolUses.size(); i++)
       {
          ModelPart use = toolUses.get(i);
-         if(i >= allowed)
+         if(notRun[i])
+         {
+            modelResults.add(ModelPart.toolResult(use.getToolUseId(), CUT_OFF_RESULT, true));
+            continue;
+         }
+         if(overLimit[i])
          {
             modelResults.add(ModelPart.toolResult(use.getToolUseId(), "Not run: the limit of tool calls for this question was reached. Answer with what you have.", true));
             continue;
@@ -1386,6 +1457,11 @@ public class TurnEngine implements Runnable
       }
 
       String content = result.getModelContent() == null ? "" : result.getModelContent();
+      if(answerIsFull && !toldAnswerIsFull)
+      {
+         toldAnswerIsFull = true;
+         content += "\n" + ANSWER_FULL_NOTE;
+      }
       return (ModelPart.toolResult(use.getToolUseId(), content, result.getOutcome() != null && ERROR_OUTCOMES.contains(result.getOutcome())));
    }
 
@@ -1404,6 +1480,66 @@ public class TurnEngine implements Runnable
 
 
    /*******************************************************************************
+    ** The most output tokens one reply may have: what the host configured in
+    ** code, lowered by the provider's row when an administrator set one, but
+    ** never below the floor the host's code sets (minOutputTokensPerRequest):
+    ** a row of data cannot make replies so short that every answer with a
+    ** tool call in it is cut off. A row never raises the configured ceiling.
+    *******************************************************************************/
+   static Integer outputCeiling(AssistantQBitConfig config, Integer rowLimit)
+   {
+      Integer configured = config.getModels().getMainMaxOutputTokens();
+      if(rowLimit == null || configured == null || rowLimit >= configured)
+      {
+         return (configured);
+      }
+      Integer floor = config.getMinOutputTokensPerRequest();
+      return (Math.max(rowLimit, Math.min(configured, floor == null ? 0 : floor)));
+   }
+
+
+
+   /*******************************************************************************
+    ** The tool calls of a reply that stopped at the output ceiling which cannot
+    ** be known to be complete, by their ids: the one the reply ends with (the
+    ** model was still writing it when it was stopped; a provider hands it over
+    ** with whatever input it had, which can look complete), and any whose
+    ** input a provider could not read. Every call before the last part was
+    ** closed by the model before it went on, so it is complete.
+    *******************************************************************************/
+   static Set<String> unfinishedToolUses(ModelResponse response)
+   {
+      Set<String>     unfinished = new LinkedHashSet<>();
+      List<ModelPart> all        = response.getParts() == null ? List.of() : response.getParts();
+      ModelPart       last       = all.isEmpty() ? null : all.get(all.size() - 1);
+      for(ModelPart use : response.getToolUses())
+      {
+         if(use == last || (use.getInput() != null && use.getInput().containsKey("_invalid_arguments")))
+         {
+            unfinished.add(use.getToolUseId());
+         }
+      }
+      return (unfinished);
+   }
+
+
+
+   /*******************************************************************************
+    ** What a person is told when an answer stopped at the output ceiling and
+    ** the turn does not go on by itself: what was done, what was not, and how
+    ** to go on.
+    *******************************************************************************/
+   private String cutOffText()
+   {
+      String done    = toolCallCount == 0 ? "" : " Done so far: " + toolCallCount + (toolCallCount == 1 ? " step" : " steps") + ", listed above.";
+      String notDone = cutOffCalls == 0 ? " The text above is not finished." : " Not done: " + cutOffCalls + (cutOffCalls == 1 ? " step that was" : " steps that were") + " cut off before "
+         + (cutOffCalls == 1 ? "it was" : "they were") + " complete; nothing was changed by " + (cutOffCalls == 1 ? "it" : "them") + ".";
+      return ("This answer reached the length limit of one answer and stopped before it was finished." + done + notDone + " Say \"continue\" to go on from here.");
+   }
+
+
+
+   /*******************************************************************************
     ** Events and message parts of one tool result (its audit row is written by
     ** executeTools, whatever happens here). The render is checked first
     ** (RenderShapes): one that cannot be shown is left out and an error notice
@@ -1414,11 +1550,26 @@ public class TurnEngine implements Runnable
       String outcome = ToolCallService.outcomeName(result);
       String summary = ToolCallService.summary(use.getToolName(), result);
 
-      List<Map<String, Object>> refs = new ArrayList<>();
+      ///////////////////////////////////////////////////////////////////////
+      // an answer shows a record once, and only so many of them: a chip    //
+      // for a record the answer already has is left out, and so is every   //
+      // chip past the cap of one answer (the step itself is still listed)  //
+      ///////////////////////////////////////////////////////////////////////
+      int                       maxChips = config.getMaxRecordChipsPerTurn() == null ? Integer.MAX_VALUE : config.getMaxRecordChipsPerTurn();
+      List<Map<String, Object>> refs     = new ArrayList<>();
       for(AiRecordRef ref : result.getRecordRefs() == null ? List.<AiRecordRef>of() : result.getRecordRefs())
       {
          if(ref.getHref() == null || isAppHref(ref.getHref()))
          {
+            if(!chipsShown.add(ref.getTableName() + "\n" + ref.getId()))
+            {
+               continue;
+            }
+            if(chipsShown.size() > maxChips)
+            {
+               answerIsFull = true;
+               continue;
+            }
             refs.add(map("tableName", ref.getTableName(), "tableLabel", ref.getTableLabel(), "id", ref.getId(), "label", ref.getLabel(), "href", ref.getHref()));
          }
       }
@@ -1439,6 +1590,23 @@ public class TurnEngine implements Runnable
          }
       }
       boolean undisplayable = result.getRender() != null && render == null && presentationPart == null;
+      if(render != null && "record".equals(render.get("type")))
+      {
+         ///////////////////////////////////////////////////////////////////////
+         // the card of one record: once per record, and only so many in one  //
+         // answer. A card that asks for a confirmation is never left out     //
+         ///////////////////////////////////////////////////////////////////////
+         int maxCards = config.getMaxRecordCardsPerTurn() == null ? Integer.MAX_VALUE : config.getMaxRecordCardsPerTurn();
+         if(!cardsShown.add(render.get("tableName") + "\n" + render.get("id")))
+         {
+            render = null;
+         }
+         else if(cardsShown.size() > maxCards)
+         {
+            answerIsFull = true;
+            render = null;
+         }
+      }
       if(render != null)
       {
          data.put("render", render);

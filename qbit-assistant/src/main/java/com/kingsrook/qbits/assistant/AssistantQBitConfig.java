@@ -102,6 +102,10 @@ public class AssistantQBitConfig implements QBitConfig
    private AssistantModelRouting models                     = new AssistantModelRouting();
    private AiExposure            defaultExposure            = AiExposure.VALUES;
    private Integer               maxToolCallsPerTurn        = 25;
+   private Integer               maxRecordCardsPerTurn      = 3;
+   private Integer               maxRecordChipsPerTurn      = 8;
+   private Integer               maxOutputContinuations     = 2;
+   private Integer               minOutputTokensPerRequest  = 4096;
    private Integer               maxParallelToolCalls       = 4;
    private Integer               maxRowsToModel             = 50;
    private Integer               maxCellChars               = 500;
@@ -252,6 +256,10 @@ public class AssistantQBitConfig implements QBitConfig
       }
 
       requirePositive(errors, "maxToolCallsPerTurn", maxToolCallsPerTurn);
+      requireNotNegative(errors, "maxRecordCardsPerTurn", maxRecordCardsPerTurn);
+      requireNotNegative(errors, "maxRecordChipsPerTurn", maxRecordChipsPerTurn);
+      requireNotNegative(errors, "maxOutputContinuations", maxOutputContinuations);
+      requireNotNegative(errors, "minOutputTokensPerRequest", minOutputTokensPerRequest);
       requirePositive(errors, "maxParallelToolCalls", maxParallelToolCalls);
       requirePositive(errors, "maxRowsToModel", maxRowsToModel);
       requirePositive(errors, "maxCellChars", maxCellChars);
@@ -356,6 +364,19 @@ public class AssistantQBitConfig implements QBitConfig
       if(value == null || value <= 0)
       {
          errors.add(name + " must be a positive number");
+      }
+   }
+
+
+
+   /*******************************************************************************
+    **
+    *******************************************************************************/
+   private static void requireNotNegative(List<String> errors, String name, Integer value)
+   {
+      if(value == null || value < 0)
+      {
+         errors.add(name + " must be zero or a positive number");
       }
    }
 
@@ -646,6 +667,143 @@ public class AssistantQBitConfig implements QBitConfig
    public AssistantQBitConfig withDefaultExposure(AiExposure defaultExposure)
    {
       this.defaultExposure = defaultExposure;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for maxRecordCardsPerTurn: how many cards of single records (the
+    ** render of get_record) one answer shows, each record once. Further ones
+    ** are left out; the step is still listed. A confirmation card is never
+    ** left out. 0 shows none.
+    *******************************************************************************/
+   public Integer getMaxRecordCardsPerTurn()
+   {
+      return (this.maxRecordCardsPerTurn);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for maxRecordCardsPerTurn
+    *******************************************************************************/
+   public void setMaxRecordCardsPerTurn(Integer maxRecordCardsPerTurn)
+   {
+      this.maxRecordCardsPerTurn = maxRecordCardsPerTurn;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for maxRecordCardsPerTurn
+    *******************************************************************************/
+   public AssistantQBitConfig withMaxRecordCardsPerTurn(Integer maxRecordCardsPerTurn)
+   {
+      this.maxRecordCardsPerTurn = maxRecordCardsPerTurn;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for maxRecordChipsPerTurn: how many record links (chips) one
+    ** answer shows, each record once. Further ones are left out.
+    *******************************************************************************/
+   public Integer getMaxRecordChipsPerTurn()
+   {
+      return (this.maxRecordChipsPerTurn);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for maxRecordChipsPerTurn
+    *******************************************************************************/
+   public void setMaxRecordChipsPerTurn(Integer maxRecordChipsPerTurn)
+   {
+      this.maxRecordChipsPerTurn = maxRecordChipsPerTurn;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for maxRecordChipsPerTurn
+    *******************************************************************************/
+   public AssistantQBitConfig withMaxRecordChipsPerTurn(Integer maxRecordChipsPerTurn)
+   {
+      this.maxRecordChipsPerTurn = maxRecordChipsPerTurn;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for maxOutputContinuations: how many times in one answer the
+    ** assistant goes on by itself after a reply stopped at the output ceiling
+    ** (each is a model call like any other: the spending limit, the kill
+    ** switch and the time limit of the answer all apply). After that the
+    ** answer ends as INCOMPLETE and the person says "continue". 0: never by
+    ** itself.
+    *******************************************************************************/
+   public Integer getMaxOutputContinuations()
+   {
+      return (this.maxOutputContinuations);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for maxOutputContinuations
+    *******************************************************************************/
+   public void setMaxOutputContinuations(Integer maxOutputContinuations)
+   {
+      this.maxOutputContinuations = maxOutputContinuations;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for maxOutputContinuations
+    *******************************************************************************/
+   public AssistantQBitConfig withMaxOutputContinuations(Integer maxOutputContinuations)
+   {
+      this.maxOutputContinuations = maxOutputContinuations;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for minOutputTokensPerRequest: the floor under what a provider's
+    ** row may lower the output ceiling of one reply to (the row's "max output
+    ** tokens per request"). A row below it is read as this floor, or as the
+    ** configured ceiling (models.mainMaxOutputTokens) when that is lower. 0:
+    ** no floor.
+    *******************************************************************************/
+   public Integer getMinOutputTokensPerRequest()
+   {
+      return (this.minOutputTokensPerRequest);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for minOutputTokensPerRequest
+    *******************************************************************************/
+   public void setMinOutputTokensPerRequest(Integer minOutputTokensPerRequest)
+   {
+      this.minOutputTokensPerRequest = minOutputTokensPerRequest;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for minOutputTokensPerRequest
+    *******************************************************************************/
+   public AssistantQBitConfig withMinOutputTokensPerRequest(Integer minOutputTokensPerRequest)
+   {
+      this.minOutputTokensPerRequest = minOutputTokensPerRequest;
       return (this);
    }
 

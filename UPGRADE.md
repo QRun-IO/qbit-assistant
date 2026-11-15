@@ -1,5 +1,23 @@
 # Upgrading qbit-assistant
 
+## Compact answers and the output ceiling (Unreleased)
+
+**Nothing for a host to change: no configuration, no schema change, no permission.** What a host can set in code, with the defaults in brackets:
+
+```java
+new AssistantQBitConfig()
+   .withMaxRecordCardsPerTurn(3)         // cards of single records in one answer
+   .withMaxRecordChipsPerTurn(8)         // record links in one answer
+   .withMaxOutputContinuations(2)        // times an answer goes on by itself after a reply stopped at the output ceiling
+   .withMinOutputTokensPerRequest(4096); // the floor under what a provider row may lower the ceiling of one reply to
+```
+
+What to know:
+
+- **A new status, `INCOMPLETE`**, for a turn and an assistant message (`assistant_turn.status`, `assistant_message.status`, and `message.end` of the stream): an answer that stopped at the output ceiling and did not go on. Until now such an answer was `COMPLETE`. The columns are text and take it as they are. A client that only knows the other statuses shows the answer and its notice.
+- **A provider row whose "max output tokens per request" is below 4,096** is read as 4,096 from now on (or as `models.mainMaxOutputTokens`, when that is lower). A row that low cut off every answer with a tool call in it. To keep a lower value on purpose, set `withMinOutputTokensPerRequest` lower, in code.
+- The system prompt changed (no tool definition did), so the cached request prefix changes once.
+
 ## One confirmation runs a set to its end (Unreleased, UI API extension assistant 1.11.0)
 
 **After this upgrade a person confirms a run over a set of records once, and it runs to its end: through a table's own bulk edit or bulk delete, or through a process on the host's reviewed list. It comes back to them only when the process would do something their card did not show.** Design and safety argument: `docs/one-card-for-a-set.md`.
