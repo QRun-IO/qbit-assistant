@@ -325,9 +325,10 @@ class ToolCallArchitectureTest
       if(origin.equals(AssistantRuntime.class.getName()) || origin.startsWith(AssistantRuntime.class.getName() + "$"))
       {
          ///////////////////////////////////////////////////////////////////
-         // the runtime builds the toolboxes and their families          //
+         // the runtime builds the toolboxes and their families, and     //
+         // hands the record tools the host's rules for widgets          //
          ///////////////////////////////////////////////////////////////////
-         return ("<init>".equals(name) || "withScheduledDeliveryCheck".equals(name));
+         return ("<init>".equals(name) || "withScheduledDeliveryCheck".equals(name) || "withWidgetRules".equals(name));
       }
       if(owner.equals(UiApiToolbox.class.getName()))
       {
