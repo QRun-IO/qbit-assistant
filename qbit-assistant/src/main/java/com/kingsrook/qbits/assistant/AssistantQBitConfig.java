@@ -29,7 +29,6 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -166,10 +165,13 @@ public class AssistantQBitConfig implements QBitConfig
    private Set<String>               allowedWidgetNames       = new LinkedHashSet<>();
    private Map<String, Set<String>>  widgetTables             = new LinkedHashMap<>();
 
+   private Boolean                          fileReading      = false;
    private Map<String, AssistantFileSource> fileSources      = new LinkedHashMap<>();
-   private Set<String>                      fileUrlHosts     = new LinkedHashSet<>();
+   private Set<String>                      fileOrigins      = new LinkedHashSet<>();
    private Integer                          fileReadMaxBytes = 2 * 1024 * 1024;
    private Integer                          fileReadMaxChars = 20_000;
+   private Integer                          fileFetchSeconds = 20;
+   private Integer                          fileParseSeconds = 15;
 
    ////////////////////////////////////////////////////////////////////////////
    // tools sent with strict: true. Empty by default: Anthropic compiles all //
@@ -269,6 +271,15 @@ public class AssistantQBitConfig implements QBitConfig
       requireNotNegative(errors, "minOutputTokensPerRequest", minOutputTokensPerRequest);
       requirePositive(errors, "fileReadMaxBytes", fileReadMaxBytes);
       requirePositive(errors, "fileReadMaxChars", fileReadMaxChars);
+      requirePositive(errors, "fileFetchSeconds", fileFetchSeconds);
+      requirePositive(errors, "fileParseSeconds", fileParseSeconds);
+      for(String origin : fileOrigins == null ? Set.<String>of() : fileOrigins)
+      {
+         if(FileOrigins.of(origin) == null || !FileOrigins.isBare(origin))
+         {
+            errors.add("fileOrigins: \"" + origin + "\" is not an origin (https://host or https://host:port, with nothing after it)");
+         }
+      }
       requirePositive(errors, "maxParallelToolCalls", maxParallelToolCalls);
       requirePositive(errors, "maxRowsToModel", maxRowsToModel);
       requirePositive(errors, "maxCellChars", maxCellChars);
@@ -1870,8 +1881,49 @@ public class AssistantQBitConfig implements QBitConfig
 
 
    /*******************************************************************************
-    ** Getter for fileSources: what the host said of a table's files, by table
-    ** name (see {@link #withFileSource}).
+    ** Getter for fileReading: whether the assistant may read the files of every
+    ** table it may read (see {@link #withFileReading}).
+    *******************************************************************************/
+   public Boolean getFileReading()
+   {
+      return (this.fileReading);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for fileReading
+    *******************************************************************************/
+   public void setFileReading(Boolean fileReading)
+   {
+      this.fileReading = fileReading;
+   }
+
+
+
+   /*******************************************************************************
+    ** Turn reading the content of files on for every table the assistant may
+    ** read (false by default). Until a host turns it on, here or for single
+    ** tables ({@link #withFileSource}), the assistant reads no file: the tool
+    ** is not offered, and an upgrade changes nothing a model can see. With it
+    ** on, a file a record holds (a BLOB field, a field with a file-download
+    ** adornment) is read for a person who may read the record, within the
+    ** assistant's data access and field exposure. A table whose rows name
+    ** another record (an attachment table) is still read only when the host
+    ** declared what its rows are attached to.
+    *******************************************************************************/
+   public AssistantQBitConfig withFileReading(Boolean fileReading)
+   {
+      this.fileReading = fileReading;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for fileSources: the tables whose files the host let the assistant
+    ** read, with what the host said of them, by table name (see
+    ** {@link #withFileSource}).
     *******************************************************************************/
    public Map<String, AssistantFileSource> getFileSources()
    {
@@ -1891,13 +1943,11 @@ public class AssistantQBitConfig implements QBitConfig
 
 
    /*******************************************************************************
-    ** Say more about the files of a table than its metadata does. The assistant
-    ** finds a table's files by itself (a BLOB field; a field with a
-    ** file-download adornment), so this is never needed for a file to be read.
-    ** It is for what metadata does not carry: which field is the file when it
-    ** has no such adornment, the fields that hold its name, media type and
-    ** size, and the record a file is attached to (so that the link the answer
-    ** gives opens that record).
+    ** Let the assistant read the files of one table, and say what the table's
+    ** metadata does not: what a row is attached to (for an attachment table
+    ** this is required: see {@link AssistantFileSource}), the fields that hold
+    ** the file's name, media type and size, and which field is the file when
+    ** it has no file-download adornment and is not a BLOB.
     *******************************************************************************/
    public AssistantQBitConfig withFileSource(AssistantFileSource fileSource)
    {
@@ -1912,46 +1962,113 @@ public class AssistantQBitConfig implements QBitConfig
 
 
    /*******************************************************************************
-    ** Getter for fileUrlHosts: the hosts the assistant may fetch a file from
-    ** when the application keeps it outside itself (see {@link #withFileUrlHosts}).
+    ** Getter for fileOrigins: where the assistant may fetch a file from when
+    ** the application keeps it outside itself (see {@link #withFileOrigins}).
     *******************************************************************************/
-   public Set<String> getFileUrlHosts()
+   public Set<String> getFileOrigins()
    {
-      return (this.fileUrlHosts);
+      return (this.fileOrigins);
    }
 
 
 
    /*******************************************************************************
-    ** Setter for fileUrlHosts
+    ** Setter for fileOrigins
     *******************************************************************************/
-   public void setFileUrlHosts(Set<String> fileUrlHosts)
+   public void setFileOrigins(Set<String> fileOrigins)
    {
-      this.fileUrlHosts = fileUrlHosts;
+      this.fileOrigins = fileOrigins;
    }
 
 
 
    /*******************************************************************************
-    ** Allow the assistant to fetch files from these hosts (exact names, lower
-    ** case, no port: "files.example.com"). A file the application keeps in its
-    ** own database is read through the application and needs nothing here. A
-    ** file it keeps elsewhere (an object store) reaches the person as an
-    ** address in the record; that address is a value of a record, so the
-    ** assistant's server fetches it only from a host named here. None by
-    ** default: such a file is then not read, and the answer says where the
-    ** person can open it.
+    ** Allow the assistant to fetch files from these origins. An origin is a
+    ** scheme, a host and a port, with nothing after it:
+    ** "https://files.example.com" (port 443), "https://files.example.com:8443".
+    ** A file the application keeps in its own database is read through the
+    ** application and needs nothing here. A file it keeps elsewhere (an object
+    ** store) reaches the person as an address in the record; that address is a
+    ** value of a record, so the assistant's server fetches it only from an
+    ** origin named here, with no credentials, no redirect and one deadline for
+    ** the whole fetch. None by default: such a file is then not read. Only
+    ** https, unless an http origin is listed on purpose (local development).
     *******************************************************************************/
-   public AssistantQBitConfig withFileUrlHosts(String... hosts)
+   public AssistantQBitConfig withFileOrigins(String... origins)
    {
-      if(this.fileUrlHosts == null)
+      if(this.fileOrigins == null)
       {
-         this.fileUrlHosts = new LinkedHashSet<>();
+         this.fileOrigins = new LinkedHashSet<>();
       }
-      for(String host : hosts)
+      for(String origin : origins)
       {
-         this.fileUrlHosts.add(host.strip().toLowerCase(Locale.ROOT));
+         this.fileOrigins.add(origin.strip());
       }
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for fileFetchSeconds: the deadline of fetching one file from
+    ** outside the application, for all of it (connecting, the answer and its
+    ** body); 20 by default.
+    *******************************************************************************/
+   public Integer getFileFetchSeconds()
+   {
+      return (this.fileFetchSeconds);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for fileFetchSeconds
+    *******************************************************************************/
+   public void setFileFetchSeconds(Integer fileFetchSeconds)
+   {
+      this.fileFetchSeconds = fileFetchSeconds;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for fileFetchSeconds
+    *******************************************************************************/
+   public AssistantQBitConfig withFileFetchSeconds(Integer fileFetchSeconds)
+   {
+      this.fileFetchSeconds = fileFetchSeconds;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for fileParseSeconds: how long taking the text out of a PDF or a
+    ** workbook may take before the file is reported as not read; 15 by default.
+    *******************************************************************************/
+   public Integer getFileParseSeconds()
+   {
+      return (this.fileParseSeconds);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for fileParseSeconds
+    *******************************************************************************/
+   public void setFileParseSeconds(Integer fileParseSeconds)
+   {
+      this.fileParseSeconds = fileParseSeconds;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for fileParseSeconds
+    *******************************************************************************/
+   public AssistantQBitConfig withFileParseSeconds(Integer fileParseSeconds)
+   {
+      this.fileParseSeconds = fileParseSeconds;
       return (this);
    }
 

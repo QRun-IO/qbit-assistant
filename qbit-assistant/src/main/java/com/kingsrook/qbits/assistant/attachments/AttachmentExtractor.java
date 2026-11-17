@@ -83,6 +83,25 @@ public final class AttachmentExtractor
 
 
    /*******************************************************************************
+    ** The text of a PDF or a workbook that was not attached by a person to
+    ** their question (a file read from a record): like {@link #extract}, with
+    ** a bound on how much of a workbook is walked. A workbook's rows are
+    ** counted only up to maxRows rows and maxCells cells; past that the count
+    ** is "at least", and the text says so.
+    *******************************************************************************/
+   public static Extracted document(byte[] bytes, AttachmentSniffer.Sniffed sniffed, AssistantAttachments limits, int maxChars, int maxRows, long maxCells) throws AttachmentException
+   {
+      return (switch(sniffed.type())
+      {
+         case XLSX -> xlsx(bytes, limits.getPreviewRows(), maxChars, maxRows, maxCells);
+         case PDF -> pdf(bytes, limits.getMaxPdfPages(), maxChars);
+         default -> throw (new AttachmentException("it is not a document type the assistant reads."));
+      });
+   }
+
+
+
+   /*******************************************************************************
     ** Text cut at maxChars.
     *******************************************************************************/
    static Extracted text(String text, int maxChars)
@@ -176,9 +195,19 @@ public final class AttachmentExtractor
     *******************************************************************************/
    static Extracted xlsx(byte[] bytes, int previewRows, int maxChars) throws AttachmentException
    {
+      return (xlsx(bytes, previewRows, maxChars, MAX_COUNTED_ROWS, Long.MAX_VALUE));
+   }
+
+
+
+   /*******************************************************************************
+    ** The same, walking at most maxRows rows and maxCells cells.
+    *******************************************************************************/
+   static Extracted xlsx(byte[] bytes, int previewRows, int maxChars, int maxRows, long maxCells) throws AttachmentException
+   {
       try(FileToRowsInterface rows = FileToRowsInterface.forFile("attachment.xlsx", new ByteArrayInputStream(bytes)))
       {
-         Extracted table = table(mapped(rows), previewRows, maxChars);
+         Extracted table = table(mapped(rows), previewRows, maxChars, maxRows, maxCells);
          return (new Extracted(table.text(), "sheet=\"first\" " + table.details()));
       }
       catch(AttachmentException e)
@@ -236,24 +265,39 @@ public final class AttachmentExtractor
     *******************************************************************************/
    static Extracted table(Iterator<List<String>> rows, int previewRows, int maxChars)
    {
+      return (table(rows, previewRows, maxChars, MAX_COUNTED_ROWS, Long.MAX_VALUE));
+   }
+
+
+
+   /*******************************************************************************
+    ** The same, walking at most maxRows data rows and maxCells cells: a file
+    ** with more is not walked to its end, and its row count is "at least".
+    *******************************************************************************/
+   static Extracted table(Iterator<List<String>> rows, int previewRows, int maxChars, int maxRows, long maxCells)
+   {
       StringBuilder text      = new StringBuilder();
       boolean       truncated = false;
       int           dataRows  = 0;
       int           columns   = 0;
+      long          cells     = 0;
+      boolean       capped    = false;
       boolean       header    = true;
       while(rows.hasNext())
       {
+         if(dataRows >= maxRows || cells >= maxCells)
+         {
+            capped = true;
+            break;
+         }
          List<String> row = rows.next();
+         cells += row.size();
          if(header)
          {
             columns = row.size();
             text.append("Columns (").append(columns).append("): ").append(line(row)).append('\n');
             header = false;
             continue;
-         }
-         if(dataRows >= MAX_COUNTED_ROWS)
-         {
-            break;
          }
          dataRows++;
          if(dataRows <= previewRows && !truncated)
@@ -270,10 +314,10 @@ public final class AttachmentExtractor
          }
       }
       int shown = Math.min(dataRows, previewRows);
-      text.append("(").append(dataRows >= MAX_COUNTED_ROWS ? "at least " + MAX_COUNTED_ROWS : dataRows).append(" data rows in total")
-         .append(dataRows > shown || truncated ? "; only the first rows are shown" : "").append(".)");
+      text.append("(").append(capped ? "at least " + dataRows : dataRows).append(" data rows in total")
+         .append(dataRows > shown || truncated || capped ? "; only the first rows are shown" : "").append(".)");
       String result = text.length() > maxChars ? text.substring(0, maxChars) : text.toString();
-      return (new Extracted(result, "columns=\"" + columns + "\" rows=\"" + dataRows + "\"" + (dataRows > shown || truncated ? " truncated=\"true\"" : "")));
+      return (new Extracted(result, "columns=\"" + columns + "\" rows=\"" + (capped ? "at least " : "") + dataRows + "\"" + (dataRows > shown || truncated || capped ? " truncated=\"true\"" : "")));
    }
 
 

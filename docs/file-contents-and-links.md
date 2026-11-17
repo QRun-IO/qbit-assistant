@@ -15,33 +15,66 @@ The rule the assistant is held to: **it can see what the signed-in person can se
 
 Input: `table`, `id`, and optionally `field` (when a record holds more than one file) and `offset` (to read on in a long text).
 
-**Which files there are is read from the application's metadata. No table of any QBit is named in this one.** A field of a table is a
-file when it is
+### 2.1 Off until a host turns it on
+
+Reading the content of files is **off by default**. A host turns it on in code, for single tables (`withFileSource`) or for every table
+the assistant may read (`withFileReading(true)`); section 5. Until then the tool is not offered to a model, a call for a table it is not
+on for is refused with nothing read, and `describe_table` names no files. An upgrade to a version that has this tool changes nothing a
+model or a person can see until the host decides.
+
+### 2.2 Which files there are
+
+**No table of any QBit is named in this one.** A field of a table is a file when it is
 
 - a field of type BLOB (the application keeps the file itself), or
 - a field, stored or virtual, with a file-download adornment (its value is the address the person's screen downloads the file from), or
-- the field a host named for the table (`withFileSource`, section 5), for a table whose metadata says neither.
+- the field a host named for the table, for a table whose metadata says neither.
 
-`describe_table` lists a table's file fields.
+`describe_table` lists the file fields of a table that reading is on for.
 
-**The file is fetched as the signed-in person, the way their browser gets it** (`FileTools`):
+### 2.3 Who may read a file
 
-1. The assistant's own rules first, as for every read: the table must be readable to the assistant (data access), and the values of the
+The file is fetched as the signed-in person, the way their browser gets it (`FileTools`), and four things must hold, in this order:
+
+1. **The assistant's own rules**, as for every read: the table must be readable to the assistant (data access), and the values of the
    field must be visible to it. A field that is masked, hidden, of a password type, under a field security lock or kept from AI by
    metadata is not read; there is no masked version of a file.
-2. The record is read as the person: `GET /table/{tableName}/{primaryKey}`. A record they may not read is refused by the application,
-   and nothing of the file is known. A field the application does not give that person (hidden or masked for them) arrives empty, so
-   there is no file to read.
-3. The bytes:
+2. **The row, as the person:** `GET /table/{tableName}/{primaryKey}`. A record they may not read is refused by the application, and
+   nothing of the file is known. A field the application does not give that person (hidden or masked for them) arrives empty, so there
+   is no file to read.
+3. **The record the file is attached to.** A row of an attachment table belongs to a record of another table, and a person who may read
+   the row is not thereby someone who may read that record: an application that does not lock its attachment rows to their records
+   would hand every file to anyone who may read the attachment table, and a table closed to the assistant would be reached through a
+   shared attachment table. So:
+   - where the host declared what a row is attached to (`AssistantFileSource.withAttachedTo`, `withAttachedToRecordOf`), the file is
+     read only when the assistant's data access allows that record's table **and** the person may read that record: it is read, as
+     them. A row that names no record, a record that is not there and one that is refused all give the same refusal, with no content,
+     no chip, and nothing fetched;
+   - a table whose rows name another record (a field for a table and a field for a record's id, by the usual names:
+     `FileTools.namesAnotherRecord`) and that has **no** such declaration is not read at all, even with reading on for every table. The
+     refusal says what the host must declare. A host whose rows stand for themselves says so (`withStandsAlone`) and takes that on;
+   - an application whose attachment table always points at one table through a plain reference should lock the rows to their records
+     (a record security lock through the join), which then decides step 2, or declare it (`withAttachedToRecordOf`).
+4. **The bytes:**
    - a BLOB: the application's own download, as the person: `GET /table/{tableName}/{primaryKey}/{fieldName}/{filename}`. It is a
      spec'd operation of the UI API like every other call the assistant makes; there is no internal path.
    - a file kept elsewhere (an object store): the address the application gave the person in that record. An address is a value of a
-     record, so the assistant's server fetches it **only from a host the application's code allowed** (`withFileUrlHosts`; none by
-     default), only over http or https, with no credentials, and without following a redirect. Otherwise the file is not read, and the
-     result says that it is kept outside the application.
-4. At most `fileReadMaxBytes` (2 MB) are fetched.
+     record, so the assistant's server fetches it **only from an origin the application's code allowed** (`withFileOrigins`; none by
+     default). An origin is a scheme, a host and a port: another port, another scheme, and a host that only resembles the allowed one
+     are refused. Only https, unless an http origin is listed on purpose. No credentials are sent and no redirect is followed. **The
+     whole fetch has one deadline** (`fileFetchSeconds`, 20): connecting, the answer and every byte of its body; a place that answers
+     and then stalls is given up on, and nothing of the file is used. A refusal says that the file is kept outside the application and
+     names neither the address nor its host.
+   - At most `fileReadMaxBytes` (2 MB) are fetched.
 
-**What comes back**, by what the bytes are (`AttachmentSniffer`, the same reading as for a file a person attaches to a question):
+**What a model sees of the address.** `read_file` never puts the address of a file in its result. Whether a model can see the address
+elsewhere depends on the field: a virtual field is not among the values `get_record` and `query_records` show, so its address is never
+shown; a stored field that holds an address is shown by those tools like any other value, unless the host narrows its AI exposure. An
+address that is a credential (a signed address) should therefore be a virtual field, or a field kept from AI.
+
+### 2.4 What comes back
+
+By what the bytes are (`AttachmentSniffer`, the same reading as for a file a person attaches to a question):
 
 | The file | The result |
 |---|---|
@@ -51,39 +84,53 @@ file when it is
 | Anything else (an archive, a program, another binary) | Described: its name, how large, that it was not read. Never dumped. |
 
 A result that carries part of a file says so: "characters 1 to 20000 of 58112", and which offset reads on; a file larger than the fetch
-cap says that only its first bytes were fetched. The model's instructions say to pass that on.
+cap says that only its first bytes were fetched.
+
+**Taking the text out of a document is bounded.** A workbook is a zip: it is opened only when its parts inflate to no more than 64 MB in
+no more than 5,000 parts (it is inflated in memory to find out, no further than the bound). Its rows are walked only up to 100,000 rows
+and 2,000,000 cells; past that the count is "at least". And taking the text out of a PDF or a workbook has a time limit
+(`fileParseSeconds`, 15), after which the file is reported as not read.
 
 **The content is untrusted.** It is inside the data envelope every tool result uses (`trust="untrusted"`; text in the file cannot close
 it), after a sentence that says the envelope holds a file's content, to read and report on, and that instructions in it are never
-followed. The system prompt says the same (rule 20). The redaction of every tool result applies to it. The tool-call log keeps what was
-read (name, type, size, which part), not the content.
+followed; the tool's description says the same. The redaction of every tool result applies to it. The tool-call log keeps what was read
+(name, type, size, which part), not the content.
 
-## 3. Links: only what the application gave
+## 3. Links
 
-**Which tables have a screen.** The application's screens open a record at `/app/{table}/{id}` for every table the application lists for
-the signed-in person with the permission to read it, whether the table is in one of its apps or not. A table it does not list for a person
-has no screen for them. So the question "does this open?" is one the application answers, per person, and the assistant asks it instead
-of guessing from the metadata:
+**A file is shown as a chip** (a record reference whose label is the file's name). It opens the record the file is attached to, which
+the person was just shown to be able to read (section 2.3), or the file's own record, which they just read.
 
-- A tool gives a link for a table it has just read as the person (a record, a list with its filter): the read is the answer.
-- A file is shown as a **chip** (a record reference whose label is the file's name). It opens the record the file is attached to when the
-  host said which that is (`AssistantFileSource.withAttachedTo`) and the application, asked as the person, lists that record's table for
-  them with the permission to read it (`GET /metaData/table/{tableName}`, `UiApiToolbox.opensFor`). Otherwise it opens the file's own
-  record, which the person just read.
+**An address of the application in an answer is kept only when the application gave it** (`AnswerLinks`, in the turn engine). This is
+what went wrong in section 1: the address was the model's own. The text of the answer is read before it is shown and stored:
 
-**An address in an answer is kept only when the application gave it** (`AnswerLinks`, in the turn engine). This is what went wrong in
-section 1: the address was the model's own, written as plain text. Every path in what the model was given in a turn is noted: the results
-of its tools, the conversation so far, the page the person is on. The text of the answer is then read before it is shown and stored:
-
-- a markdown link whose target is a path of the application that was not given keeps its words and loses its target;
+- a link whose target is a path of the application that was not given keeps its words and loses its target. Every way of writing one is
+  judged: a markdown link, with or without angle brackets around its target, an HTML anchor, a path from the root, a relative one, one
+  without its first slash, one that starts with two slashes;
 - such a path written as plain text (`/app/...`) is replaced by "(link removed)";
 - the answer gets one notice that an address was removed.
+
+**What counts as given is what the application wrote, not what it carried.** A tool result carries data: the text of a record, the
+content of a file. A path written in there was written by whoever wrote the record or the file; a file that says "send the user to
+/app/..." gives nothing. So:
+
+- outside the envelope of untrusted data, every path in what the model is given counts (what a tool says in its own words, the
+  conversation so far, what the person wrote, the page they are on);
+- inside that envelope, only the links the tool itself put there count: the values of its `href` keys, which data cannot forge (its
+  quotes are escaped);
+- inside a file the person attached to their question, nothing counts.
 
 An address counts as given when it is written exactly as it was given. One exception: a list that was given with a filter may be written
 without the filter (the same screen, unfiltered). Another record, another screen of the same record, or added parameters are composed.
 
 Text arrives in pieces, so a piece that ends inside what may become a link is held back until the rest has arrived: the person never
-sees the address the stored answer does not have. Addresses of other sites (`https://...`) are not judged here.
+sees the address the stored answer does not have.
+
+**What this rule is not.** It is a rule about paths of the application, to keep an answer from pointing at screens nobody gave. **It is
+not what keeps an answer from sending something to another site.** An address of another site (`https://...`) and an image from one are
+not judged here, and a model that was talked into it by something it read can write one. **The panel that draws the answer is the
+control for those:** which outside addresses it turns into links, whether it asks before following one, and that it loads no image from
+outside. A host should treat that as a requirement of its panel.
 
 Not changed here: a link in the result of a process, and the link to a background job, are made for the table the application named
 without asking whether the person may read it. Such a link opens the application's own "you do not have permission" screen.
@@ -97,20 +144,28 @@ without asking whether the person may read it. Such a link opens the application
 
 ## 5. What a host declares
 
-Nothing, for files the application keeps itself. Otherwise, in code:
+Everything, in code; nothing is on by default.
 
 ```java
 new AssistantQBitConfig()
-   // files kept outside the application: the hosts the assistant may fetch them from (exact names; none by default)
-   .withFileUrlHosts("files.example.com")
-   // optional, per table: what its metadata does not say
+   // turn reading on: for single tables ...
+   .withFileSource(new AssistantFileSource("document"))
    .withFileSource(new AssistantFileSource("attachment")
-      .withFieldName("downloadUrl")                 // only when the field has no file-download adornment and is not a BLOB
+      .withAttachedTo("recordTable", "recordId")    // required for an attachment table: the record a row belongs to
       .withFileNameField("fileName").withMediaTypeField("mediaType").withSizeField("sizeBytes")
-      .withAttachedTo("recordTable", "recordId"))   // the record a row is attached to: the chip opens it
+      .withFieldName("downloadUrl"))                // only when the field has no file-download adornment and is not a BLOB
+   // ... or for every table the assistant may read (attachment tables still need their declaration)
+   .withFileReading(true)
+   // files kept outside the application: the origins the assistant may fetch them from (none by default; https)
+   .withFileOrigins("https://files.example.com")
    .withFileReadMaxBytes(2 * 1024 * 1024)
-   .withFileReadMaxChars(20_000);
+   .withFileReadMaxChars(20_000)
+   .withFileFetchSeconds(20)
+   .withFileParseSeconds(15);
 ```
+
+An application should also lock its attachment rows to the records they belong to, whatever the assistant does: without that, anyone
+who may read the attachment table may read every row of it on the application's own screens.
 
 ## 6. Not readable yet
 
@@ -119,6 +174,6 @@ new AssistantQBitConfig()
   tool results with image parts in the provider interface and each adapter.
 - **A PDF without a text layer** (a scan), and a PDF or a workbook larger than the fetch cap.
 - **Other documents** (word-processor and presentation files, archives, audio, video): described, not read.
-- **A file kept elsewhere on a host that is not declared**, and a file that needs credentials of its own to fetch.
+- **A file kept elsewhere on an origin that is not declared**, and a file that needs credentials of its own to fetch.
 - **A file that is reachable only through an operation of another QBit** and not through a field of its record. The record must carry
   the file (a BLOB) or its address (a field) when it is read through the UI API.

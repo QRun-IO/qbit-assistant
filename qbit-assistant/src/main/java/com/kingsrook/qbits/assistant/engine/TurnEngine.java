@@ -1461,8 +1461,8 @@ public class TurnEngine implements Runnable
    {
       classification.observe(use, result);
       links.given(result.getModelContent());
-      links.given(result.getNavigateHref());
-      links.given(result.getRender() == null ? null : JsonUtils.toJson(result.getRender()));
+      links.givenLink(result.getNavigateHref());
+      links.givenLinks(result.getRender() == null ? null : JsonUtils.toJson(result.getRender()));
       recordToolResult(use, result);
       if(tookTooLong)
       {
@@ -1584,7 +1584,7 @@ public class TurnEngine implements Runnable
                answerIsFull = true;
                continue;
             }
-            links.given(ref.getHref());
+            links.givenLink(ref.getHref());
             refs.add(map("tableName", ref.getTableName(), "tableLabel", ref.getTableLabel(), "id", ref.getId(), "label", ref.getLabel(), "href", ref.getHref()));
          }
       }

@@ -112,11 +112,6 @@ class ChatToolSetTest extends BaseAssistantTest
    // With the review of that change, one more: the description of         //
    // get_run_status says "It reads only: it starts, steps and cancels      //
    // nothing" where it said "It changes nothing" (same three scenarios).   //
-   // A fourth time, with read_file: one line more, the definition of that  //
-   // tool, after query_records in each of the five scenarios whose policy  //
-   // allows every tool (not in "restrictedByPolicy", whose list of allowed //
-   // tools does not name it). The line was added to the file as text, the  //
-   // same line five times; no other line changed.                         //
    ///////////////////////////////////////////////////////////////////////////
 
    private static final String EXPECTED = "/tool-registry/chat-tools-before-registry.txt";

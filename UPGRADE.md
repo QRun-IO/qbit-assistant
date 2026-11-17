@@ -1,40 +1,42 @@
 # Upgrading qbit-assistant
 
-## The assistant reads the files of records (Unreleased)
+## The assistant can read the files of records (Unreleased)
 
-**After this upgrade the assistant can read the content of a file a record holds, for a person who may open it, and an answer has no address the application did not give. No schema change, no permission, no API change.** Design: `docs/file-contents-and-links.md`.
+**Nothing changes on upgrade: reading the content of files is off until a host turns it on in code.** Turned on, the assistant reads the content of a file a record holds, for a person who may open it. An answer keeps no address of the application that the application did not give. No schema change, no permission, no API change. Design: `docs/file-contents-and-links.md`.
 
-### What a host must declare
+### Before you turn it on
 
-- **Nothing, for a file the application keeps itself** (a BLOB field, with or without a file-download adornment). It is found from the metadata and downloaded through the application as the signed-in person.
-- **For files kept outside the application** (an object store, where the record carries an address to download from): the hosts the assistant may fetch from, in code. Without this such a file is not read, and the answer says it is kept outside the application.
+- **Lock your attachment rows to the records they belong to, or declare them.** A row of an attachment table (a file, with fields that say which record of which table it belongs to) can usually be read by anyone who may read the attachment table. Reading the row is then not the same as being allowed to read the record it belongs to. The assistant does not read a file of such a table until you say what its rows are attached to; then it reads a file only when the person may read that record and the assistant may read that record's table. If your attachment table refers to one table through a plain reference, lock the rows to their records with a record security lock, or declare it with `withAttachedToRecordOf`.
+- **Decide which tables.** With `withFileReading(true)` every BLOB field and every field with a file-download adornment of every table the assistant may read becomes readable to a person who may read the record. To open single tables instead, declare a file source for each.
+- **Keep a file from the assistant** with the field's AI exposure (`AiFieldMetaData.withExposure`, anything but `VALUES`), the table's data access (`NONE`), or the tool switch of an administrator for `read_file`. A field that is hidden, of a password type or under a field security lock is not read.
 
-  ```java
-  new AssistantQBitConfig()
-     .withFileUrlHosts("files.example.com");   // exact host names; none by default
-  ```
+### What a host declares
 
-  The address must be in the record when it is read through the UI API as the person (`GET /table/{tableName}/{primaryKey}`), in a field with a file-download adornment or in the field named below. Nothing but the address is sent to that host: an address that needs a cookie or a header of its own cannot be read.
-- **Optionally, per table, what its metadata does not say:**
+```java
+new AssistantQBitConfig()
+   // single tables ...
+   .withFileSource(new AssistantFileSource("document"))
+   .withFileSource(new AssistantFileSource("attachment")
+      .withAttachedTo("recordTable", "recordId")    // an attachment table: the fields that name the record a row belongs to
+      .withFileNameField("fileName").withMediaTypeField("mediaType").withSizeField("sizeBytes"))
+   // ... or every table the assistant may read (attachment tables still need their declaration)
+   .withFileReading(true)
+   // files kept outside the application (an object store): where they may be fetched from
+   .withFileOrigins("https://files.example.com");
+```
 
-  ```java
-  new AssistantQBitConfig()
-     .withFileSource(new AssistantFileSource("attachment")
-        .withFieldName("downloadUrl")                 // only when the field is not a BLOB and has no file-download adornment
-        .withFileNameField("fileName").withMediaTypeField("mediaType").withSizeField("sizeBytes")
-        .withAttachedTo("recordTable", "recordId"));  // the record a row is attached to: the chip of the file opens it
-  ```
-
-  With `withAttachedTo` the chip of a file opens the record it is attached to (when the person may read that record's table); without it, the file's own record.
-- **To keep a file from the assistant:** the field's AI exposure (`AiFieldMetaData.withExposure` anything but `VALUES`), the table's data access (`NONE`), or the tool switch of an administrator for `read_file`. A field that is hidden, of a password type or under a field security lock is already not read.
+- **`withFileSource(new AssistantFileSource(table))`** turns reading on for one table. Which field is the file is found from the metadata (a BLOB, a file-download adornment); `withFieldName` names it when the metadata does not.
+- **`withAttachedTo(tableField, idField)`** (or `withAttachedToRecordOf(table, idField)`, or `withStandsAlone()`) is required for a table whose rows name another record: without it the files of that table are refused, and the refusal says so. The chip of a file then opens the record it is attached to.
+- **`withFileOrigins(...)`** is required for files kept outside the application, where the record carries an address to download from. An origin is a scheme, a host and a port, with nothing after it (`https://files.example.com`, `https://files.example.com:8443`); only https, unless you list an http origin on purpose for local development. The address must be in the record when it is read through the UI API as the person (`GET /table/{tableName}/{primaryKey}`). Nothing but the address is sent: an address that needs a cookie or a header of its own cannot be read. An address that is itself a credential (a signed address) should be a virtual field or a field kept from AI: a stored field's value is shown to a model by `get_record` like any other.
+- **Limits, in code:** `withFileReadMaxBytes` (2 MB fetched of one file), `withFileReadMaxChars` (20,000 characters in one tool result; a longer file is read in parts), `withFileFetchSeconds` (20: the deadline of one fetch from outside, for all of it), `withFileParseSeconds` (15: taking the text out of a PDF or a workbook). A PDF and a workbook are read within the limits of attachments (`withAttachments`).
 
 ### What to know
 
-- **Limits, in code:** `withFileReadMaxBytes` (2 MB fetched of one file) and `withFileReadMaxChars` (20,000 characters in one tool result; a longer file is read in parts). A PDF and a workbook are read within the limits of attachments (`withAttachments`).
 - **Not readable yet:** images kept with records (a person can attach an image to a question instead), a PDF without a text layer, word-processor and presentation files, archives. These are described (name, type, size), never dumped.
-- **Links.** An address of the application that the model writes and the application did not give (in a tool result, earlier in the conversation, or as the page the person is on) is removed from the answer, with a notice: as a markdown link it keeps its words, as plain text it becomes "(link removed)". Links the tools give are unchanged.
+- **Links.** An address of the application that the model writes and the application did not give (in a tool result, earlier in the conversation, or as the page the person is on) is removed from the answer, with a notice: as a link it keeps its words, as plain text it becomes "(link removed)". A path that is only written inside the content of a file or a record does not count as given. Links the tools give are unchanged. This applies with or without file reading.
+- **Your panel is the control for addresses of other sites.** The rule above is about paths of the application. An answer can still name an address of another site or an image from one; which of those the panel turns into links, and that it loads no image from outside, is the panel's to enforce.
 - **A custom `UiApiGateway`** (a host or a test that supplies its own) reads no BLOB until it implements `download`; the default refuses with a message. `CoreUiApiGateway` implements it.
-- The tool set gains `read_file` and the system prompt a rule, so the cached request prefix changes once. An administrator who lists allowed tools on a policy adds `read_file` there to offer it.
+- The system prompt gains a rule (links), so the cached request prefix changes once. The tool set gains `read_file` only where a host turned file reading on; an administrator who lists allowed tools on a policy adds `read_file` there to offer it.
 
 ## Compact answers and the output ceiling (Unreleased)
 

@@ -192,8 +192,8 @@ public class UiApiToolbox
 
 
    /*******************************************************************************
-    ** The host's settings for reading files (its file sources, the hosts files
-    ** may be fetched from, the caps), read on every call.
+    ** The host's settings for reading files (whether and for which tables it
+    ** is on, where files may be fetched from, the caps), read on every call.
     *******************************************************************************/
    public UiApiToolbox withFileSettings(Supplier<FileTools.Settings> settings)
    {
@@ -204,22 +204,20 @@ public class UiApiToolbox
 
 
    /*******************************************************************************
-    ** Whether a record of a table opens for this person: the assistant may read
-    ** the table, and the application, asked as the person, lists the table for
-    ** them with the permission to read it. That is what the application's own
-    ** screens go by: a table it does not list for a person has no screen for
-    ** them. No answer is a no.
+    ** Whether this person may read a record through the assistant: the
+    ** assistant may read its table, and the application, asked as the person,
+    ** hands the record over (GET /table/{tableName}/{primaryKey}). Nothing of
+    ** the record is used; no answer is a no.
     *******************************************************************************/
-   boolean opensFor(Context context, String tableName) throws QException
+   boolean readsRecord(Context context, String tableName, String id) throws QException
    {
-      if(qInstance.getTable(tableName) == null || !dataAccess.forTable(tableName).mode().allowsRead() || !context.gateway().isInvocable("GET", TABLE_META_PATH))
+      if(qInstance.getTable(tableName) == null || !dataAccess.forTable(tableName).mode().allowsRead())
       {
          return (false);
       }
-      UiApiCall call = new UiApiCall("GET", TABLE_META_PATH).withPathParam("tableName", tableName);
+      UiApiCall call = new UiApiCall("GET", FileTools.RECORD_PATH).withPathParam("tableName", tableName).withPathParam("primaryKey", id);
       context.prepare(call).withInvokedBy("assistant");
-      UiApiResult described = context.gateway().invoke(call);
-      return (described.isSuccess() && Boolean.TRUE.equals(asMap(described.json()).get("readPermission")));
+      return (context.gateway().invoke(call).isSuccess());
    }
 
 
@@ -740,6 +738,12 @@ public class UiApiToolbox
       {
          String  name    = definition.getName();
          boolean offered = WRITE_TOOLS.contains(name) ? !writable.isEmpty() : (!AnalysisTools.SAVE_ANALYSIS.equals(name) || writable.contains(AnalysisTools.SAVED_TABLE));
+
+         ////////////////////////////////////////////////////////////////////
+         // reading files is offered only where a host turned it on: until  //
+         // then the tools a model is given are what they were              //
+         ////////////////////////////////////////////////////////////////////
+         offered &= !FileTools.READ_FILE.equals(name) || files.isOn();
          if((policy == null || policy.allows(name)) && offered)
          {
             rs.add(definition);
@@ -1098,7 +1102,7 @@ public class UiApiToolbox
       data.put("label", described.get("label"));
       data.put("primaryKeyField", described.get("primaryKeyField"));
       data.put("fields", rows);
-      List<String> fileFields = files.fileFields(table).stream().map(QFieldMetaData::getName).toList();
+      List<String> fileFields = files.readableFileFields(table);
       if(!fileFields.isEmpty())
       {
          data.put("files", Map.of("fields", fileFields, "note", "Each record holds a file in these fields. " + FileTools.READ_FILE + " reads its content."));

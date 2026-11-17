@@ -139,7 +139,7 @@ class ProcessToolsTest extends BaseAssistantTest
       assertThat(dataAccessRows()).as("no settings row").isEmpty();
       assertThat(offered(RUNNER)).contains(ProcessTools.LIST, ProcessTools.DESCRIBE, ProcessTools.RUN, ProcessTools.STATUS);
       assertThat(offered(EDITOR)).as("a person who may run no process is offered what they were before")
-         .containsExactly("count_records", "describe_table", "get_record", "list_tables", "navigate", "present_results", "query_records", "read_file", "render_widget", "search_help", "search_records");
+         .containsExactly("count_records", "describe_table", "get_record", "list_tables", "navigate", "present_results", "query_records", "render_widget", "search_help", "search_records");
       assertThat(config.getRuntime().getToolCalls().offers(ToolCalls.call(config, RUNNER, "x", Map.of()).person(), ProcessTools.RUN)).isTrue();
       assertThat(config.getRuntime().getToolCalls().offers(ToolCalls.call(config, EDITOR, "x", Map.of()).person(), ProcessTools.RUN)).isFalse();
 

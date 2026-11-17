@@ -24,7 +24,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -214,8 +213,8 @@ public class AssistantRuntime
          config.getMaxCellChars() == null ? AiToolKernelSettings.DEFAULT_MAX_CELL_CHARS : config.getMaxCellChars());
       this.toolbox.withScheduledDeliveryCheck(config.getScheduledDeliveryCheck());
       this.toolbox.withWidgetRules(() -> new UiApiToolbox.WidgetRules(config.getAllowedWidgetNames(), config.getHiddenWidgetNames(), config.getWidgetTables()));
-      this.toolbox.withFileSettings(() -> new FileTools.Settings(config.getFileSources() == null ? Map.of() : config.getFileSources(), config.getFileUrlHosts() == null ? Set.of() : config.getFileUrlHosts(),
-         config.getFileReadMaxBytes(), config.getFileReadMaxChars(), config.getAttachments() == null ? new AssistantAttachments() : config.getAttachments()));
+      this.toolbox.withFileSettings(() -> new FileTools.Settings(Boolean.TRUE.equals(config.getFileReading()), config.getFileSources(), config.getFileOrigins(), config.getFileReadMaxBytes(), config.getFileReadMaxChars(),
+         config.getFileFetchSeconds() * 1000L, config.getFileParseSeconds() * 1000L, config.getAttachments() == null ? new AssistantAttachments() : config.getAttachments()));
       this.starterPrompts = new StarterPrompts(toolbox, clock);
       VectorStore vectors = config.getVectorStore() == null ? new InMemoryVectorStore() : config.getVectorStore();
       this.ragService = new RagService(this, vectors, uiApiGateway);
