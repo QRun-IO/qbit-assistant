@@ -6,7 +6,6 @@
 - **A host says which tables a widget reads, and data access and the person's permission then decide.** New: `AssistantQBitConfig.withWidgetTables(widgetName, tableNames)`, required for every allowed widget: one that is allowed by name and has no declaration is refused (nothing says what it would show), so the tool fails closed. A declared widget is rendered only while every one of its tables may be read by the assistant (an administrator's `NONE` row, a pin in code and a table kept from AI each close the widget too) and by the signed-in person (the application is asked, as them, what it tells their screens of the table). A widget that shows nothing of any table is declared with an empty set. The refusal is one answer for every reason and does not say whether the widget exists.
 - The tool is still offered as before (its definition and the cached request prefix do not change); a call for a widget that is not allowed is a DENIED result with a log row. Not offering the tool at all while no widget is allowed is left for later: it changes the tool set of every request.
 - Tests: `RenderWidgetAccessTest` (the default is closed and the application is not asked; allowed by name only is refused; allowed and declared; hidden wins; a widget whose table is closed by a pin, read-only, or missing; a person who may not read a table the widget reads).
-||||||| e327e67
 
 ## Unreleased - Tool calls no longer wait out their time limit on a server with one or two processors
 
