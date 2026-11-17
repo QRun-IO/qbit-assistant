@@ -1,5 +1,41 @@
 # Upgrading qbit-assistant
 
+## The assistant reads the files of records (Unreleased)
+
+**After this upgrade the assistant can read the content of a file a record holds, for a person who may open it, and an answer has no address the application did not give. No schema change, no permission, no API change.** Design: `docs/file-contents-and-links.md`.
+
+### What a host must declare
+
+- **Nothing, for a file the application keeps itself** (a BLOB field, with or without a file-download adornment). It is found from the metadata and downloaded through the application as the signed-in person.
+- **For files kept outside the application** (an object store, where the record carries an address to download from): the hosts the assistant may fetch from, in code. Without this such a file is not read, and the answer says it is kept outside the application.
+
+  ```java
+  new AssistantQBitConfig()
+     .withFileUrlHosts("files.example.com");   // exact host names; none by default
+  ```
+
+  The address must be in the record when it is read through the UI API as the person (`GET /table/{tableName}/{primaryKey}`), in a field with a file-download adornment or in the field named below. Nothing but the address is sent to that host: an address that needs a cookie or a header of its own cannot be read.
+- **Optionally, per table, what its metadata does not say:**
+
+  ```java
+  new AssistantQBitConfig()
+     .withFileSource(new AssistantFileSource("attachment")
+        .withFieldName("downloadUrl")                 // only when the field is not a BLOB and has no file-download adornment
+        .withFileNameField("fileName").withMediaTypeField("mediaType").withSizeField("sizeBytes")
+        .withAttachedTo("recordTable", "recordId"));  // the record a row is attached to: the chip of the file opens it
+  ```
+
+  With `withAttachedTo` the chip of a file opens the record it is attached to (when the person may read that record's table); without it, the file's own record.
+- **To keep a file from the assistant:** the field's AI exposure (`AiFieldMetaData.withExposure` anything but `VALUES`), the table's data access (`NONE`), or the tool switch of an administrator for `read_file`. A field that is hidden, of a password type or under a field security lock is already not read.
+
+### What to know
+
+- **Limits, in code:** `withFileReadMaxBytes` (2 MB fetched of one file) and `withFileReadMaxChars` (20,000 characters in one tool result; a longer file is read in parts). A PDF and a workbook are read within the limits of attachments (`withAttachments`).
+- **Not readable yet:** images kept with records (a person can attach an image to a question instead), a PDF without a text layer, word-processor and presentation files, archives. These are described (name, type, size), never dumped.
+- **Links.** An address of the application that the model writes and the application did not give (in a tool result, earlier in the conversation, or as the page the person is on) is removed from the answer, with a notice: as a markdown link it keeps its words, as plain text it becomes "(link removed)". Links the tools give are unchanged.
+- **A custom `UiApiGateway`** (a host or a test that supplies its own) reads no BLOB until it implements `download`; the default refuses with a message. `CoreUiApiGateway` implements it.
+- The tool set gains `read_file` and the system prompt a rule, so the cached request prefix changes once. An administrator who lists allowed tools on a policy adds `read_file` there to offer it.
+
 ## Compact answers and the output ceiling (Unreleased)
 
 **Nothing for a host to change: no configuration, no schema change, no permission.** What a host can set in code, with the defaults in brackets:

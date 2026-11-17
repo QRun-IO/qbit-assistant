@@ -24,6 +24,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -50,6 +51,7 @@ import com.kingsrook.qbits.assistant.rag.InMemoryVectorStore;
 import com.kingsrook.qbits.assistant.rag.RagService;
 import com.kingsrook.qbits.assistant.rag.VectorStore;
 import com.kingsrook.qbits.assistant.scheduled.ScheduledTurn;
+import com.kingsrook.qbits.assistant.tools.FileTools;
 import com.kingsrook.qbits.assistant.tools.KnowledgeTool;
 import com.kingsrook.qbits.assistant.tools.KnowledgeToolFamily;
 import com.kingsrook.qbits.assistant.tools.PresentResultsToolFamily;
@@ -63,6 +65,7 @@ import com.kingsrook.qbits.assistant.tools.registry.ToolFamily;
 import com.kingsrook.qbits.assistant.tools.registry.ToolRegistry;
 import com.kingsrook.qbits.assistant.uiapi.CoreUiApiGateway;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
+import com.kingsrook.qbits.assistant.uiapi.UiApiDownload;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
 import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolKernel;
@@ -191,12 +194,28 @@ public class AssistantRuntime
             }
             return (delegate.invoke(call));
          }
+
+         /*******************************************************************************
+          ** Delegate using this instance's configured collaborator.
+          *******************************************************************************/
+         @Override
+         public UiApiDownload download(UiApiCall call, int maxBytes) throws QException
+         {
+            String channel = scheduledTurn.channel(call.getSessionUUID());
+            if(channel != null)
+            {
+               call.withClientDetail(channel.substring(CoreUiApiGateway.CLIENT_CHANNEL.length() + 1));
+            }
+            return (delegate.download(call, maxBytes));
+         }
       };
       this.accessExplainer = new AccessExplainer(qInstance, dataAccessService, uiApiGateway);
       this.toolbox = new UiApiToolbox(qInstance, dataAccessService, exposurePolicy, new AiRedactor(settings.getCustomRedactionPatterns()),
          config.getMaxCellChars() == null ? AiToolKernelSettings.DEFAULT_MAX_CELL_CHARS : config.getMaxCellChars());
       this.toolbox.withScheduledDeliveryCheck(config.getScheduledDeliveryCheck());
       this.toolbox.withWidgetRules(() -> new UiApiToolbox.WidgetRules(config.getAllowedWidgetNames(), config.getHiddenWidgetNames(), config.getWidgetTables()));
+      this.toolbox.withFileSettings(() -> new FileTools.Settings(config.getFileSources() == null ? Map.of() : config.getFileSources(), config.getFileUrlHosts() == null ? Set.of() : config.getFileUrlHosts(),
+         config.getFileReadMaxBytes(), config.getFileReadMaxChars(), config.getAttachments() == null ? new AssistantAttachments() : config.getAttachments()));
       this.starterPrompts = new StarterPrompts(toolbox, clock);
       VectorStore vectors = config.getVectorStore() == null ? new InMemoryVectorStore() : config.getVectorStore();
       this.ragService = new RagService(this, vectors, uiApiGateway);

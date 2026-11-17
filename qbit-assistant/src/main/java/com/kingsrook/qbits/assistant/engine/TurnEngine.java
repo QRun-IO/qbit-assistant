@@ -144,6 +144,12 @@ public class TurnEngine implements Runnable
 
    private final Set<String> chipsShown = new LinkedHashSet<>();
    private final Set<String> cardsShown = new LinkedHashSet<>();
+
+   ///////////////////////////////////////////////////////////////////////////
+   // the addresses the application gave in this turn: an answer keeps only //
+   // those (see AnswerLinks)                                               //
+   ///////////////////////////////////////////////////////////////////////////
+   private final AnswerLinks links = new AnswerLinks();
    private boolean           answerIsFull;
    private boolean           toldAnswerIsFull;
    private int               ceilingHits;
@@ -398,6 +404,13 @@ public class TurnEngine implements Runnable
          ModelRequest request = runtime.getContextBuilder().build(session, model, route.effort(), history, userText, pageContext, toolPolicy, profileText,
             turn.getId() == null ? null : String.valueOf(turn.getId()), attachments.parts(), person == null ? null : person.credentials());
          request.setMaxTokens(outputCeiling(config, active.row() == null ? null : active.row().getMaxOutputTokensPerRequest()));
+
+         ///////////////////////////////////////////////////////////////////////
+         // what the model is given before it writes anything: the addresses  //
+         // in the conversation so far and on the page the person is on       //
+         ///////////////////////////////////////////////////////////////////////
+         request.getSystem().forEach(block -> links.given(block.getText()));
+         request.getMessages().forEach(message -> message.getParts().forEach(part -> links.given(part.getText())));
          if(caps != null && Boolean.FALSE.equals(caps.getParallelToolCalls()))
          {
             request.setParallelToolCalls(false);
@@ -1447,6 +1460,9 @@ public class TurnEngine implements Runnable
    private ModelPart showToolResult(ModelPart use, AiToolResult result, boolean tookTooLong, boolean stepFailed)
    {
       classification.observe(use, result);
+      links.given(result.getModelContent());
+      links.given(result.getNavigateHref());
+      links.given(result.getRender() == null ? null : JsonUtils.toJson(result.getRender()));
       recordToolResult(use, result);
       if(tookTooLong)
       {
@@ -1568,6 +1584,7 @@ public class TurnEngine implements Runnable
                answerIsFull = true;
                continue;
             }
+            links.given(ref.getHref());
             refs.add(map("tableName", ref.getTableName(), "tableLabel", ref.getTableLabel(), "id", ref.getId(), "label", ref.getLabel(), "href", ref.getHref()));
          }
       }
@@ -1812,6 +1829,10 @@ public class TurnEngine implements Runnable
          String model = this.model != null ? this.model : (policy == null ? null : policy.mainModel());
          Instant now = runtime.getClock().instant();
          safely(() -> flushText(true));
+         if(links.removed() > 0 && !alreadyTerminal)
+         {
+            safely(() -> notice("info", AnswerLinks.NOTICE));
+         }
          if(errorText != null && !alreadyTerminal)
          {
             parts.addNotice("CANCELLED".equals(status) ? "info" : "error", errorText);
@@ -2022,8 +2043,19 @@ public class TurnEngine implements Runnable
          {
             return;
          }
-         chunk = textBuffer.toString();
-         textBuffer.setLength(0);
+         ///////////////////////////////////////////////////////////////////////
+         // text that may be the start of a link waits for the rest of it, and //
+         // what is shown and stored has no address the application did not    //
+         // give (see AnswerLinks)                                             //
+         ///////////////////////////////////////////////////////////////////////
+         String written = textBuffer.toString();
+         int    judged  = force ? written.length() : AnswerLinks.safeLength(written);
+         if(judged == 0)
+         {
+            return;
+         }
+         chunk = links.clean(written.substring(0, judged));
+         textBuffer.delete(0, judged);
          lastTextFlush = now;
          parts.addText(chunk);
          emit(TurnEvent.TEXT_DELTA, map("messageId", assistantMessage.getId(), "text", chunk));

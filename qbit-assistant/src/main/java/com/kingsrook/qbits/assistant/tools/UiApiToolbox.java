@@ -42,6 +42,7 @@ import com.kingsrook.qbits.assistant.engine.ToolCallService;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
 import com.kingsrook.qbits.assistant.tools.registry.ActionKinds;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
+import com.kingsrook.qbits.assistant.uiapi.UiApiDownload;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
 import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.AiExposure;
@@ -136,6 +137,7 @@ public class UiApiToolbox
       Map.entry(SEARCH_RECORDS, new String[] {"POST", "/search"}),
       Map.entry(RENDER_WIDGET, new String[] {"POST", "/widget/{widgetName}"}),
       Map.entry(RECORD_HISTORY, new String[] {"POST", "/table/{tableName}/query"}),
+      Map.entry(FileTools.READ_FILE, new String[] {"GET", FileTools.RECORD_PATH}),
       Map.entry(CREATE_RECORD, new String[] {"POST", "/table/{tableName}"}),
       Map.entry(UPDATE_RECORD, new String[] {"PATCH", "/table/{tableName}/{primaryKey}"}),
       Map.entry(DELETE_RECORD, new String[] {"DELETE", "/table/{tableName}/{primaryKey}"}));
@@ -167,6 +169,7 @@ public class UiApiToolbox
    private final AiRedactor        redactor;
    private final int               maxCellChars;
    private final AnalysisTools     analysis;
+   private final FileTools         files;
 
    private Supplier<WidgetRules> widgetRules = () -> WidgetRules.NONE;
 
@@ -183,6 +186,51 @@ public class UiApiToolbox
       this.redactor = redactor;
       this.maxCellChars = maxCellChars;
       this.analysis = new AnalysisTools(this, qInstance, dataAccess);
+      this.files = new FileTools(this, qInstance, exposurePolicy);
+   }
+
+
+
+   /*******************************************************************************
+    ** The host's settings for reading files (its file sources, the hosts files
+    ** may be fetched from, the caps), read on every call.
+    *******************************************************************************/
+   public UiApiToolbox withFileSettings(Supplier<FileTools.Settings> settings)
+   {
+      files.setSettings(settings);
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether a record of a table opens for this person: the assistant may read
+    ** the table, and the application, asked as the person, lists the table for
+    ** them with the permission to read it. That is what the application's own
+    ** screens go by: a table it does not list for a person has no screen for
+    ** them. No answer is a no.
+    *******************************************************************************/
+   boolean opensFor(Context context, String tableName) throws QException
+   {
+      if(qInstance.getTable(tableName) == null || !dataAccess.forTable(tableName).mode().allowsRead() || !context.gateway().isInvocable("GET", TABLE_META_PATH))
+      {
+         return (false);
+      }
+      UiApiCall call = new UiApiCall("GET", TABLE_META_PATH).withPathParam("tableName", tableName);
+      context.prepare(call).withInvokedBy("assistant");
+      UiApiResult described = context.gateway().invoke(call);
+      return (described.isSuccess() && Boolean.TRUE.equals(asMap(described.json()).get("readPermission")));
+   }
+
+
+
+   /*******************************************************************************
+    ** Redact a text (when the policy says so) without cutting it: for the
+    ** content of a file, which has its own cap.
+    *******************************************************************************/
+   String redact(String value, Context context, Set<String> redactions)
+   {
+      return (value == null || !(context.policy() == null || context.policy().redactPii()) ? value : redactor.redact(value, redactions));
    }
 
 
@@ -290,6 +338,17 @@ public class UiApiToolbox
             public UiApiResult invoke(UiApiCall call) throws QException
             {
                return (inner.invoke(call.withTimeout(timeout)));
+            }
+
+
+
+            /*******************************************************************************
+             **
+             *******************************************************************************/
+            @Override
+            public UiApiDownload download(UiApiCall call, int maxBytes) throws QException
+            {
+               return (inner.download(call.withTimeout(timeout), maxBytes));
             }
          };
          return (new Context(sessionUUID, userTimezone, limited, policy, null, credentials, turnId));
@@ -495,6 +554,17 @@ public class UiApiToolbox
 
 
       /*******************************************************************************
+       ** Record the call a tool of this package made for itself (a download).
+       *******************************************************************************/
+      void called(String operation, Integer httpStatus)
+      {
+         this.operation = operation;
+         this.httpStatus = httpStatus;
+      }
+
+
+
+      /*******************************************************************************
        ** Whether the tool failed unexpectedly (an exception, not a refusal or a
        ** bad input): the user is told a step failed.
        *******************************************************************************/
@@ -596,6 +666,8 @@ public class UiApiToolbox
       Map<String, Object> param = AiJsonSchema.object(AiJsonSchema.properties("name", AiJsonSchema.string(null), "value", AiJsonSchema.string(null)), List.of("name", "value"));
       byName.put(RENDER_WIDGET, tool(RENDER_WIDGET, "Render a dashboard widget the user can see, by name, with optional parameters.",
          AiJsonSchema.object(AiJsonSchema.properties("name", AiJsonSchema.string("The widget name."), "params", AiJsonSchema.array(param, "Optional widget parameters (e.g., a record id).")), List.of("name"))));
+
+      byName.put(FileTools.READ_FILE, FileTools.definition());
 
       byName.put(RECORD_HISTORY, tool(RECORD_HISTORY, "Read a record's change history (who changed which fields when), as the record's audit panel shows it.",
          AiJsonSchema.object(AiJsonSchema.properties(
@@ -754,6 +826,7 @@ public class UiApiToolbox
             case SEARCH_RECORDS -> searchRecords(context, outcome, in);
             case RENDER_WIDGET -> renderWidget(context, outcome, in);
             case RECORD_HISTORY -> recordHistory(context, outcome, in);
+            case FileTools.READ_FILE -> files.read(context, outcome, in);
             case AnalysisTools.ANALYZE_RECORDS -> analysis.analyze(context, outcome, in);
             case AnalysisTools.SAVE_ANALYSIS -> analysis.proposeSave(context, outcome, in);
             case CREATE_RECORD, UPDATE_RECORD, DELETE_RECORD -> write(context, outcome, toolName, in);
@@ -1025,6 +1098,11 @@ public class UiApiToolbox
       data.put("label", described.get("label"));
       data.put("primaryKeyField", described.get("primaryKeyField"));
       data.put("fields", rows);
+      List<String> fileFields = files.fileFields(table).stream().map(QFieldMetaData::getName).toList();
+      if(!fileFields.isEmpty())
+      {
+         data.put("files", Map.of("fields", fileFields, "note", "Each record holds a file in these fields. " + FileTools.READ_FILE + " reads its content."));
+      }
       outcome.result.withOutcome(AiToolOutcome.OK).withTableName(tableName).withRowCount(rows.size()).withSummary("Described " + label(table))
          .withPermissionCheck("uiApi:GET /metaData/table:" + outcome.httpStatus)
          .withModelContent(AiDataEnvelope.wrap(DESCRIBE_TABLE, tableName, JsonUtils.toJson(data)));

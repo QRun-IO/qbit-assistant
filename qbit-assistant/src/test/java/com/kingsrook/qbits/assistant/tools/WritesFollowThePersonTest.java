@@ -67,7 +67,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *******************************************************************************/
 class WritesFollowThePersonTest extends BaseAssistantTest
 {
-   private static final List<String> READ_TOOLS = List.of("count_records", "describe_table", "get_record", "list_tables", "navigate", "present_results", "query_records", "render_widget",
+   private static final List<String> READ_TOOLS = List.of("count_records", "describe_table", "get_record", "list_tables", "navigate", "present_results", "query_records", "read_file", "render_widget",
       "search_help", "search_records");
 
    ///////////////////////////////////////////////////////////////////////////
@@ -76,7 +76,7 @@ class WritesFollowThePersonTest extends BaseAssistantTest
    // tools (and a person who may change nothing is offered neither)         //
    ///////////////////////////////////////////////////////////////////////////
    private static final List<String> WITH_WRITES = List.of("count_records", "create_record", "delete_record", "describe_process", "describe_table", "get_record", "get_run_status",
-      "list_processes", "list_tables", "navigate", "present_results", "query_records", "render_widget", "run_process", "search_help", "search_records", "update_record");
+      "list_processes", "list_tables", "navigate", "present_results", "query_records", "read_file", "render_widget", "run_process", "search_help", "search_records", "update_record");
 
 
 
