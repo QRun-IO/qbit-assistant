@@ -15,7 +15,8 @@ new AssistantQBitConfig()
 What to know:
 
 - **A new status, `INCOMPLETE`**, for a turn and an assistant message (`assistant_turn.status`, `assistant_message.status`, and `message.end` of the stream): an answer that stopped at the output ceiling and did not go on. Until now such an answer was `COMPLETE`. The columns are text and take it as they are. A client that only knows the other statuses shows the answer and its notice.
-- **A provider row whose "max output tokens per request" is below 4,096** is read as 4,096 from now on (or as `models.mainMaxOutputTokens`, when that is lower). A row that low cut off every answer with a tool call in it. To keep a lower value on purpose, set `withMinOutputTokensPerRequest` lower, in code.
+- **A provider row whose "max output tokens per request" is below 4,096, and a model row whose "Max output tokens" is,** is read as 4,096 from now on (or as `models.mainMaxOutputTokens`, when that is lower). A row that low cut off every answer with a tool call in it. The two rows follow one rule. A model that really cannot write 4,096 tokens in one reply is then refused by its provider (the turn fails with the provider's error, which an operator sees) instead of cutting answers off silently: to use such a model, set `withMinOutputTokensPerRequest` lower, in code.
+- **The panel should know `INCOMPLETE`.** A released panel shows such an answer with its notice (what was done, what was not, "say continue"), which is enough to go on; it does not mark the answer as unfinished in any other way. Drawing the status (for example a "continue" button that sends "continue") is the panel's to add.
 - The system prompt changed (no tool definition did), so the cached request prefix changes once.
 
 ## One confirmation runs a set to its end (Unreleased, UI API extension assistant 1.11.0)

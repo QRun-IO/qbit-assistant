@@ -55,6 +55,7 @@ import com.kingsrook.qbits.assistant.model.AssistantScheduledTask;
 import com.kingsrook.qbits.assistant.model.AssistantTurn;
 import com.kingsrook.qbits.assistant.persistence.AssistantStore;
 import com.kingsrook.qbits.assistant.persistence.TranscriptRedactor;
+import com.kingsrook.qbits.assistant.provider.RegistryModelProvider;
 import com.kingsrook.qbits.assistant.scheduled.ScheduledTurn;
 import com.kingsrook.qbits.assistant.spi.AssistantModelProvider;
 import com.kingsrook.qbits.assistant.spi.CacheHint;
@@ -1485,16 +1486,13 @@ public class TurnEngine implements Runnable
     ** never below the floor the host's code sets (minOutputTokensPerRequest):
     ** a row of data cannot make replies so short that every answer with a
     ** tool call in it is cut off. A row never raises the configured ceiling.
+    ** The model's row ("Max output tokens") is applied after this one, by the
+    ** same rule (RegistryModelProvider.outputCeiling).
     *******************************************************************************/
    static Integer outputCeiling(AssistantQBitConfig config, Integer rowLimit)
    {
       Integer configured = config.getModels().getMainMaxOutputTokens();
-      if(rowLimit == null || configured == null || rowLimit >= configured)
-      {
-         return (configured);
-      }
-      Integer floor = config.getMinOutputTokensPerRequest();
-      return (Math.max(rowLimit, Math.min(configured, floor == null ? 0 : floor)));
+      return (configured == null ? null : RegistryModelProvider.outputCeiling(configured, rowLimit, config.getMinOutputTokensPerRequest()));
    }
 
 

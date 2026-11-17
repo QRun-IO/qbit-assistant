@@ -184,7 +184,9 @@ record), or comes back at the review (a set: core validates locks when it valida
   told how many steps were done, how many were cut off and not run, and to say "continue". The unfinished answer stays in the
   conversation, so "continue" goes on from it.
 - The ceiling of one reply is what the host configured in code (`models.mainMaxOutputTokens`). A provider's row may lower it, never raise
-  it, and never below `minOutputTokensPerRequest` (4,096), or below the configured ceiling when that is lower.
+  it, and never below `minOutputTokensPerRequest` (4,096), or below the configured ceiling when that is lower. The model's row ("Max
+  output tokens") follows the same rule. A model that cannot write that much is refused by its provider, visibly, instead of having every
+  answer with a tool call cut off; a host that wants such a model lowers the floor in code.
 
 ## 6. Decisions of `docs/actions-and-mcp.md` this changes
 

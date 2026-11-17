@@ -24,6 +24,7 @@ import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.model.AssistantMessage;
 import com.kingsrook.qbits.assistant.model.AssistantPendingAction;
 import com.kingsrook.qbits.assistant.model.AssistantToolCall;
+import com.kingsrook.qbits.assistant.provider.RegistryModelProvider;
 import com.kingsrook.qbits.assistant.spi.ModelMessage;
 import com.kingsrook.qbits.assistant.spi.ModelPart;
 import com.kingsrook.qbits.assistant.spi.ModelRequest;
@@ -240,6 +241,16 @@ class OutputCeilingTest extends BaseAssistantTest
       assertThat(TurnEngine.outputCeiling(host, 64000)).as("a row never raises it").isEqualTo(16000);
       assertThat(TurnEngine.outputCeiling(host, 8000)).as("a row may lower it").isEqualTo(8000);
       assertThat(TurnEngine.outputCeiling(host, 256)).as("but not below the floor").isEqualTo(4096);
+
+      ///////////////////////////////////////////////////////////////////////
+      // the model's row follows the same rule as the provider's row, and  //
+      // a small request (the administrator's connection test) stays small //
+      ///////////////////////////////////////////////////////////////////////
+      assertThat(RegistryModelProvider.outputCeiling(16000, 256, 4096)).as("a model row below the floor").isEqualTo(4096);
+      assertThat(RegistryModelProvider.outputCeiling(16000, 8000, 4096)).as("a model row above it").isEqualTo(8000);
+      assertThat(RegistryModelProvider.outputCeiling(16000, 64000, 4096)).as("a model row never raises it").isEqualTo(16000);
+      assertThat(RegistryModelProvider.outputCeiling(32, 8, 4096)).as("a request for less than the floor is not raised to it").isEqualTo(32);
+      assertThat(RegistryModelProvider.outputCeiling(16000, 256, null)).as("no floor").isEqualTo(256);
 
       host.getModels().setMainMaxOutputTokens(2000);
       assertThat(TurnEngine.outputCeiling(host, 256)).as("the floor is never above what the host configured").isEqualTo(2000);
