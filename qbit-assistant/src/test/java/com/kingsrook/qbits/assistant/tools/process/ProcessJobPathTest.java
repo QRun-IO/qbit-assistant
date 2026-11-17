@@ -67,6 +67,8 @@ class ProcessJobPathTest extends BaseAssistantTest
    private final List<UiApiCall> jobCalls = new CopyOnWriteArrayList<>();
    private final List<String>    states   = new CopyOnWriteArrayList<>();
    private final AtomicInteger   reads    = new AtomicInteger();
+   private volatile Integer      refused;
+   private volatile boolean      startsSlowly;
    private CoreUiApiGateway      core;
 
 
@@ -111,9 +113,21 @@ class ProcessJobPathTest extends BaseAssistantTest
             if(call.getPathTemplate().contains("/jobs"))
             {
                jobCalls.add(call);
+               if(refused != null)
+               {
+                  /////////////////////////////////////////////////////////////////
+                  // a person without the read permission of the jobs table: core //
+                  // refuses every jobs operation                                 //
+                  /////////////////////////////////////////////////////////////////
+                  return (new UiApiResult(refused, "{\"error\":\"Permission denied.\"}"));
+               }
                return (new UiApiResult(200, states.get(Math.min(reads.getAndIncrement(), states.size() - 1))));
             }
             if(call.getPathTemplate().equals(ProcessTools.INIT_PATH) && "backgroundSync".equals(call.getPathParams().get("processName")))
+            {
+               return (new UiApiResult(200, startsSlowly ? "{\"type\":\"JOB_STARTED\",\"processUUID\":\"p-41\",\"jobUUID\":\"j-41\"}" : DIVERTED));
+            }
+            if(call.getPathTemplate().equals(ProcessTools.STATUS_PATH) && "backgroundSync".equals(call.getPathParams().get("processName")))
             {
                return (new UiApiResult(200, DIVERTED));
             }
@@ -137,6 +151,8 @@ class ProcessJobPathTest extends BaseAssistantTest
       jobCalls.clear();
       states.clear();
       reads.set(0);
+      refused = null;
+      startsSlowly = false;
    }
 
 
@@ -217,7 +233,7 @@ class ProcessJobPathTest extends BaseAssistantTest
 
       Map<String, Object> confirmed = confirm(call(ProcessTools.RUN, Map.of("process", "backgroundSync", "recordIds", List.of("1", "2", "3"))));
       assertThat(confirmed).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED).containsEntry("outcome", "OK");
-      assertThat(String.valueOf(confirmed.get("resultSummary"))).isEqualTo("Background Sync was handed to background job 41, which is running: 1 row done.");
+      assertThat(String.valueOf(confirmed.get("resultSummary"))).isEqualTo("Background Sync was started as background job 41 and has not finished (running, 1 row done).");
       assertThat(String.valueOf(confirmed.get("message"))).contains("never say it finished");
 
       states.clear();
@@ -226,6 +242,62 @@ class ProcessJobPathTest extends BaseAssistantTest
       assertThat(status.result().getSummary()).isEqualTo("Job 41 is failed");
       assertThat(status.result().getModelContent()).contains("\"rowsFailed\":2").contains("2 posts are locked.").contains("\"percent\":50").doesNotContain("a text");
       assertThat(jobCalls).extracting(UiApiCall::operation).as("only reads").containsOnly("GET " + ProcessTools.JOB_PATH);
+   }
+
+
+
+   /*******************************************************************************
+    ** A job the person may not read (core asks for the read permission of the
+    ** jobs table on every jobs operation) is never reported as running or as
+    ** done: nothing was read of it. The card says the outcome could not be
+    ** read, that the job may be waiting to be started, and who can look. The
+    ** action is not EXECUTED.
+    *******************************************************************************/
+   @Test
+   void aJobThatCannotBeReadIsNeverReportedAsRunningOrDone() throws Exception
+   {
+      refused = 403;
+      Map<String, Object> confirmed = confirm(call(ProcessTools.RUN, Map.of("process", "backgroundSync", "recordIds", List.of("1", "2", "3"))));
+      assertThat(confirmed).containsEntry("status", AssistantPendingAction.STATUS_FAILED).containsEntry("outcome", "ERROR");
+      assertThat(String.valueOf(confirmed.get("resultSummary"))).startsWith("Background Sync was handed to background job 41, and its outcome could not be read (HTTP 403: you may not read jobs here)")
+         .contains("It may be waiting to be started").contains("Ask an administrator to look at job 41").doesNotContain("which is running").doesNotContain("has not finished")
+         .doesNotContain("finished as");
+      assertThat(String.valueOf(confirmed.get("message"))).contains("\"status\":\"UNKNOWN\"").contains("Never say it is running");
+
+      refused = null;
+      jobCalls.clear();
+      states.add("{\"jobId\":41,\"status\":\"SOMETHING_NEW\"}");
+      Map<String, Object> unknown = confirm(call(ProcessTools.RUN, Map.of("process", "backgroundSync", "recordIds", List.of("1", "2", "3"))));
+      assertThat(unknown).as("a state this version does not know").containsEntry("status", AssistantPendingAction.STATUS_FAILED);
+      assertThat(String.valueOf(unknown.get("resultSummary"))).contains("its outcome could not be read");
+   }
+
+
+
+   /*******************************************************************************
+    ** get_run_status reads. A run whose step went to the background and then
+    ** became a job that waits is reported, on a status check, as a job that
+    ** waits: the check cancels nothing.
+    *******************************************************************************/
+   @Test
+   void aStatusCheckCancelsNothing() throws Exception
+   {
+      for(ToolFamily family : RuntimeInternals.ownToolFamilies(config.getRuntime()))
+      {
+         if(family instanceof ProcessToolFamily processes)
+         {
+            processes.processTools().setWaitMillis(0);
+         }
+      }
+      startsSlowly = true;
+      states.add(job("AWAITING_CONFIRMATION", 0, 0, null));
+      Map<String, Object> confirmed = confirm(call(ProcessTools.RUN, Map.of("process", "backgroundSync", "recordIds", List.of("1", "2", "3"))));
+      assertThat(String.valueOf(confirmed.get("resultSummary"))).startsWith("Background Sync was started and has not finished (run ");
+      String run = String.valueOf(confirmed.get("resultSummary")).replaceAll("(?s).*\\(run ([0-9a-f]+)\\).*", "$1");
+
+      ToolCallOutcome status = call(ProcessTools.STATUS, Map.of("run", run));
+      assertThat(status.result().getSummary()).contains("waits on its job record").doesNotContain("was cancelled");
+      assertThat(jobCalls).extracting(UiApiCall::operation).as("read, and nothing else").containsExactly("GET " + ProcessTools.JOB_PATH);
    }
 
 

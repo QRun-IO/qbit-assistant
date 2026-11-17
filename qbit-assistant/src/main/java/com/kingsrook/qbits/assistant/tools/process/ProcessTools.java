@@ -71,11 +71,16 @@ import com.kingsrook.qqq.backend.core.model.actions.tables.query.QQueryFilter;
 import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldType;
+import com.kingsrook.qqq.backend.core.model.metadata.processes.ProcessStepFlow;
+import com.kingsrook.qqq.backend.core.model.metadata.processes.QBackendStepMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.processes.QComponentType;
 import com.kingsrook.qqq.backend.core.model.metadata.processes.QFrontendComponentMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.processes.QFrontendStepMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.processes.QProcessMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.tables.QTableMetaData;
+import com.kingsrook.qqq.backend.core.processes.implementations.etl.streamedwithfrontend.StreamedETLExecuteStep;
+import com.kingsrook.qqq.backend.core.processes.implementations.etl.streamedwithfrontend.StreamedETLValidateStep;
+import com.kingsrook.qqq.backend.core.processes.implementations.etl.streamedwithfrontend.StreamedETLWithFrontendProcess;
 import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 import com.kingsrook.qqq.backend.core.utils.StringUtils;
 import com.kingsrook.qqq.backend.core.utils.ValueUtils;
@@ -194,11 +199,12 @@ public class ProcessTools
    static final String PATH_INTERACTIVE = "interactive";
 
    ///////////////////////////////////////////////////////////////////////////
-   // what a card of this version shows: every screen's text and every      //
-   // input with the value it will have. A stored proposal that does not    //
-   // say so was made before that, and is proposed again, never run         //
+   // what a card of this version shows, and keeps a record of: for each    //
+   // screen it displayed, its texts and its inputs with the value shown.   //
+   // A stored proposal without that record was made before, and is         //
+   // proposed again, never run                                             //
    ///////////////////////////////////////////////////////////////////////////
-   static final int COVERS = 2;
+   static final int COVERS = 3;
 
    public static final int MAX_RECORD_IDS    = 500;
    public static final int MAX_BEFORE_SAMPLE = 20;
@@ -307,6 +313,18 @@ public class ProcessTools
       private boolean                   validated;
       private boolean                   reviewAgain;
       private String                    differs;
+
+      ///////////////////////////////////////////////////////////////////////
+      // card: what the card the person confirmed displayed, by screen: its //
+      //    texts, and its inputs with the value shown for each (the plan's //
+      //    "screens"). A screen is passed only against this record.        //
+      // changedScreens, changedFields: what the process said, while it ran, //
+      //    its screens and fields now are (processMetaDataAdjustment), as   //
+      //    it said it last.                                                 //
+      ///////////////////////////////////////////////////////////////////////
+      private Map<String, Object>              card           = Map.of();
+      private Map<String, Map<String, Object>> changedScreens = Map.of();
+      private Set<String>                      changedFields  = Set.of();
 
 
 
@@ -489,7 +507,7 @@ public class ProcessTools
          + "For the same change to several records of one table (delete them, or set the same values on them), use the table's own bulk action from list_processes "
          + "(named <table>.bulkDelete or <table>.bulkEdit) with all of the records in ONE call: one card for the whole set, never one card per record.", run));
 
-      byName.put(STATUS, tool(STATUS, "Report where a run stands: a run that was still working or stopped for the user (pass run), or a background job (pass jobId). It changes nothing.",
+      byName.put(STATUS, tool(STATUS, "Report where a run stands: a run that was still working or stopped for the user (pass run), or a background job (pass jobId). It reads only: it starts, steps and cancels nothing.",
          AiJsonSchema.object(AiJsonSchema.properties("run", AiJsonSchema.string("The run reference from a run_process result."), "jobId", AiJsonSchema.integer("The id of a background job.")), List.of())));
       return (new ArrayList<>(byName.values()));
    }
@@ -926,12 +944,15 @@ public class ProcessTools
       List<Map<String, Object>> defaults = new ArrayList<>();
       List<String>              shows    = new ArrayList<>();
       List<String>              asks     = new ArrayList<>();
+      Map<String, Object>       shown    = new LinkedHashMap<>();
       boolean                   reviews  = false;
       for(Map<String, Object> step : screens)
       {
          QFrontendStepMetaData screen = process.getFrontendStep(string(step.get("name")));
+         List<String>          texts  = new ArrayList<>();
          for(String text : helpTexts(screen))
          {
+            texts.add(cardText(text));
             card.add(line("says", "Says", cardText(text)));
          }
          reviews |= ProcessRunnability.has(screen, QComponentType.VALIDATION_REVIEW_SCREEN);
@@ -939,8 +960,23 @@ public class ProcessTools
          {
             shows.add("\"" + step.get("label") + "\"");
          }
+
+         ////////////////////////////////////////////////////////////////////
+         // the record of what the card displays of this screen: a screen   //
+         // is passed for the person only against it, never on an          //
+         // assumption of what a card shows                                 //
+         ////////////////////////////////////////////////////////////////////
+         Map<String, Object> shownFields = new LinkedHashMap<>();
+         List<String>        shownEmpty  = new ArrayList<>();
+         Map<String, Object> shownScreen = new LinkedHashMap<>();
+         shownScreen.put("shown", true);
+         shownScreen.put("texts", texts);
+         shownScreen.put("fields", shownFields);
+         shownScreen.put("empty", shownEmpty);
+         shown.put(string(step.get("name")), shownScreen);
          if(ProcessRunnability.has(screen, QComponentType.BULK_EDIT_FORM))
          {
+            shownScreen.put("fieldsToChange", true);
             continue;
          }
          for(Map<String, Object> field : usable(process, table, screen, list(step.get("formFields"))))
@@ -948,15 +984,24 @@ public class ProcessTools
             String fieldName = String.valueOf(field.get("name"));
             if(values.containsKey(fieldName))
             {
-               continue;
+               shownFields.put(fieldName, String.valueOf(values.get(fieldName)));
             }
-            if(field.get("defaultValue") != null)
+            else if(field.get("defaultValue") != null)
             {
+               shownFields.put(fieldName, String.valueOf(field.get("defaultValue")));
                defaults.add(line(fieldName, String.valueOf(field.get("label")), field.get("defaultValue") + " (its default)"));
             }
-            else if(Boolean.TRUE.equals(field.get("isRequired")) && !ProcessRunnability.isFirstStep(process, string(step.get("name"))))
+            else if(Boolean.TRUE.equals(field.get("isRequired")))
             {
-               asks.add(String.valueOf(field.get("label")));
+               if(!ProcessRunnability.isFirstStep(process, string(step.get("name"))))
+               {
+                  asks.add(String.valueOf(field.get("label")));
+               }
+            }
+            else
+            {
+               shownEmpty.add(fieldName);
+               defaults.add(line(fieldName, String.valueOf(field.get("label")), "(left empty)"));
             }
          }
       }
@@ -1005,6 +1050,7 @@ public class ProcessTools
          plan.put("records", named);
       }
       plan.put("covers", COVERS);
+      plan.put("screens", shown);
       plan.put("path", PATH_INTERACTIVE);
       plan.put("card", card);
 
@@ -1429,6 +1475,7 @@ public class ProcessTools
       {
          run.values = new LinkedHashMap<>(values);
          run.count = count;
+         run.card = map(plan.get("screens"));
          advance(call, run, map(response.json()), true, waitMillis);
       }
    }
@@ -1549,10 +1596,11 @@ public class ProcessTools
 
          String                next   = string(response.get("nextStep"));
          Map<String, Object>   state  = map(response.get("values"));
-         QFrontendStepMetaData screen = next == null ? null : process.getFrontendStep(next);
+         QFrontendStepMetaData screen = next == null || !(process.getStep(next) instanceof QFrontendStepMetaData) ? null : process.getFrontendStep(next);
+         noteChanges(run, map(response.get("processMetaDataAdjustment")));
          if(next == null || (screen != null && (ProcessRunnability.isLastStep(process, next) || ProcessRunnability.has(screen, QComponentType.PROCESS_SUMMARY_RESULTS))))
          {
-            ended(call, run, state, deadline);
+            ended(call, run, state, deadline, mayStep);
             return;
          }
          if(screen == null || screen.getComponents() != null && screen.getComponents().stream().anyMatch(component -> !ProcessRunnability.DRIVABLE.contains(component.getType())))
@@ -1565,6 +1613,21 @@ public class ProcessTools
          run.shown = List.of();
          run.cannotShow = null;
          run.differs = null;
+
+         ////////////////////////////////////////////////////////////////////
+         // a screen the process changed while it ran is not the screen the //
+         // application's metadata describes: what it shows now cannot be   //
+         // known here, so it is neither passed nor put on a card           //
+         ////////////////////////////////////////////////////////////////////
+         String changed = changedWhileRunning(screen, run);
+         if(changed != null)
+         {
+            run.cannotShow = "a screen the process changed while it ran";
+            run.differs = changed;
+            keep(run, State.WAITING, next);
+            stopped(call, run);
+            return;
+         }
          Map<String, Object> answerValues;
          if(ProcessRunnability.has(screen, QComponentType.VALIDATION_REVIEW_SCREEN))
          {
@@ -1584,6 +1647,12 @@ public class ProcessTools
                stopped(call, run);
                return;
             }
+            ////////////////////////////////////////////////////////////////////
+            // "validate first" is only ever answered for core's own streamed  //
+            // process, whose validate step stores nothing and comes back to   //
+            // this review (reviewDiffers). The lines it then has are judged   //
+            // before anything goes on                                         //
+            ////////////////////////////////////////////////////////////////////
             run.validated |= differs != null;
             answerValues = new LinkedHashMap<>();
             answerValues.put("doFullValidation", differs != null);
@@ -1639,16 +1708,26 @@ public class ProcessTools
     ** not: null when it shows nothing more, so it may be passed for them; else
     ** what it shows, in words.
     **
-    ** The card showed every screen's text and every input of every form with
-    ** the value it will have (given, or the field's default). So a screen
-    ** differs when it says more than a card shows (a text longer than
-    ** MAX_CARD_TEXT), when it lets the person read values or lists records (not
-    ** known when the card was made), when the process now has another value for one
-    ** of its inputs than the card showed (a step computed it), or when it
-    ** holds a value in a field the assistant cannot set. A form of fields to
-    ** change is the card's own only where nothing else can have filled it: the
-    ** step a run starts at, or the first screen of a table's own bulk edit
-    ** (of whose fields only the ones the card names are applied).
+    ** It is decided against the record of what the card displayed (the plan's
+    ** "screens": for each screen on the card, its texts, its inputs with the
+    ** value shown for each, and the inputs shown as left empty), never against
+    ** an assumption of what a card shows. A screen with something to show is passed only when:
+    ** - it is on that record. A screen the process reaches that the card did
+    **   not display (a step outside the process's list, such as an optional
+    **   step) is not;
+    ** - it says exactly the texts the card displayed for it;
+    ** - it has no values to read and lists no records (they did not exist
+    **   when the card was made);
+    ** - every one of its inputs is on the record, and the value the process
+    **   has for it now (or its default) is the value the card showed for it
+    **   (an input shown as left empty must be empty);
+    ** - a form of fields to change is the card's own only where nothing else
+    **   can have filled it: the step a run starts at, or the first screen of
+    **   a table's own bulk edit (of whose fields only the ones the card names
+    **   are applied).
+    ** In a process whose steps are a state machine the order of the screens
+    ** is the process's to choose as it runs: no screen with something to show
+    ** is passed there.
     *******************************************************************************/
    private String screenDiffers(QProcessMetaData process, QTableMetaData table, QFrontendStepMetaData screen, Map<String, Object> state, Run run)
    {
@@ -1656,9 +1735,22 @@ public class ProcessTools
       {
          return (null);
       }
+      if(process.getStepFlow() == ProcessStepFlow.STATE_MACHINE)
+      {
+         return ("The process chooses its screens as it runs.");
+      }
+      if(!(run.card.get(screen.getName()) instanceof Map<?, ?> onCard))
+      {
+         return ("This screen was not on the card.");
+      }
+      List<String> texts = helpTexts(screen).stream().map(ProcessTools::cardText).toList();
       if(helpTexts(screen).stream().anyMatch(text -> !cardText(text).equals(text.replaceAll("\\s+", " ").strip())))
       {
          return ("It says more than a card shows.");
+      }
+      if(!texts.equals(list(onCard.get("texts")).stream().map(String::valueOf).toList()))
+      {
+         return ("It says something the card did not.");
       }
       if(!fieldsOf(screen.getViewFields()).isEmpty())
       {
@@ -1671,24 +1763,23 @@ public class ProcessTools
       if(ProcessRunnability.has(screen, QComponentType.BULK_EDIT_FORM))
       {
          List<QFrontendStepMetaData> screens = ProcessRunnability.frontendSteps(process);
-         boolean own = ProcessRunnability.isFirstStep(process, screen.getName())
-            || (ProcessRunnability.isTableBulkAction(process) && screens.get(0).getName().equals(screen.getName()));
+         boolean own = Boolean.TRUE.equals(onCard.get("fieldsToChange")) && (ProcessRunnability.isFirstStep(process, screen.getName())
+            || (ProcessRunnability.isTableBulkAction(process) && screens.get(0).getName().equals(screen.getName())));
          return (own ? null : "It is a form of fields to change, after a step that may have filled it.");
       }
-      Set<String> reserved = ProcessControlNames.of(process);
+      Map<String, Object> shownFields = map(onCard.get("fields"));
+      List<Object>        shownEmpty  = list(onCard.get("empty"));
       for(QFieldMetaData field : fieldsOf(screen.getFormFields()))
       {
-         Object now = state.get(field.getName());
-         if(now == null || !StringUtils.hasContent(String.valueOf(now)) || hidden(table, screen, field.getName()))
+         if(!shownFields.containsKey(field.getName()) && !shownEmpty.contains(field.getName()))
          {
-            continue;
+            return ("\"" + label(field) + "\" was not on the card.");
          }
-         if(reserved.contains(field.getName()))
-         {
-            return ("\"" + label(field) + "\" has a value, and the assistant cannot set or show that field.");
-         }
-         Object onCard = run.values.containsKey(field.getName()) ? run.values.get(field.getName()) : field.getDefaultValue();
-         if(!sameValue(now, onCard))
+         Object now     = state.get(field.getName()) != null && StringUtils.hasContent(String.valueOf(state.get(field.getName()))) ? state.get(field.getName()) : field.getDefaultValue();
+         Object shown   = shownFields.get(field.getName());
+         boolean empty  = now == null || !StringUtils.hasContent(String.valueOf(now));
+         boolean nothing = shown == null || !StringUtils.hasContent(String.valueOf(shown));
+         if(empty != nothing || (!empty && !sameValue(now, shown)))
          {
             return ("\"" + label(field) + "\" has a value the card did not show.");
          }
@@ -1699,24 +1790,141 @@ public class ProcessTools
 
 
    /*******************************************************************************
+    ** Keep what a response says the process's screens and fields now are (its
+    ** processMetaDataAdjustment): a process can replace its list of screens,
+    ** with screens of its own making, and the definition of a field, while it
+    ** runs. What it said last stands.
+    *******************************************************************************/
+   private static void noteChanges(Run run, Map<String, Object> adjustment)
+   {
+      if(adjustment.get("updatedFrontendStepList") instanceof List<?> steps)
+      {
+         Map<String, Map<String, Object>> changed = new LinkedHashMap<>();
+         for(Object step : steps)
+         {
+            changed.put(String.valueOf(map(step).get("name")), map(step));
+         }
+         run.changedScreens = changed;
+      }
+      if(adjustment.get("updatedFields") instanceof Map<?, ?> fields && !fields.isEmpty())
+      {
+         Set<String> names = new LinkedHashSet<>(run.changedFields);
+         fields.keySet().forEach(name -> names.add(String.valueOf(name)));
+         run.changedFields = names;
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether the process changed a screen while it ran so that it is no
+    ** longer the screen the application's metadata describes: null when it is
+    ** that screen still (or shows less of it), else why not, in words.
+    **
+    ** Everything this class says of a screen (on a card, and when it decides
+    ** whether to pass it) is read from the application's metadata. A screen
+    ** the process replaced by one with other components, another text, a
+    ** field the metadata does not have or another default or requirement for
+    ** one, and a screen one of whose fields the process redefined, is not that
+    ** screen: it is not passed, and it is not put on a card either.
+    *******************************************************************************/
+   private static String changedWhileRunning(QFrontendStepMetaData screen, Run run)
+   {
+      for(List<QFieldMetaData> fields : List.of(fieldsOf(screen.getFormFields()), fieldsOf(screen.getViewFields()), fieldsOf(screen.getRecordListFields())))
+      {
+         for(QFieldMetaData field : fields)
+         {
+            if(run.changedFields.contains(field.getName()))
+            {
+               return ("The process changed \"" + label(field) + "\" on this screen while it ran.");
+            }
+         }
+      }
+      Map<String, Object> now = run.changedScreens.get(screen.getName());
+      if(now == null)
+      {
+         return (null);
+      }
+      List<String> components = screen.getComponents() == null ? List.of() : screen.getComponents().stream().map(component -> String.valueOf(component.getType())).toList();
+      List<String> texts      = new ArrayList<>();
+      List<String> nowTypes   = new ArrayList<>();
+      for(Object item : list(now.get("components")))
+      {
+         nowTypes.add(String.valueOf(map(item).get("type")));
+         Object text = map(map(item).get("values")).get("text");
+         if(String.valueOf(QComponentType.HELP_TEXT).equals(String.valueOf(map(item).get("type"))) && text != null && StringUtils.hasContent(String.valueOf(text)))
+         {
+            texts.add(String.valueOf(text));
+         }
+      }
+      boolean same = components.equals(nowTypes) && helpTexts(screen).equals(texts)
+         && subset(list(now.get("formFields")), fieldsOf(screen.getFormFields()), true)
+         && subset(list(now.get("viewFields")), fieldsOf(screen.getViewFields()), false)
+         && subset(list(now.get("recordListFields")), fieldsOf(screen.getRecordListFields()), false);
+      return (same ? null : "The process changed this screen while it ran.");
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether the fields a process says a screen now has are fields the
+    ** application's metadata has for that screen (and, for inputs, with the
+    ** same default and the same requirement).
+    *******************************************************************************/
+   private static boolean subset(List<Object> now, List<QFieldMetaData> declared, boolean inputs)
+   {
+      Map<String, QFieldMetaData> byName = new LinkedHashMap<>();
+      declared.forEach(field -> byName.put(field.getName(), field));
+      for(Object item : now)
+      {
+         QFieldMetaData field = byName.get(String.valueOf(map(item).get("name")));
+         if(field == null)
+         {
+            return (false);
+         }
+         if(inputs && (!Objects.equals(Objects.toString(map(item).get("defaultValue"), null), Objects.toString(field.getDefaultValue(), null))
+            || Boolean.TRUE.equals(map(item).get("isRequired")) != field.getIsRequired()))
+         {
+            return (false);
+         }
+      }
+      return (true);
+   }
+
+
+
+   /*******************************************************************************
     ** Whether a review says something the person's card did not: null when it
     ** says the same, so it may be passed for them; {@link #VALIDATE_FIRST}
-    ** when every record must be validated before that can be known; else what
+    ** when every record is to be validated before that can be known; else what
     ** differs, in words (empty when the card simply named no records to
     ** compare with, which is a review the person reads).
     **
-    ** The same means: the process counts exactly as many records as the card,
-    ** and (once every record was validated, where the process can) every one
-    ** of them is fine: no line with a warning or an error, and the lines that
-    ** are fine count all of them. A line that only informs is the card's own
-    ** for a table's bulk edit or bulk delete (it repeats the values of the
-    ** card); for any other process it is something the card did not say.
+    ** The order matters, and holds for every shape of process:
+    ** 1. the process counts exactly as many records as the card;
+    ** 2. the lines the review has NOW are judged: a warning or an error stops
+    **    the run here, before any step is answered. A line that only informs
+    **    is the card's own for a table's bulk edit or bulk delete (it repeats
+    **    the values of the card); for any other process it is something the
+    **    card did not say;
+    ** 3. only then, and only for core's own streamed process (whose validate
+    **    step stores nothing and comes back to this review:
+    **    {@link #validatesWithoutStoring}), every record is validated first.
+    **    For no other process is the review answered with "validate": what
+    **    its next step does is not known, and it can be the one that stores;
+    ** 4. the review is passed only on evidence: lines that are fine and count
+    **    all of the card's records. A review with no lines says nothing of
+    **    what will happen to the records, and is the person's to read.
     *******************************************************************************/
    private static String reviewDiffers(QProcessMetaData process, Run run, Map<String, Object> state)
    {
       if(run.count == null || run.reviewAgain)
       {
          return ("");
+      }
+      if(process.getStepFlow() == ProcessStepFlow.STATE_MACHINE)
+      {
+         return ("The process chooses its steps as it runs.");
       }
       Integer counted = ValueUtils.getValueAsInteger(state.get("recordCount"));
       if(counted == null)
@@ -1726,11 +1934,6 @@ public class ProcessTools
       if(!counted.equals(run.count))
       {
          return ("The process counts " + counted + " records; the card counted " + run.count + ".");
-      }
-      boolean validated = Boolean.TRUE.equals(ValueUtils.getValueAsBoolean(state.get("doFullValidation")));
-      if(!validated && !run.validated && !Boolean.FALSE.equals(ValueUtils.getValueAsBoolean(state.get("supportsFullValidation"))))
-      {
-         return (VALIDATE_FIRST);
       }
       List<Object> lines = list(state.get("validationSummary"));
       int          fine  = 0;
@@ -1755,11 +1958,50 @@ public class ProcessTools
             return ("The review has " + ("WARNING".equals(status) ? "a warning" : "an error") + (count == null ? "" : " for " + count + (count == 1 ? " record" : " records")) + ".");
          }
       }
-      if((validated || !lines.isEmpty()) && fine != run.count)
+      boolean validated = run.validated || Boolean.TRUE.equals(ValueUtils.getValueAsBoolean(state.get("doFullValidation")));
+      if(!validated && validatesWithoutStoring(process) && !Boolean.FALSE.equals(ValueUtils.getValueAsBoolean(state.get("supportsFullValidation"))))
+      {
+         return (VALIDATE_FIRST);
+      }
+      if(lines.isEmpty())
+      {
+         return ("The review does not say what will happen to the records.");
+      }
+      if(fine != run.count)
       {
          return ("The review finds " + fine + " of the " + run.count + " records fine to go on with.");
       }
       return (null);
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether answering a process's review with "validate every record first"
+    ** is known to store nothing and to come back to the review: only core's
+    ** own streamed process, by the steps it is made of (its review, then its
+    ** validate step, then its execute step, each core's own code). In any
+    ** other process the step after the review is the process's own, and may
+    ** be the one that stores.
+    *******************************************************************************/
+   static boolean validatesWithoutStoring(QProcessMetaData process)
+   {
+      List<String> names = process.getStepList() == null ? List.of() : process.getStepList().stream().map(step -> step.getName()).toList();
+      int          at    = names.indexOf(StreamedETLWithFrontendProcess.STEP_NAME_REVIEW);
+      return (at >= 0 && names.size() > at + 2
+         && names.get(at + 1).equals(StreamedETLWithFrontendProcess.STEP_NAME_VALIDATE) && names.get(at + 2).equals(StreamedETLWithFrontendProcess.STEP_NAME_EXECUTE)
+         && runs(process, StreamedETLWithFrontendProcess.STEP_NAME_VALIDATE, StreamedETLValidateStep.class) && runs(process, StreamedETLWithFrontendProcess.STEP_NAME_EXECUTE, StreamedETLExecuteStep.class)
+         && process.getStep(StreamedETLWithFrontendProcess.STEP_NAME_REVIEW) instanceof QFrontendStepMetaData review && ProcessRunnability.has(review, QComponentType.VALIDATION_REVIEW_SCREEN));
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether a step of a process is a backend step that runs a given class.
+    *******************************************************************************/
+   private static boolean runs(QProcessMetaData process, String stepName, Class<?> code)
+   {
+      return (process.getStep(stepName) instanceof QBackendStepMetaData step && step.getCode() != null && code.getName().equals(step.getCode().getName()));
    }
 
 
@@ -2006,13 +2248,13 @@ public class ProcessTools
     ** names in tables the assistant may read. A run whose work the application
     ** handed to a background job has that job's outcome ({@link #job}).
     *******************************************************************************/
-   private void ended(Call call, Run run, Map<String, Object> state, long deadline) throws QException
+   private void ended(Call call, Run run, Map<String, Object> state, long deadline, boolean mayAct) throws QException
    {
       runs.remove(run.id);
       Long jobId = state.get("durableJobId") == null ? null : ValueUtils.getValueAsLong(state.get("durableJobId"));
       if(jobId != null)
       {
-         job(call, run, jobId, deadline);
+         job(call, run, jobId, deadline, mayAct);
          return;
       }
       List<Object> results = new ArrayList<>();
@@ -2105,23 +2347,36 @@ public class ProcessTools
     ** and what is told is what the application shows its owner: where it
     ** stands, the rows done and failed, and why rows failed.
     **
+    ** Nothing is ever said of a job that was not read. A job the application
+    ** will not let the person read (core asks for the jobs table's read
+    ** permission), one it does not answer for, and one in a state this class
+    ** does not know, is reported as exactly that: its outcome could not be
+    ** read, it may be waiting to be started, and who can look. Never as
+    ** running, and never as done.
+    **
     ** The assistant starts no job. One the application created waiting (it
     ** does not let a job that came through the assistant start by itself:
     ** core's assistantAutoStartMaxRows) is not what the person confirmed, and
     ** left waiting it would count against the jobs the application lets the
     ** assistant have for them. It is cancelled, as the person, and the run is
     ** reported as not done: the card never says "done" for work that waits.
+    **
+    ** @param mayAct false for a status check, which reads: it reports a job
+    **               that waits as waiting, and cancels nothing
     *******************************************************************************/
-   private void job(Call call, Run run, Long jobId, long deadline) throws QException
+   private void job(Call call, Run run, Long jobId, long deadline, boolean mayAct) throws QException
    {
       String href = AiLinkBuilder.recordHref(DurableJobsTables.TABLE_JOB, jobId);
       call.result.getRecordRefs().add(new AiRecordRef().withTableName(DurableJobsTables.TABLE_JOB).withTableLabel("Job").withId(jobId).withLabel("Job " + jobId).withHref(href));
-      Map<String, Object> job = Map.of();
+      Map<String, Object> job     = Map.of();
+      Integer             refused = null;
       while(call.context.gateway().isInvocable("GET", JOB_PATH))
       {
          UiApiResult response = call.invoke(new UiApiCall("GET", JOB_PATH).withPathParam("jobId", String.valueOf(jobId)));
          if(!response.isSuccess())
          {
+            job = Map.of();
+            refused = response.status();
             break;
          }
          job = map(response.json());
@@ -2132,7 +2387,7 @@ public class ProcessTools
       }
 
       Map<String, Object> out    = jobData(call, jobId, job);
-      String              status = string(job.get("status")) == null ? "RUNNING" : String.valueOf(job.get("status"));
+      String              status = string(job.get("status")) == null ? "" : String.valueOf(job.get("status"));
       Number              done   = job.get("rowsDone") instanceof Number number ? number : null;
       Number              failed = job.get("rowsFailed") instanceof Number number ? number : null;
       String              rows   = done == null ? "" : ": " + done + (done.intValue() == 1 ? " row" : " rows") + " done" + (failed == null || failed.intValue() == 0 ? "" : ", " + failed + " failed");
@@ -2163,10 +2418,11 @@ public class ProcessTools
             // confirmed, and one left waiting counts against the jobs the //
             // application lets the assistant have for them: it is         //
             // cancelled (the one job control core allows this channel,    //
-            // and only its owner), and the run is reported as not done    //
+            // and only its owner), and the run is reported as not done.   //
+            // A status check cancels nothing: it says the job waits       //
             /////////////////////////////////////////////////////////////////
             boolean cancelled = false;
-            if(call.context.gateway().isInvocable("POST", JOB_CANCEL_PATH))
+            if(mayAct && call.context.gateway().isInvocable("POST", JOB_CANCEL_PATH))
             {
                cancelled = call.invoke(new UiApiCall("POST", JOB_CANCEL_PATH).withPathParam("jobId", String.valueOf(jobId))).isSuccess();
             }
@@ -2178,10 +2434,26 @@ public class ProcessTools
                : "The job (" + jobId + ") waits on its job record, where its owner can start or cancel it; nothing has changed.")
                + " An administrator can allow such jobs to start, or you can run " + run.label + " in the application.";
          }
+         case "QUEUED", "PLANNING", "RUNNING", "PAUSING", "PAUSED", "CANCELLING", "NEEDS_REVIEW" ->
+         {
+            out.put("next", "The job has not ended. Call get_run_status with jobId to see how it ends; tell the user it was started as a background job of theirs and has not finished, "
+               + "and never say it finished.");
+            summary = run.label + " was started as background job " + jobId + " and has not finished (" + status.toLowerCase(Locale.ROOT).replace('_', ' ') + rows.replace(": ", ", ") + ").";
+         }
          default ->
          {
-            out.put("next", "The job has not ended. Call get_run_status with jobId to see how it ends; tell the user it is a background job of theirs, and never say it finished.");
-            summary = run.label + " was handed to background job " + jobId + ", which is " + status.toLowerCase(Locale.ROOT).replace('_', ' ') + rows + ".";
+            /////////////////////////////////////////////////////////////////
+            // the job was not read, or is in a state this class does not  //
+            // know: nothing is said of it but that                        //
+            /////////////////////////////////////////////////////////////////
+            outcome = AiToolOutcome.ERROR;
+            out.put("status", "UNKNOWN");
+            out.put("next", "The outcome is not known. Tell the user plainly that the work was handed to a background job whose state the assistant could not read, that it may be waiting to be "
+               + "started, and that nothing can be said of whether anything changed. Never say it is running, and never say it finished.");
+            summary = run.label + " was handed to background job " + jobId + ", and its outcome could not be read"
+               + (refused == null ? "" : " (HTTP " + refused + (refused == 401 || refused == 403 ? ": you may not read jobs here" : "") + ")")
+               + ". It may be waiting to be started, running or ended; the assistant did not start or cancel it. Ask an administrator to look at job " + jobId
+               + ", or check the records it was to change.";
          }
       }
       out.put("process", run.processName);
@@ -2231,8 +2503,9 @@ public class ProcessTools
          case RUNNING ->
          {
             out.put("status", "RUNNING");
-            out.put("next", "The run is still working on the server. Call get_run_status with this run to see where it stands; tell the user it is running.");
-            summary = run.label + " is still running (run " + run.id + ").";
+            out.put("next", "The run was started and has not finished: it is still working on the server. Call get_run_status with this run to see how it ends; "
+               + "tell the user it was started and is not finished, and never say it is done.");
+            summary = run.label + " was started and has not finished (run " + run.id + "). How it ends is not on this card: ask for its status.";
          }
          case REVIEW ->
          {
@@ -2795,7 +3068,12 @@ public class ProcessTools
       {
          throw (AiToolException.invalidInput("Nothing was proposed: the records changed while they were read (" + count + " counted, " + byId.size() + " found). Propose the run again."));
       }
-      List<String> order = hasIds ? named : new ArrayList<>(byId.keySet());
+      ///////////////////////////////////////////////////////////////////////
+      // in the order the application returned them, also when they were   //
+      // named: which few of a set a card names first is not the model's   //
+      // to choose                                                         //
+      ///////////////////////////////////////////////////////////////////////
+      List<String> order = new ArrayList<>(byId.keySet());
 
       List<String>              labels  = new ArrayList<>();
       List<Map<String, Object>> sample  = new ArrayList<>();
