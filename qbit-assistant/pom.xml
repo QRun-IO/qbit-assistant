@@ -31,6 +31,12 @@
    <description>In-app AI assistant QBit for QQQ: conversations, turn engine, SSE routes, budgets and provider registry</description>
    <url>https://github.com/QRun-IO/qbit-assistant</url>
 
+   <properties>
+      <!-- what JaCoCo's agent adds to; empty when coverage is skipped, so that the -->
+      <!-- executions below that add a JVM option of their own still have a value  -->
+      <argLine></argLine>
+   </properties>
+
    <dependencies>
       <dependency>
          <groupId>com.kingsrook.qbits</groupId>
@@ -152,6 +158,44 @@
                <excludedGroups>${test.excludedGroups}</excludedGroups>
                <redirectTestOutputToFile>true</redirectTestOutputToFile>
             </configuration>
+            <executions>
+               <!-- a server with one or two processors: tool calls are virtual threads, and a  -->
+               <!-- monitor held across a wait for another one leaves no carrier thread for it. -->
+               <!-- FewProcessorsTest runs again in a JVM that has that few (it fails there, by -->
+               <!-- waiting out a time limit, if such a wait comes back).                      -->
+               <execution>
+                  <id>one-processor</id>
+                  <goals>
+                     <goal>test</goal>
+                  </goals>
+                  <configuration>
+                     <argLine>@{argLine} -XX:ActiveProcessorCount=1</argLine>
+                     <includes>
+                        <include>**/FewProcessorsTest.java</include>
+                     </includes>
+                     <reportNameSuffix>one-processor</reportNameSuffix>
+                     <systemPropertyVariables>
+                        <assistant.fewProcessors>1</assistant.fewProcessors>
+                     </systemPropertyVariables>
+                  </configuration>
+               </execution>
+               <execution>
+                  <id>two-processors</id>
+                  <goals>
+                     <goal>test</goal>
+                  </goals>
+                  <configuration>
+                     <argLine>@{argLine} -XX:ActiveProcessorCount=2</argLine>
+                     <includes>
+                        <include>**/FewProcessorsTest.java</include>
+                     </includes>
+                     <reportNameSuffix>two-processors</reportNameSuffix>
+                     <systemPropertyVariables>
+                        <assistant.fewProcessors>2</assistant.fewProcessors>
+                     </systemPropertyVariables>
+                  </configuration>
+               </execution>
+            </executions>
          </plugin>
          <plugin>
             <!-- the eval fixture and harness are reused by provider-module live evals: -->
