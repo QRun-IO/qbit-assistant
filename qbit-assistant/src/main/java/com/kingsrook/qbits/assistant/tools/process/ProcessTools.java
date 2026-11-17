@@ -1637,8 +1637,30 @@ public class ProcessTools
             // validated first where the process can, so that is known        //
             ////////////////////////////////////////////////////////////////////
             String differs = mayStep ? reviewDiffers(process, run, state) : "";
+            if(mayStep && (differs == null || VALIDATE_FIRST.equals(differs)))
+            {
+               /////////////////////////////////////////////////////////////////
+               // a review is a screen too. What it has of its own (a text,   //
+               // an input with its value, a value to read, records it lists) //
+               // is passed only against the record of what the card          //
+               // displayed, like any other screen, and before any step is    //
+               // answered: a count and lines that agree say nothing of an    //
+               // option the process changed, or of a value the card never had //
+               /////////////////////////////////////////////////////////////////
+               String own = screenDiffers(process, table, screen, state, run, true);
+               differs = own == null ? differs : own;
+            }
             if(differs != null && !VALIDATE_FIRST.equals(differs))
             {
+               if(shows(screen))
+               {
+                  ///////////////////////////////////////////////////////////////
+                  // the card the run comes back with shows what the review    //
+                  // shows now: its inputs with the values the process has,    //
+                  // and its values to read                                    //
+                  ///////////////////////////////////////////////////////////////
+                  show(call, run, process, screen, state);
+               }
                run.review = call.clean(review(state));
                run.canValidateFully = !Boolean.FALSE.equals(ValueUtils.getValueAsBoolean(state.get("supportsFullValidation"))) && !Boolean.TRUE.equals(ValueUtils.getValueAsBoolean(state.get("doFullValidation")));
                run.differs = differs.isEmpty() ? null : differs;
@@ -1654,7 +1676,7 @@ public class ProcessTools
             // before anything goes on                                         //
             ////////////////////////////////////////////////////////////////////
             run.validated |= differs != null;
-            answerValues = new LinkedHashMap<>();
+            answerValues = valuesFor(screen, run.values);
             answerValues.put("doFullValidation", differs != null);
          }
          else
@@ -1668,7 +1690,7 @@ public class ProcessTools
                   missing.add(field.getName());
                }
             }
-            String differs = missing.isEmpty() && mayStep ? screenDiffers(process, table, screen, state, run) : null;
+            String differs = missing.isEmpty() && mayStep ? screenDiffers(process, table, screen, state, run, false) : null;
             if(!missing.isEmpty() || !mayStep || differs != null)
             {
                run.missing = missing;
@@ -1728,8 +1750,18 @@ public class ProcessTools
     ** In a process whose steps are a state machine the order of the screens
     ** is the process's to choose as it runs: no screen with something to show
     ** is passed there.
+    **
+    ** A review is held to the same record for what it has of its own, before
+    ** its count and lines can pass it ({@link #reviewDiffers}): a review with
+    ** an input whose value is not the card's, an input the card did not show,
+    ** or a value to read, comes back to the person. The records a review lists
+    ** are the card's own only for a table's bulk edit or bulk delete (the card
+    ** names its records and the values that change); for any other process
+    ** they are records as the process made them, which the card never showed.
+    **
+    ** @param review whether the screen is a review
     *******************************************************************************/
-   private String screenDiffers(QProcessMetaData process, QTableMetaData table, QFrontendStepMetaData screen, Map<String, Object> state, Run run)
+   private String screenDiffers(QProcessMetaData process, QTableMetaData table, QFrontendStepMetaData screen, Map<String, Object> state, Run run, boolean review)
    {
       if(!shows(screen))
       {
@@ -1756,7 +1788,7 @@ public class ProcessTools
       {
          return ("It shows values to read that were not known when the card was made.");
       }
-      if(listsRecords(screen))
+      if(listsRecords(screen) && !(review && ProcessRunnability.isTableBulkAction(process)))
       {
          return ("It lists records that were not known when the card was made.");
       }
@@ -1915,6 +1947,9 @@ public class ProcessTools
     ** 4. the review is passed only on evidence: lines that are fine and count
     **    all of the card's records. A review with no lines says nothing of
     **    what will happen to the records, and is the person's to read.
+    ** This judges the count and the lines only. What else a review screen has
+    ** (inputs, values to read, records) is judged by {@link #screenDiffers},
+    ** which the caller asks before it passes a review or answers it.
     *******************************************************************************/
    private static String reviewDiffers(QProcessMetaData process, Run run, Map<String, Object> state)
    {

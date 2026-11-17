@@ -66,7 +66,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  ** - a review with an error and a warning in a process that is not core's
  **   streamed one, answered with "validate first" before its lines were read;
  ** - a review that counts the card's records and says nothing else;
- ** - a screen the process changed while it ran.
+ ** - a screen the process changed while it ran;
+ ** - (second review) a review with an input whose value the process changed
+ **   after the card was made, and a review with a value to read: its count and
+ **   its lines agreed with the card, so it was passed, and the storing step
+ **   ran with the option the card never showed.
  *******************************************************************************/
 class ProcessCardRecordTest extends BaseAssistantTest
 {
@@ -77,6 +81,9 @@ class ProcessCardRecordTest extends BaseAssistantTest
    private static final String QUIET   = "quietReview";
    private static final String AGREED  = "agreedReview";
    private static final String REWRITE = "rewriteScreen";
+   private static final String OPTION  = "reviewWithAnOption";
+   private static final String CHANGED = "reviewWithAChangedOption";
+   private static final String IMPACT  = "reviewWithAValueToRead";
 
    private static final String PURGE_TEXT = "Everything in the archive is purged as well, permanently.";
 
@@ -133,6 +140,30 @@ class ProcessCardRecordTest extends BaseAssistantTest
       }
 
       ///////////////////////////////////////////////////////////////////////
+      // reviews that have something of their own: an option with a default //
+      // (which the preview of one of them changes), and a value to read    //
+      ///////////////////////////////////////////////////////////////////////
+      for(Object[] reviewed : new Object[][] { { OPTION, "Option Review", FinePreview.class, true }, { CHANGED, "Changed Option", ChangingPreview.class, true },
+         { IMPACT, "Impact Review", ChangingPreview.class, false } })
+      {
+         QFrontendStepMetaData review = new QFrontendStepMetaData().withName("review").withLabel("Review").withComponent(new QFrontendComponentMetaData().withType(QComponentType.VALIDATION_REVIEW_SCREEN));
+         if((Boolean) reviewed[3])
+         {
+            review.withComponent(new QFrontendComponentMetaData().withType(QComponentType.EDIT_FORM)).withFormField(new QFieldMetaData("mode", QFieldType.STRING).withLabel("Mode").withDefaultValue("soft"));
+         }
+         else
+         {
+            review.withComponent(new QFrontendComponentMetaData().withType(QComponentType.VIEW_FORM)).withViewField(new QFieldMetaData("impact", QFieldType.STRING).withLabel("Impact"));
+         }
+         qInstance.addProcess(process((String) reviewed[0], (String) reviewed[1]).withTableName("blog_post").withMinInputRecords(1)
+            .withStep(new QBackendStepMetaData().withName("preview").withCode(new QCodeReference((Class<?>) reviewed[2]))
+               .withInputData(new QFunctionInputMetaData().withRecordListMetaData(new QRecordListMetaData().withTableName("blog_post"))))
+            .withStep(review)
+            .withStep(new QBackendStepMetaData().withName("store").withCode(new QCodeReference(ProcessFixture.Work.class)))
+            .withStep(result()));
+      }
+
+      ///////////////////////////////////////////////////////////////////////
       // a step replaces a screen that is on the card by one of its own     //
       ///////////////////////////////////////////////////////////////////////
       QProcessMetaData rewrite = process(REWRITE, "Rewrite Screen")
@@ -173,7 +204,7 @@ class ProcessCardRecordTest extends BaseAssistantTest
    protected void customizeConfig(AssistantQBitConfig config)
    {
       List<String> reviewed = new ArrayList<>(ProcessFixture.REVIEWED);
-      reviewed.addAll(List.of(TIDY, RETAG, QUIET, AGREED, REWRITE));
+      reviewed.addAll(List.of(TIDY, RETAG, QUIET, AGREED, REWRITE, OPTION, CHANGED, IMPACT));
       config.withReviewedProcesses(reviewed);
    }
 
@@ -186,7 +217,7 @@ class ProcessCardRecordTest extends BaseAssistantTest
    void grant()
    {
       ProcessFixture.grant(RUNNER);
-      for(String name : List.of(TIDY, RETAG, QUIET, AGREED, REWRITE))
+      for(String name : List.of(TIDY, RETAG, QUIET, AGREED, REWRITE, OPTION, CHANGED, IMPACT))
       {
          AssistantTestFixture.grant(RUNNER, name + ".hasAccess");
       }
@@ -268,6 +299,78 @@ class ProcessCardRecordTest extends BaseAssistantTest
       ProcessFixture.RAN.clear();
       Map<String, Object> fewer = json(String.valueOf(confirm(call(ProcessTools.RUN, Map.of("process", AGREED, "recordIds", List.of("1", "2")))).get("message")));
       assertThat(fewer).as("its lines count three records, the card two").containsEntry("status", "STOPPED_FOR_REVIEW");
+      assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).doesNotContain("store");
+   }
+
+
+
+   /*******************************************************************************
+    ** A review is a screen too: what it has of its own is passed only against
+    ** the record of what the card displayed, however well its count and its
+    ** lines agree. The card said "Mode: soft (its default)" and the process
+    ** holds "hard" at the review: the run stops there, nothing is stored, and
+    ** going on is a new card that shows the value the process has. A review
+    ** with a value to read ("Also unpublishes 250 linked pages") stops the
+    ** same way and its card shows the value.
+    *******************************************************************************/
+   @Test
+   @SuppressWarnings("unchecked")
+   void aReviewsOwnInputsAndValuesAreHeldToWhatTheCardShowed() throws Exception
+   {
+      ToolCallOutcome proposed = call(ProcessTools.RUN, Map.of("process", CHANGED, "recordIds", List.of("1", "2", "3")));
+      assertThat(lines(proposed)).contains("Mode=soft (its default)");
+      Map<String, Object> stopped = json(String.valueOf(confirm(proposed).get("message")));
+      assertThat(stopped).containsEntry("status", "STOPPED_FOR_REVIEW").containsEntry("whyItCameBack", "\"Mode\" has a value the card did not show.");
+      assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).as("nothing was stored").doesNotContain("store");
+
+      ToolCallOutcome goOn = call(ProcessTools.RUN, Map.of("run", String.valueOf(stopped.get("run"))));
+      assertThat(lines(goOn)).as("the card to go on with shows what the process holds now").contains("Mode=hard").contains("Why it came back=\"Mode\" has a value the card did not show.");
+      assertThat(confirm(goOn)).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED);
+      assertThat(ProcessFixture.RAN).as("and only then is it stored, with the value that card showed").anySatisfy(ran ->
+      {
+         assertThat(ran).containsEntry("step", "store");
+         assertThat(String.valueOf(((Map<String, Object>) ran.get("values")).get("mode"))).isEqualTo("hard");
+      });
+
+      ProcessFixture.RAN.clear();
+      ToolCallOutcome impact = call(ProcessTools.RUN, Map.of("process", IMPACT, "recordIds", List.of("1", "2", "3")));
+      assertThat(lines(impact)).as("the card has nothing of the value: it did not exist yet").noneMatch(line -> line.contains("250"));
+      Map<String, Object> read = json(String.valueOf(confirm(impact).get("message")));
+      assertThat(read).containsEntry("status", "STOPPED_FOR_REVIEW").containsEntry("whyItCameBack", "It shows values to read that were not known when the card was made.");
+      assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).doesNotContain("store");
+      assertThat(lines(call(ProcessTools.RUN, Map.of("run", String.valueOf(read.get("run")))))).contains("Impact=Also unpublishes 250 linked pages.");
+   }
+
+
+
+   /*******************************************************************************
+    ** And a review whose own input has the value the card showed is passed on
+    ** the one confirmation: the default the card named, or the value the
+    ** person gave, which is the value the storing step then runs with. A value
+    ** given for a review's input that the process then changes comes back.
+    *******************************************************************************/
+   @Test
+   @SuppressWarnings("unchecked")
+   void aReviewWhoseOwnInputIsAsTheCardShowedItIsPassed() throws Exception
+   {
+      Map<String, Object> byDefault = confirm(call(ProcessTools.RUN, Map.of("process", OPTION, "recordIds", List.of("1", "2", "3"))));
+      assertThat(byDefault).as(String.valueOf(byDefault.get("message"))).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED);
+      assertThat(String.valueOf(byDefault.get("resultSummary"))).startsWith("Option Review finished");
+      assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).contains("store");
+
+      ProcessFixture.RAN.clear();
+      ToolCallOutcome given = call(ProcessTools.RUN, Map.of("process", OPTION, "recordIds", List.of("1", "2", "3"), "values", Map.of("mode", "firm")));
+      assertThat(lines(given)).contains("Mode=firm");
+      assertThat(confirm(given)).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED);
+      assertThat(ProcessFixture.RAN).anySatisfy(ran ->
+      {
+         assertThat(ran).containsEntry("step", "store");
+         assertThat(String.valueOf(((Map<String, Object>) ran.get("values")).get("mode"))).isEqualTo("firm");
+      });
+
+      ProcessFixture.RAN.clear();
+      Map<String, Object> overruled = json(String.valueOf(confirm(call(ProcessTools.RUN, Map.of("process", CHANGED, "recordIds", List.of("1", "2", "3"), "values", Map.of("mode", "firm")))).get("message")));
+      assertThat(overruled).as("the person said firm, the process made it hard").containsEntry("status", "STOPPED_FOR_REVIEW").containsEntry("whyItCameBack", "\"Mode\" has a value the card did not show.");
       assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).doesNotContain("store");
    }
 
@@ -381,6 +484,27 @@ class ProcessCardRecordTest extends BaseAssistantTest
       public void run(RunBackendStepInput input, RunBackendStepOutput output) throws QException
       {
          output.addValue("recordCount", input.getRecords().size());
+         output.addValue("validationSummary", new ArrayList<>(List.of(new ProcessSummaryLine(Status.OK, 3, "posts will be retagged."))));
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** A preview that finds all three records fine, and changes what the review
+    ** after it has: an option of the review, and a value the review shows.
+    *******************************************************************************/
+   public static class ChangingPreview implements BackendStep
+   {
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      @Override
+      public void run(RunBackendStepInput input, RunBackendStepOutput output) throws QException
+      {
+         output.addValue("recordCount", input.getRecords().size());
+         output.addValue("mode", "hard");
+         output.addValue("impact", "Also unpublishes 250 linked pages.");
          output.addValue("validationSummary", new ArrayList<>(List.of(new ProcessSummaryLine(Status.OK, 3, "posts will be retagged."))));
       }
    }
