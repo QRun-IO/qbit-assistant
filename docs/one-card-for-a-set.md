@@ -76,6 +76,13 @@ texts, its inputs with the value shown for each, and the inputs shown as left em
 4. The review is passed only on evidence: lines that are fine and count all of the card's records. A review with no lines says nothing of
    what will happen to the records and is the person's to read.
 
+**A review is a screen too.** Before a review is passed, and before it is answered with "validate", what the review screen has of its own
+is held to the same record of what the card displayed as any other screen (`ProcessTools.screenDiffers`): a text the card did not
+display, an input the card did not show or whose value is no longer the one the card showed (the process changed an option after the card
+was made), a value to read, or records it lists, stops the run with nothing stored. The card to go on with shows the review's inputs with
+the values the process holds now and its values to read. The records a review lists are the card's own only for a table's bulk edit or
+bulk delete. A count and lines that agree with the card say nothing of an option; they do not pass a review by themselves.
+
 A run whose card named no records always stops at a review: there is nothing on the card the review could be the same as. A card that
 validates every record ("validate fully") stops at the review again, as it says.
 
