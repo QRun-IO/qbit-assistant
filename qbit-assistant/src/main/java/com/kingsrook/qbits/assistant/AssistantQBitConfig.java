@@ -1806,7 +1806,8 @@ public class AssistantQBitConfig implements QBitConfig
     ** Fluent setter for allowedWidgetNames: the dashboard widgets render_widget
     ** may render. A widget that is not named here is refused, whoever asks
     ** (the list is empty by default, so no widget is renderable until a host
-    ** names one). Name the tables a widget reads with {@link #withWidgetTables}.
+    ** names one). Naming a widget here is not enough: it is rendered only once
+    ** the tables it reads are declared too ({@link #withWidgetTables}).
     *******************************************************************************/
    public AssistantQBitConfig withAllowedWidgetNames(Set<String> allowedWidgetNames)
    {
@@ -1839,13 +1840,14 @@ public class AssistantQBitConfig implements QBitConfig
    /*******************************************************************************
     ** Declare the tables an allowed widget reads. The renderer of a widget is
     ** code of the application: the assistant cannot see which tables it reads,
-    ** so the host says so here. The widget is then rendered through the
-    ** assistant only while the assistant may read every one of those tables
-    ** (their data access is not NONE: the code default, a pin, a row of an
+    ** so the host says so here, for every widget it allows. An allowed widget
+    ** with no declaration is not rendered. A declared one is rendered through
+    ** the assistant only while every one of its tables may be read by the
+    ** assistant (data access not NONE: the code default, a pin, a row of an
     ** administrator, a table kept from AI by its metadata, the tables of the
-    ** assistant itself). A widget allowed without tables is rendered whatever
-    ** the data access says: allow one that way only when it shows nothing of
-    ** a table.
+    ** assistant itself) and by the signed-in person (the application is asked
+    ** as them). A widget that shows nothing of any table is declared with an
+    ** empty set, which is the host saying exactly that.
     *******************************************************************************/
    public AssistantQBitConfig withWidgetTables(String widgetName, Set<String> tableNames)
    {

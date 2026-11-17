@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
@@ -308,6 +309,18 @@ public class ToolCallService
     *******************************************************************************/
    private static final class Admission
    {
+      ///////////////////////////////////////////////////////////////////////
+      // what guards an admission is a lock of java.util.concurrent, never  //
+      // a monitor. A call is a virtual thread, and working out what a      //
+      // person is offered waits for another one (the families ask the UI   //
+      // API on the runtime's executor). A virtual thread that waits while  //
+      // it holds a monitor, or waits to enter one, keeps its carrier       //
+      // thread; with as few carriers as processors, the thread waited for  //
+      // then never runs, and every call of a batch waits out its time      //
+      // limit. Parked on this lock a virtual thread gives its carrier up   //
+      ///////////////////////////////////////////////////////////////////////
+      private final ReentrantLock lock = new ReentrantLock();
+
       private QSession                 session;
       private UiApiCredentials         credentials;
       private Integer                  conversationId;
@@ -513,7 +526,8 @@ public class ToolCallService
 
          Admission       admission = admission(call.person(), scope);
          ToolCallRequest request;
-         synchronized(admission)
+         admission.lock.lock();
+         try
          {
             AiToolResult refused = refusal(call, admission, effective);
             if(refused != null)
@@ -521,6 +535,10 @@ public class ToolCallService
                return (ToolCallOutcome.of(refused));
             }
             request = ToolCallRequest.of(PERMIT, session, context(call.person(), admission, call.toolCallId()), call.toolCallId(), call.toolName(), call.input(), scope);
+         }
+         finally
+         {
+            admission.lock.unlock();
          }
          return (registry.find(call.toolName()).execute(request));
       }
@@ -656,7 +674,8 @@ public class ToolCallService
     *******************************************************************************/
    private Integer propose(Admission admission, String userId, String toolCallId, UiApiToolbox.ProposedWrite write) throws QException
    {
-      synchronized(admission)
+      admission.lock.lock();
+      try
       {
          if(admission.cutShort.contains(toolCallId))
          {
@@ -683,6 +702,10 @@ public class ToolCallService
          admission.proposed.put(toolCallId, action.getId());
          return (action.getId());
       }
+      finally
+      {
+         admission.lock.unlock();
+      }
    }
 
 
@@ -705,7 +728,8 @@ public class ToolCallService
       {
          AssistantSecurity.ownerKey(session, runtime.getConfig());
          Admission admission = admission(call.person(), scope);
-         synchronized(admission)
+         admission.lock.lock();
+         try
          {
             admission.cutShort.add(call.toolCallId());
             Integer actionId = admission.proposed.get(call.toolCallId());
@@ -713,6 +737,10 @@ public class ToolCallService
             {
                store.withdrawPendingAction(call.person().userId(), actionId, WITHDRAWN_SUMMARY, runtime.getClock().instant());
             }
+         }
+         finally
+         {
+            admission.lock.unlock();
          }
       }
       catch(QException | RuntimeException e)
@@ -893,7 +921,8 @@ public class ToolCallService
       {
          admission = new Admission();
       }
-      synchronized(admission)
+      admission.lock.lock();
+      try
       {
          if(!admission.bound)
          {
@@ -901,6 +930,10 @@ public class ToolCallService
          }
          boolean same = admission.session == person.session() && Objects.equals(admission.conversationId, scope.conversationId()) && Objects.equals(admission.turnId, scope.turnId());
          return (same ? admission : bind(new Admission(), person, scope));
+      }
+      finally
+      {
+         admission.lock.unlock();
       }
    }
 
@@ -1432,10 +1465,15 @@ public class ToolCallService
          Admission admission = admission(call.person(), scope);
          boolean   owned;
          String    channel;
-         synchronized(admission)
+         admission.lock.lock();
+         try
          {
             owned = admission.owned;
             channel = admission.channel;
+         }
+         finally
+         {
+            admission.lock.unlock();
          }
          String inputJson = inputRedactor.redact(JsonUtils.toJson(inputForLog(tool, call, result)), new HashSet<>());
          store.insert(new AssistantToolCall()

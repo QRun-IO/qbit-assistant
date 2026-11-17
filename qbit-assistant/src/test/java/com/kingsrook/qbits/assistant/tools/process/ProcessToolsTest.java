@@ -352,7 +352,7 @@ class ProcessToolsTest extends BaseAssistantTest
       Map<String, Object> confirmed = api(RUNNER).confirmAction(actionId);
       assertThat(System.currentTimeMillis() - started).as("the confirmation did not wait for the run").isLessThan(ProcessFixture.SLOW_MILLIS);
       assertThat(confirmed).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED).containsEntry("outcome", "OK");
-      assertThat(String.valueOf(confirmed.get("resultSummary"))).startsWith("Slow Sync is still running (run ");
+      assertThat(String.valueOf(confirmed.get("resultSummary"))).as("started, not finished: never done").startsWith("Slow Sync was started and has not finished (run ");
       assertThat(pendingActions(RUNNER)).extracting(AssistantPendingAction::getStatus).as("no action is left RUNNING").containsExactly(AssistantPendingAction.STATUS_EXECUTED);
 
       String run = String.valueOf(json(String.valueOf(confirmed.get("message"))).get("run"));

@@ -99,9 +99,10 @@ class RenderWidgetAccessTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** No widget is renderable until the host names one: the default is closed.
-    ** The refusal is the assistant's own, before the application is asked, and
-    ** is the same for a widget that does not exist.
+    ** No widget is renderable until the host names one and declares the
+    ** tables it reads: the default is closed, and a name alone opens nothing.
+    ** The refusal is the assistant's own, before the application is asked to
+    ** render, and is the same for a widget that does not exist.
     *******************************************************************************/
    @Test
    void noWidgetIsRenderedUntilTheHostAllowsIt() throws Exception
@@ -115,6 +116,13 @@ class RenderWidgetAccessTest extends BaseAssistantTest
       assertThat(call("noSuchWidget").result().getModelContent()).as("and it does not say whether a widget exists").isEqualTo("The widget \"noSuchWidget\" is not available to the assistant.");
 
       config.withAllowedWidgetNames(new LinkedHashSet<>(List.of(WIDGET)));
+      ToolCallOutcome undeclared = call(WIDGET);
+      assertThat(undeclared.result().getOutcome()).as("allowed by name, but nothing says which tables it reads").isEqualTo(AiToolOutcome.DENIED);
+      assertThat(undeclared.result().getPermissionCheck()).isEqualTo("widget:tablesNotDeclared");
+      assertThat(undeclared.result().getModelContent()).doesNotContain(ROW);
+      assertThat(RENDERED.get()).as("the application was not asked to render it").isZero();
+
+      config.withWidgetTables(WIDGET, Set.of("blog_post"));
       ToolCallOutcome rendered = call(WIDGET);
       assertThat(rendered.result().getOutcome()).as(rendered.result().getModelContent()).isEqualTo(AiToolOutcome.OK);
       assertThat(rendered.result().getModelContent()).contains(ROW);
@@ -159,11 +167,45 @@ class RenderWidgetAccessTest extends BaseAssistantTest
 
 
    /*******************************************************************************
+    ** A widget that reads a table is not rendered for a person who may not
+    ** read that table, although they may see the widget on a screen and the
+    ** assistant may read the table: the person is the boundary.
+    *******************************************************************************/
+   @Test
+   void aWidgetIsNotRenderedForAPersonWhoMayNotReadATableItReads() throws Exception
+   {
+      config.withAllowedWidgetNames(new LinkedHashSet<>(List.of(WIDGET))).withWidgetTables(WIDGET, Set.of("blog_post"));
+      assertThat(call(WIDGET).result().getOutcome()).as("the editor may read posts").isEqualTo(AiToolOutcome.OK);
+      assertThat(RENDERED.get()).isEqualTo(1);
+
+      ToolCallOutcome refused = call(AssistantTestFixture.ANALYST, WIDGET);
+      assertThat(refused.result().getOutcome()).as("the analyst may not").isEqualTo(AiToolOutcome.DENIED);
+      assertThat(refused.result().getPermissionCheck()).isEqualTo("uiApi:GET /metaData/table/{tableName}:readPermission");
+      assertThat(refused.result().getModelContent()).isEqualTo("The widget \"" + WIDGET + "\" is not available to the assistant.").doesNotContain(ROW);
+      assertThat(RENDERED.get()).as("the application was not asked to render it").isEqualTo(1);
+
+      config.withWidgetTables(WIDGET, Set.of());
+      assertThat(call(AssistantTestFixture.ANALYST, WIDGET).result().getOutcome()).as("a widget the host declared as reading no table").isEqualTo(AiToolOutcome.OK);
+   }
+
+
+
+   /*******************************************************************************
     ** One render_widget call of the fixture's editor, logged.
     *******************************************************************************/
    private ToolCallOutcome call(String widget) throws Exception
    {
-      return (config.getRuntime().getToolCalls().executeAndLog(ToolCalls.call(config, EDITOR, UiApiToolbox.RENDER_WIDGET, Map.of("name", widget)), null, false));
+      return (call(EDITOR, widget));
+   }
+
+
+
+   /*******************************************************************************
+    ** One render_widget call of a person, logged.
+    *******************************************************************************/
+   private ToolCallOutcome call(String person, String widget) throws Exception
+   {
+      return (config.getRuntime().getToolCalls().executeAndLog(ToolCalls.call(config, person, UiApiToolbox.RENDER_WIDGET, Map.of("name", widget)), null, false));
    }
 
 

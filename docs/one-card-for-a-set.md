@@ -50,21 +50,45 @@ The run goes through the process's own `init` and `step` operations as the perso
 host does to a person's own request for a process, it does to this one. Before `init`, the set is read again as the person and compared
 with the digest: a record gone, added to the keys, changed in any value, or no longer readable refuses the run with nothing done.
 
-Then each screen the process reaches is **passed for the person only when it shows nothing their card did not** (`ProcessTools.screenDiffers`,
-`reviewDiffers`):
+Then each screen the process reaches is **passed for the person only against the record of what their card displayed**
+(`ProcessTools.screenDiffers`, `reviewDiffers`). The stored proposal keeps that record (`screens`): for every screen the card displayed, its
+texts, its inputs with the value shown for each, and the inputs shown as left empty. Nothing is assumed about what a card shows.
 
 | The screen | Passed when | Otherwise |
 |---|---|---|
-| A text, a form | The card showed all of its text (a text longer than 2,000 characters is not all on a card), every field's value in the run is the value the card showed (given or default), no required field is empty, and no field the assistant cannot set holds a value | Stops; the new card shows the screen as the server read it and why it came back |
+| Any screen with something to show | It is on the record. A screen the process reaches that the card did not display (a step outside the process's list of steps, such as one of core's optional steps) is not | Stops; the new card shows the screen as the server read it and why it came back |
+| A text, a form | It says exactly the texts recorded for it (a text longer than 2,000 characters is not all on a card), every one of its inputs is on the record, and the value the process has for it now, or its default, is the value the card showed (an input shown as left empty must be empty) | Stops |
 | A form of fields to change (bulk edit form) | It is the step the run starts at, or the first screen of a table's own bulk edit | Stops |
 | Values to read, a list of records | Never: they did not exist when the card was made | Stops |
-| A review | The card named a set; the process counts exactly that many records; every record was validated first where the process can (the assistant asks for the full validation the review offers); no line has a warning or an error; the lines that are fine count all of the records; and a line that only informs is passed for a table's own bulk action (it repeats the card's values) but not for any other process | Stops, with nothing stored; the new card shows what the review says and why |
+| A screen the process changed while it ran (the response's `processMetaDataAdjustment`: other components, another text, a field the metadata does not have, another default or requirement, a redefined field) | Never. It is not the screen the metadata describes, so it can be neither compared with the card nor put on a new one | Stops, and does not go on through the assistant |
+| Any screen of a process whose steps are a state machine | Never, when it has something to show: the process chooses its screens as it runs | Stops |
+| A review | See below | Stops, with nothing stored; the new card shows what the review says and why |
+
+**The review**, in this order, for every shape of process:
+
+1. The card named a set, and the process counts exactly that many records.
+2. The lines the review has *now* are judged, before any step is answered: a warning or an error stops the run. A line that only informs is
+   passed for a table's own bulk action (it repeats the card's values) and not for any other process.
+3. Only then, and only for core's own streamed process (its review, then core's validate step, then core's execute step:
+   `ProcessTools.validatesWithoutStoring`), the assistant asks for the full validation the review offers. That step stores nothing and comes
+   back to the review, whose lines are judged again. For no other process is a review answered with "validate": what its next step does is
+   not known, and it can be the one that stores.
+4. The review is passed only on evidence: lines that are fine and count all of the card's records. A review with no lines says nothing of
+   what will happen to the records and is the person's to read.
 
 A run whose card named no records always stops at a review: there is nothing on the card the review could be the same as. A card that
 validates every record ("validate fully") stops at the review again, as it says.
 
 The values sent are the card's and nothing else: `ProcessControlNames` still refuses any name the process keeps for itself, at the proposal
 and again at the confirmation; the review's own switch (`doFullValidation`) is the only value the assistant adds.
+
+**What the card guarantees, and what it does not.** The records of the card are what the process is *sent* (their primary keys), as they
+were when the card was made. That the process works on exactly those records rests on the process honouring the keys it is sent: core's
+bulk actions do, and a host's own process is on the reviewed list because the host reviewed it. The count at the review is a check on that
+(a process that counts other records comes back), not a proof that the same number of records are the same records. Where a review gives no
+evidence at all that the run matches the card (no count, or no lines), the run stops. The names a card shows first are in the order the
+application returned the records, also when the model named them: which few of a set are named is not the model's to choose. A released
+panel draws the card's lines (five names); the whole set is in `records`, which the panel must draw for the person to see every name.
 
 ### 3.3 Background jobs
 
@@ -78,8 +102,13 @@ owner.** The run then waits for the job like any working step (15 seconds by def
 | Finished | "finished as background job N: R rows done" | `EXECUTED` |
 | Finished with errors | the same, "with errors", rows done and failed, and the summary's error lines (why) | `EXECUTED` |
 | Failed, cancelled | "failed" or "was cancelled", with rows and reasons | `FAILED` |
-| Still working after the wait | "was handed to background job N, which is running: R rows done" (never "finished") | `EXECUTED`; `get_run_status` with the job id reads how it ended |
+| Still working after the wait | "was started as background job N and has not finished (running, R rows done)"; never "finished" | `EXECUTED`; `get_run_status` with the job id reads how it ended |
 | Created waiting (`AWAITING_CONFIRMATION`) | "did not run", why, and that the job was cancelled and nothing changed | `FAILED` |
+| Not readable (the application refuses the person the job, or does not answer), or in a state this version does not know | "was handed to background job N, and its outcome could not be read ... It may be waiting to be started, running or ended"; who can look. Never "running", never "done" | `FAILED` |
+
+Core asks for the read permission of the jobs table on every jobs operation, so a person without it can neither read nor cancel their own
+job. The assistant then knows nothing of the job and says exactly that. It does not cancel a job it could not read: the job may be doing the
+work the person confirmed. A status check (`get_run_status`) reads only: it reports a job that waits as waiting and cancels nothing.
 
 Whether a job that came through the assistant starts by itself is core's decision, from the host's `assistantAutoStartMaxRows` (0 by
 default: never). A job created waiting is not what the person confirmed, and left waiting it counts against the jobs core lets the
@@ -104,7 +133,10 @@ The run does at most what the card showed, as the person, or it does nothing:
    returns to the person with nothing stored.
 5. **What is passed.** Passing a screen never widens anything: the person's own screen would let them press the same button. The
    assistant presses it only where the card already showed the person everything that button's screen shows.
-6. **What cannot be known.** A stored proposal whose card showed less (made before this version) is not run. A change between the last
+6. **What is never assumed.** A screen is compared with the record of what the card displayed; a review's lines are judged before any
+   step is answered; a job that was not read is not described. Each of these was an assumption in the first version of this change, and an
+   independent review proved a run past each (`ProcessCardRecordTest`, `ProcessJobPathTest`).
+7. **What cannot be known.** A stored proposal whose card showed less (made before this version) is not run. A change between the last
    read and the process's own write is not detected; the same holds for a change to one record (the UI API has no conditional write).
 
 What the model can do is unchanged: it can only propose. The reversal of "a process that may run as a job is never run through `init`"
@@ -177,6 +209,11 @@ record), or comes back at the review (a set: core validates locks when it valida
 
 ## 8. Not built
 
-- The card of a run that was still working when the confirmation stopped waiting says so and is not updated afterwards; how it ended is
-  read with `get_run_status` (the model is told to). Refreshing the stored card from the job when it is read again is left for later.
+- **The final outcome of a run that was still working when the confirmation stopped waiting is not recorded on its card.** The card says
+  "was started and has not finished", never "done". How it ended lives in the memory of the server that started it (a run) or in the job
+  (a job), behind `get_run_status`. Recording it on the card needs three things this change does not have: a place on the pending action
+  for a reference to the run or the job (a column, so a schema change); a way to read the outcome as the person without their request (a
+  later read of the card by the person is the natural moment: the card's read would ask the application as them and store what it
+  answered once the run ended); and, for a run in memory, a run that survives a restart, which is core's (a durable job does).
+
 - Not offering `run_process` for a set to a person whose WRITE-scope lock will refuse it (section 7).
