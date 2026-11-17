@@ -109,6 +109,9 @@ class ChatToolSetTest extends BaseAssistantTest
    // confirms ONE card and the run then goes to its end, and that the same //
    // change to several records is one call of the table's own bulk action. //
    // The replacement was made in the file as text; nothing was generated.  //
+   // With the review of that change, one more: the description of         //
+   // get_run_status says "It reads only: it starts, steps and cancels      //
+   // nothing" where it said "It changes nothing" (same three scenarios).   //
    ///////////////////////////////////////////////////////////////////////////
 
    private static final String EXPECTED = "/tool-registry/chat-tools-before-registry.txt";
