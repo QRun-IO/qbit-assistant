@@ -157,6 +157,8 @@ public class UiApiToolbox
    public static final int DEFAULT_LIMIT = 20;
 
    public static final String CHECK_STALE   = "pending:stale";
+
+   static final String TABLE_META_PATH = "/metaData/table/{tableName}";
    public static final String STALE_MESSAGE = "This record changed after the change was proposed. Nothing was changed.";
 
    private final QInstance         qInstance;
@@ -887,7 +889,8 @@ public class UiApiToolbox
     ** @param hidden  widgets a host took away again; one named here is refused
     **                also when it is allowed
     ** @param tables  for an allowed widget, the tables it reads: it is rendered
-    **                only while the assistant may read every one of them
+    **                only while the assistant and the person may read every one
+    **                of them. A widget with no entry here is not rendered
     *******************************************************************************/
    public record WidgetRules(Set<String> allowed, Set<String> hidden, Map<String, Set<String>> tables)
    {
@@ -1530,17 +1533,21 @@ public class UiApiToolbox
     ** The renderer of a widget is code of the application, and what it shows
     ** can be rows of any table: the assistant cannot tell, and the UI API
     ** decides only whether the person may see the widget. So the rules of the
-    ** assistant decide first, before the application is asked: a widget is
-    ** rendered only when the host allowed it by name (none is, by default),
-    ** did not hide it, and the assistant may read every table the host said
-    ** it reads. Everything else is refused with one answer, which does not
-    ** say whether the widget exists.
+    ** assistant decide first, before the application is asked to render: a
+    ** widget is rendered only when the host allowed it by name (none is, by
+    ** default), did not hide it, declared the tables it reads, and every one
+    ** of those tables may be read by the assistant (its data access) and by
+    ** the person (what the application tells their own screens of the table).
+    ** A widget whose tables the host did not declare is refused: nothing says
+    ** what it would show. Everything is refused with one answer, which does
+    ** not say whether the widget exists.
     *******************************************************************************/
    private void renderWidget(Context context, Outcome outcome, Map<String, Object> in) throws QException
    {
       String      name  = requiredString(in, "name");
-      WidgetRules rules = widgetRules.get() == null ? WidgetRules.NONE : widgetRules.get();
-      String      check = null;
+      WidgetRules rules  = widgetRules.get() == null ? WidgetRules.NONE : widgetRules.get();
+      Set<String> tables = rules.tables() == null ? null : rules.tables().get(name);
+      String      check  = null;
       if(rules.allowed() == null || !rules.allowed().contains(name))
       {
          check = "widget:notAllowed";
@@ -1549,9 +1556,13 @@ public class UiApiToolbox
       {
          check = "widget:hidden";
       }
+      else if(tables == null)
+      {
+         check = "widget:tablesNotDeclared";
+      }
       else
       {
-         for(String tableName : rules.tables() == null || rules.tables().get(name) == null ? Set.<String>of() : rules.tables().get(name))
+         for(String tableName : tables)
          {
             DataAccessService.Decision decision = dataAccess.forTable(tableName);
             if(qInstance.getTable(tableName) == null || !decision.mode().allowsRead())
@@ -1561,10 +1572,31 @@ public class UiApiToolbox
             }
          }
       }
+      String refusal = "The widget \"" + shortText(name) + "\" is not available to the assistant.";
       if(check != null)
       {
-         deny(outcome.result.withWidgetName(name), check, "The widget \"" + shortText(name) + "\" is not available to the assistant.");
+         deny(outcome.result.withWidgetName(name), check, refusal);
          return;
+      }
+
+      ///////////////////////////////////////////////////////////////////////
+      // and the person: a widget that reads a table shows it to whoever    //
+      // may see the widget, so the application is asked, as the person,    //
+      // whether they may read each table it reads. No answer is a refusal  //
+      ///////////////////////////////////////////////////////////////////////
+      for(String tableName : tables)
+      {
+         boolean readable = false;
+         if(context.gateway().isInvocable("GET", TABLE_META_PATH))
+         {
+            UiApiResult described = call(context, outcome, new UiApiCall("GET", TABLE_META_PATH).withPathParam("tableName", tableName));
+            readable = described.isSuccess() && Boolean.TRUE.equals(asMap(described.json()).get("readPermission"));
+         }
+         if(!readable)
+         {
+            deny(outcome.result.withWidgetName(name), "uiApi:GET " + TABLE_META_PATH + ":readPermission", refusal);
+            return;
+         }
       }
       if(qInstance.getWidget(name) == null)
       {

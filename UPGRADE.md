@@ -12,7 +12,7 @@ new AssistantQBitConfig()
    .withWidgetTables("openOrdersByStatus", Set.of("order", "customer"));  // the tables its renderer reads
 ```
 
-- Name the tables each allowed widget reads. The widget is then closed whenever the assistant may not read one of them (a `NONE` row of an administrator, a pin, a table kept from AI). A widget allowed without tables is rendered whatever the data access says: do that only for a widget that shows nothing of a table.
+- Name the tables each allowed widget reads: **both calls are needed for every widget.** A widget that is allowed by name and has no `withWidgetTables` entry is refused. A declared one is closed whenever the assistant may not read one of its tables (a `NONE` row of an administrator, a pin, a table kept from AI) and for a person who may not read one of them. For a widget that shows nothing of any table, declare an empty set: `withWidgetTables("clock", Set.of())`.
 - Allow only widgets that render the same data for every person who can see them.
 - No schema change, no permission change, no settings row.
 
