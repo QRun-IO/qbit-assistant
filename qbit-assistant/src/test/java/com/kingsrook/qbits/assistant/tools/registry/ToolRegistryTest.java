@@ -38,6 +38,7 @@ import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
 import com.kingsrook.qbits.assistant.testing.ToolCalls;
 import com.kingsrook.qbits.assistant.tools.AnalysisTools;
 import com.kingsrook.qbits.assistant.tools.ClasspathOnlyToolFamily;
+import com.kingsrook.qbits.assistant.tools.FileTools;
 import com.kingsrook.qbits.assistant.tools.KnowledgeTool;
 import com.kingsrook.qbits.assistant.tools.PresentResultsTool;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
@@ -68,6 +69,7 @@ class ToolRegistryTest extends BaseAssistantTest
       Map.entry(UiApiToolbox.COUNT_RECORDS, ToolKind.READ),
       Map.entry(UiApiToolbox.GET_RECORD, ToolKind.READ),
       Map.entry(UiApiToolbox.SEARCH_RECORDS, ToolKind.READ),
+      Map.entry(FileTools.READ_FILE, ToolKind.READ),
       Map.entry(UiApiToolbox.RENDER_WIDGET, ToolKind.READ),
       Map.entry(UiApiToolbox.RECORD_HISTORY, ToolKind.READ),
       Map.entry(AnalysisTools.ANALYZE_RECORDS, ToolKind.READ),

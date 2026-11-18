@@ -78,8 +78,9 @@ public class UiApiToolFamily implements ToolFamily
       Map.entry(UiApiToolbox.COUNT_RECORDS, EXPOSE_THEN_READ),
       Map.entry(UiApiToolbox.GET_RECORD, READ_THEN_EXPOSE),
       Map.entry(UiApiToolbox.SEARCH_RECORDS, EXPOSE_THEN_READ),
-      Map.entry(UiApiToolbox.RENDER_WIDGET, List.of(TOOL_SWITCH, SPECD_OPERATION, PERSON_PERMISSIONS)),
+      Map.entry(UiApiToolbox.RENDER_WIDGET, List.of(TOOL_SWITCH, SPECD_OPERATION, DATA_ACCESS, PERSON_PERMISSIONS)),
       Map.entry(UiApiToolbox.RECORD_HISTORY, READ_THEN_EXPOSE),
+      Map.entry(FileTools.READ_FILE, EXPOSE_THEN_READ),
       Map.entry(UiApiToolbox.CREATE_RECORD, PROPOSED_WRITE),
       Map.entry(UiApiToolbox.UPDATE_RECORD, PROPOSED_WRITE),
       Map.entry(UiApiToolbox.DELETE_RECORD, PROPOSED_WRITE),
@@ -279,6 +280,17 @@ public class UiApiToolFamily implements ToolFamily
             return (byName);
          });
          return (offered.get(name));
+      }
+
+
+
+      /*******************************************************************************
+       ** The log keeps what was read of a file, never the file's content.
+       *******************************************************************************/
+      @Override
+      public String forLog(String json)
+      {
+         return (FileTools.READ_FILE.equals(name) ? FileTools.forLog(json) : json);
       }
 
 

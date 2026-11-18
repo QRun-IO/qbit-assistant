@@ -41,4 +41,17 @@ public interface UiApiGateway
     ** see it, error statuses included.
     *******************************************************************************/
    UiApiResult invoke(UiApiCall call) throws QException;
+
+
+
+   /*******************************************************************************
+    ** Run a call whose answer is a file (a download operation), as invoke runs
+    ** one whose answer is JSON: the same operation the person's browser calls,
+    ** with the same session, so the application decides. At most maxBytes of
+    ** the file are read. A gateway that cannot do this says so.
+    *******************************************************************************/
+   default UiApiDownload download(UiApiCall call, int maxBytes) throws QException
+   {
+      throw (new QException("This application's UI API gateway does not download files."));
+   }
 }

@@ -102,6 +102,10 @@ public class AssistantQBitConfig implements QBitConfig
    private AssistantModelRouting models                     = new AssistantModelRouting();
    private AiExposure            defaultExposure            = AiExposure.VALUES;
    private Integer               maxToolCallsPerTurn        = 25;
+   private Integer               maxRecordCardsPerTurn      = 3;
+   private Integer               maxRecordChipsPerTurn      = 8;
+   private Integer               maxOutputContinuations     = 2;
+   private Integer               minOutputTokensPerRequest  = 4096;
    private Integer               maxParallelToolCalls       = 4;
    private Integer               maxRowsToModel             = 50;
    private Integer               maxCellChars               = 500;
@@ -159,6 +163,15 @@ public class AssistantQBitConfig implements QBitConfig
 
    private Set<String>               hiddenWidgetNames        = new LinkedHashSet<>();
    private Set<String>               allowedWidgetNames       = new LinkedHashSet<>();
+   private Map<String, Set<String>>  widgetTables             = new LinkedHashMap<>();
+
+   private Boolean                          fileReading      = false;
+   private Map<String, AssistantFileSource> fileSources      = new LinkedHashMap<>();
+   private Set<String>                      fileOrigins      = new LinkedHashSet<>();
+   private Integer                          fileReadMaxBytes = 2 * 1024 * 1024;
+   private Integer                          fileReadMaxChars = 20_000;
+   private Integer                          fileFetchSeconds = 20;
+   private Integer                          fileParseSeconds = 15;
 
    ////////////////////////////////////////////////////////////////////////////
    // tools sent with strict: true. Empty by default: Anthropic compiles all //
@@ -252,6 +265,21 @@ public class AssistantQBitConfig implements QBitConfig
       }
 
       requirePositive(errors, "maxToolCallsPerTurn", maxToolCallsPerTurn);
+      requireNotNegative(errors, "maxRecordCardsPerTurn", maxRecordCardsPerTurn);
+      requireNotNegative(errors, "maxRecordChipsPerTurn", maxRecordChipsPerTurn);
+      requireNotNegative(errors, "maxOutputContinuations", maxOutputContinuations);
+      requireNotNegative(errors, "minOutputTokensPerRequest", minOutputTokensPerRequest);
+      requirePositive(errors, "fileReadMaxBytes", fileReadMaxBytes);
+      requirePositive(errors, "fileReadMaxChars", fileReadMaxChars);
+      requirePositive(errors, "fileFetchSeconds", fileFetchSeconds);
+      requirePositive(errors, "fileParseSeconds", fileParseSeconds);
+      for(String origin : fileOrigins == null ? Set.<String>of() : fileOrigins)
+      {
+         if(FileOrigins.of(origin) == null || !FileOrigins.isBare(origin))
+         {
+            errors.add("fileOrigins: \"" + origin + "\" is not an origin (https://host or https://host:port, with nothing after it)");
+         }
+      }
       requirePositive(errors, "maxParallelToolCalls", maxParallelToolCalls);
       requirePositive(errors, "maxRowsToModel", maxRowsToModel);
       requirePositive(errors, "maxCellChars", maxCellChars);
@@ -356,6 +384,19 @@ public class AssistantQBitConfig implements QBitConfig
       if(value == null || value <= 0)
       {
          errors.add(name + " must be a positive number");
+      }
+   }
+
+
+
+   /*******************************************************************************
+    **
+    *******************************************************************************/
+   private static void requireNotNegative(List<String> errors, String name, Integer value)
+   {
+      if(value == null || value < 0)
+      {
+         errors.add(name + " must be zero or a positive number");
       }
    }
 
@@ -646,6 +687,143 @@ public class AssistantQBitConfig implements QBitConfig
    public AssistantQBitConfig withDefaultExposure(AiExposure defaultExposure)
    {
       this.defaultExposure = defaultExposure;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for maxRecordCardsPerTurn: how many cards of single records (the
+    ** render of get_record) one answer shows, each record once. Further ones
+    ** are left out; the step is still listed. A confirmation card is never
+    ** left out. 0 shows none.
+    *******************************************************************************/
+   public Integer getMaxRecordCardsPerTurn()
+   {
+      return (this.maxRecordCardsPerTurn);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for maxRecordCardsPerTurn
+    *******************************************************************************/
+   public void setMaxRecordCardsPerTurn(Integer maxRecordCardsPerTurn)
+   {
+      this.maxRecordCardsPerTurn = maxRecordCardsPerTurn;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for maxRecordCardsPerTurn
+    *******************************************************************************/
+   public AssistantQBitConfig withMaxRecordCardsPerTurn(Integer maxRecordCardsPerTurn)
+   {
+      this.maxRecordCardsPerTurn = maxRecordCardsPerTurn;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for maxRecordChipsPerTurn: how many record links (chips) one
+    ** answer shows, each record once. Further ones are left out.
+    *******************************************************************************/
+   public Integer getMaxRecordChipsPerTurn()
+   {
+      return (this.maxRecordChipsPerTurn);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for maxRecordChipsPerTurn
+    *******************************************************************************/
+   public void setMaxRecordChipsPerTurn(Integer maxRecordChipsPerTurn)
+   {
+      this.maxRecordChipsPerTurn = maxRecordChipsPerTurn;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for maxRecordChipsPerTurn
+    *******************************************************************************/
+   public AssistantQBitConfig withMaxRecordChipsPerTurn(Integer maxRecordChipsPerTurn)
+   {
+      this.maxRecordChipsPerTurn = maxRecordChipsPerTurn;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for maxOutputContinuations: how many times in one answer the
+    ** assistant goes on by itself after a reply stopped at the output ceiling
+    ** (each is a model call like any other: the spending limit, the kill
+    ** switch and the time limit of the answer all apply). After that the
+    ** answer ends as INCOMPLETE and the person says "continue". 0: never by
+    ** itself.
+    *******************************************************************************/
+   public Integer getMaxOutputContinuations()
+   {
+      return (this.maxOutputContinuations);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for maxOutputContinuations
+    *******************************************************************************/
+   public void setMaxOutputContinuations(Integer maxOutputContinuations)
+   {
+      this.maxOutputContinuations = maxOutputContinuations;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for maxOutputContinuations
+    *******************************************************************************/
+   public AssistantQBitConfig withMaxOutputContinuations(Integer maxOutputContinuations)
+   {
+      this.maxOutputContinuations = maxOutputContinuations;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for minOutputTokensPerRequest: the floor under what a provider's
+    ** row may lower the output ceiling of one reply to (the row's "max output
+    ** tokens per request"). A row below it is read as this floor, or as the
+    ** configured ceiling (models.mainMaxOutputTokens) when that is lower. 0:
+    ** no floor.
+    *******************************************************************************/
+   public Integer getMinOutputTokensPerRequest()
+   {
+      return (this.minOutputTokensPerRequest);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for minOutputTokensPerRequest
+    *******************************************************************************/
+   public void setMinOutputTokensPerRequest(Integer minOutputTokensPerRequest)
+   {
+      this.minOutputTokensPerRequest = minOutputTokensPerRequest;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for minOutputTokensPerRequest
+    *******************************************************************************/
+   public AssistantQBitConfig withMinOutputTokensPerRequest(Integer minOutputTokensPerRequest)
+   {
+      this.minOutputTokensPerRequest = minOutputTokensPerRequest;
       return (this);
    }
 
@@ -1644,11 +1822,319 @@ public class AssistantQBitConfig implements QBitConfig
 
 
    /*******************************************************************************
-    ** Fluent setter for allowedWidgetNames
+    ** Fluent setter for allowedWidgetNames: the dashboard widgets render_widget
+    ** may render. A widget that is not named here is refused, whoever asks
+    ** (the list is empty by default, so no widget is renderable until a host
+    ** names one). Naming a widget here is not enough: it is rendered only once
+    ** the tables it reads are declared too ({@link #withWidgetTables}).
     *******************************************************************************/
    public AssistantQBitConfig withAllowedWidgetNames(Set<String> allowedWidgetNames)
    {
       this.allowedWidgetNames = allowedWidgetNames;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for widgetTables
+    *******************************************************************************/
+   public Map<String, Set<String>> getWidgetTables()
+   {
+      return (this.widgetTables);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for widgetTables
+    *******************************************************************************/
+   public void setWidgetTables(Map<String, Set<String>> widgetTables)
+   {
+      this.widgetTables = widgetTables;
+   }
+
+
+
+   /*******************************************************************************
+    ** Declare the tables an allowed widget reads. The renderer of a widget is
+    ** code of the application: the assistant cannot see which tables it reads,
+    ** so the host says so here, for every widget it allows. An allowed widget
+    ** with no declaration is not rendered. A declared one is rendered through
+    ** the assistant only while every one of its tables may be read by the
+    ** assistant (data access not NONE: the code default, a pin, a row of an
+    ** administrator, a table kept from AI by its metadata, the tables of the
+    ** assistant itself) and by the signed-in person (the application is asked
+    ** as them). A widget that shows nothing of any table is declared with an
+    ** empty set, which is the host saying exactly that.
+    *******************************************************************************/
+   public AssistantQBitConfig withWidgetTables(String widgetName, Set<String> tableNames)
+   {
+      if(this.widgetTables == null)
+      {
+         this.widgetTables = new LinkedHashMap<>();
+      }
+      this.widgetTables.put(widgetName, tableNames == null ? Set.of() : new LinkedHashSet<>(tableNames));
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for fileReading: whether the assistant may read the files of every
+    ** table it may read (see {@link #withFileReading}).
+    *******************************************************************************/
+   public Boolean getFileReading()
+   {
+      return (this.fileReading);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for fileReading
+    *******************************************************************************/
+   public void setFileReading(Boolean fileReading)
+   {
+      this.fileReading = fileReading;
+   }
+
+
+
+   /*******************************************************************************
+    ** Turn reading the content of files on for every table the assistant may
+    ** read (false by default). Until a host turns it on, here or for single
+    ** tables ({@link #withFileSource}), the assistant reads no file: the tool
+    ** is not offered, and an upgrade changes nothing a model can see. With it
+    ** on, a file a record holds (a BLOB field, a field with a file-download
+    ** adornment) is read for a person who may read the record, within the
+    ** assistant's data access and field exposure. A table whose rows name
+    ** another record (an attachment table) is still read only when the host
+    ** declared what its rows are attached to.
+    *******************************************************************************/
+   public AssistantQBitConfig withFileReading(Boolean fileReading)
+   {
+      this.fileReading = fileReading;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for fileSources: the tables whose files the host let the assistant
+    ** read, with what the host said of them, by table name (see
+    ** {@link #withFileSource}).
+    *******************************************************************************/
+   public Map<String, AssistantFileSource> getFileSources()
+   {
+      return (this.fileSources);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for fileSources
+    *******************************************************************************/
+   public void setFileSources(Map<String, AssistantFileSource> fileSources)
+   {
+      this.fileSources = fileSources;
+   }
+
+
+
+   /*******************************************************************************
+    ** Let the assistant read the files of one table, and say what the table's
+    ** metadata does not: what a row is attached to (for an attachment table
+    ** this is required: see {@link AssistantFileSource}), the fields that hold
+    ** the file's name, media type and size, and which field is the file when
+    ** it has no file-download adornment and is not a BLOB.
+    *******************************************************************************/
+   public AssistantQBitConfig withFileSource(AssistantFileSource fileSource)
+   {
+      if(this.fileSources == null)
+      {
+         this.fileSources = new LinkedHashMap<>();
+      }
+      this.fileSources.put(fileSource.getTableName(), fileSource);
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for fileOrigins: where the assistant may fetch a file from when
+    ** the application keeps it outside itself (see {@link #withFileOrigins}).
+    *******************************************************************************/
+   public Set<String> getFileOrigins()
+   {
+      return (this.fileOrigins);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for fileOrigins
+    *******************************************************************************/
+   public void setFileOrigins(Set<String> fileOrigins)
+   {
+      this.fileOrigins = fileOrigins;
+   }
+
+
+
+   /*******************************************************************************
+    ** Allow the assistant to fetch files from these origins. An origin is a
+    ** scheme, a host and a port, with nothing after it:
+    ** "https://files.example.com" (port 443), "https://files.example.com:8443".
+    ** A file the application keeps in its own database is read through the
+    ** application and needs nothing here. A file it keeps elsewhere (an object
+    ** store) reaches the person as an address in the record; that address is a
+    ** value of a record, so the assistant's server fetches it only from an
+    ** origin named here, with no credentials, no redirect and one deadline for
+    ** the whole fetch. None by default: such a file is then not read. Only
+    ** https, unless an http origin is listed on purpose (local development).
+    *******************************************************************************/
+   public AssistantQBitConfig withFileOrigins(String... origins)
+   {
+      if(this.fileOrigins == null)
+      {
+         this.fileOrigins = new LinkedHashSet<>();
+      }
+      for(String origin : origins)
+      {
+         this.fileOrigins.add(origin.strip());
+      }
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for fileFetchSeconds: the deadline of fetching one file from
+    ** outside the application, for all of it (connecting, the answer and its
+    ** body); 20 by default.
+    *******************************************************************************/
+   public Integer getFileFetchSeconds()
+   {
+      return (this.fileFetchSeconds);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for fileFetchSeconds
+    *******************************************************************************/
+   public void setFileFetchSeconds(Integer fileFetchSeconds)
+   {
+      this.fileFetchSeconds = fileFetchSeconds;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for fileFetchSeconds
+    *******************************************************************************/
+   public AssistantQBitConfig withFileFetchSeconds(Integer fileFetchSeconds)
+   {
+      this.fileFetchSeconds = fileFetchSeconds;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for fileParseSeconds: how long taking the text out of a PDF or a
+    ** workbook may take before the file is reported as not read; 15 by default.
+    *******************************************************************************/
+   public Integer getFileParseSeconds()
+   {
+      return (this.fileParseSeconds);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for fileParseSeconds
+    *******************************************************************************/
+   public void setFileParseSeconds(Integer fileParseSeconds)
+   {
+      this.fileParseSeconds = fileParseSeconds;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for fileParseSeconds
+    *******************************************************************************/
+   public AssistantQBitConfig withFileParseSeconds(Integer fileParseSeconds)
+   {
+      this.fileParseSeconds = fileParseSeconds;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for fileReadMaxBytes: the most bytes of a file the assistant
+    ** fetches to read it (2 MB by default). A text file larger than this is
+    ** read up to here and the answer says so; a PDF or a workbook larger than
+    ** this is not read.
+    *******************************************************************************/
+   public Integer getFileReadMaxBytes()
+   {
+      return (this.fileReadMaxBytes);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for fileReadMaxBytes
+    *******************************************************************************/
+   public void setFileReadMaxBytes(Integer fileReadMaxBytes)
+   {
+      this.fileReadMaxBytes = fileReadMaxBytes;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for fileReadMaxBytes
+    *******************************************************************************/
+   public AssistantQBitConfig withFileReadMaxBytes(Integer fileReadMaxBytes)
+   {
+      this.fileReadMaxBytes = fileReadMaxBytes;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for fileReadMaxChars: the most characters of a file one tool
+    ** result carries (20,000 by default). A longer file is read in parts.
+    *******************************************************************************/
+   public Integer getFileReadMaxChars()
+   {
+      return (this.fileReadMaxChars);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for fileReadMaxChars
+    *******************************************************************************/
+   public void setFileReadMaxChars(Integer fileReadMaxChars)
+   {
+      this.fileReadMaxChars = fileReadMaxChars;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for fileReadMaxChars
+    *******************************************************************************/
+   public AssistantQBitConfig withFileReadMaxChars(Integer fileReadMaxChars)
+   {
+      this.fileReadMaxChars = fileReadMaxChars;
       return (this);
    }
 
