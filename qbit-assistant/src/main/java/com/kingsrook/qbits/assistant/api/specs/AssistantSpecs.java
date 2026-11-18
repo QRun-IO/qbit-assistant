@@ -64,7 +64,7 @@ import io.javalin.http.HttpStatus;
 public final class AssistantSpecs
 {
    public static final String EXTENSION_NAME    = "assistant";
-   public static final String EXTENSION_VERSION = "1.10.0";
+   public static final String EXTENSION_VERSION = "1.11.0";
    public static final String PREFIX            = "/assistant";
 
 
@@ -261,6 +261,10 @@ public final class AssistantSpecs
          "changes", array(freeObject("A record create or update, one per field written: field, label, value (after) and, for an update, before (the value when the change was proposed, as the user may see it). A process run (process_run), one per line of its card: field, label, value (the process, each input, the records it runs over, how it runs, where it stops for the user)."), null).withNullable(true),
          "processName", string("A process run: the process.").withNullable(true), "processLabel", string("A process run: the process's label.").withNullable(true),
          "before", array(freeObject("A record delete, one per field the user may see: field, label, value (when the delete was proposed)."), null).withNullable(true),
+         "recordCount", integer("A process run over a set of records: how many records.").withNullable(true),
+         "records", array(freeObject("A process run over a set of records, one per record, all of them: id, label, href. The card lists them and scrolls."), null).withNullable(true),
+         "recordsBefore", freeObject("A process run over a set of records, what was kept of them as they were when the run was proposed: count, sampleCap, and sample (one per record of the sample: "
+            + "id, label, values as the user may see them).").withNullable(true),
          "outcome", string("After a confirm: the tool outcome.").withNullable(true), "message", string("After a confirm: what happened.").withNullable(true),
          "href", string("After a confirm: the written record's /app link.").withNullable(true)));
       rs.put("AssistantActionListResponseV1", object("The user's own pending actions, newest first.",

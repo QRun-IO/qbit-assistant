@@ -202,7 +202,7 @@ public class AssistantRuntime
       this.ragService = new RagService(this, vectors, uiApiGateway);
       this.knowledgeTool = new KnowledgeTool(this, ragService, vectors);
       this.bulkLoadTools = new BulkLoadTools(qInstance, dataAccessService, config.getBulkLoadRunner());
-      this.processTools = new ProcessTools(qInstance, dataAccessService, uiApiGateway, exposurePolicy, new AiRedactor(settings.getCustomRedactionPatterns()));
+      this.processTools = new ProcessTools(qInstance, dataAccessService, uiApiGateway, exposurePolicy, new AiRedactor(settings.getCustomRedactionPatterns()), toolbox);
       this.attachmentService = new AttachmentService(config.getAttachments(), new UploadRefSource());
       ///////////////////////////////////////////////////////////////////////
       // every tool, registered once: the QBit's own families, named here, //

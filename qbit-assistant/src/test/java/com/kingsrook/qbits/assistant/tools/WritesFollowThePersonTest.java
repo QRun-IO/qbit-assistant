@@ -218,10 +218,13 @@ class WritesFollowThePersonTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** A person who may change some tables and not another is refused on that
-    ** one with the answer the screen gives them: the confirmed change is the
-    ** person's own request, and what the operation answers is what they are
-    ** told. list_tables says beforehand what they may do where.
+    ** A person who may change some tables and not another gets no card for
+    ** that one: list_tables says beforehand what they may do where, and a
+    ** change the application will certainly refuse is not proposed; they are
+    ** told so. A change that was proposed while they held the permission and
+    ** is confirmed after they lost it is refused with the answer the screen
+    ** gives them: the confirmed change is the person's own request, and what
+    ** the operation answers is what they are told.
     *******************************************************************************/
    @Test
    void aChangeThePersonMayNotMakeIsRefusedWithTheOperationsOwnAnswer() throws Exception
@@ -237,11 +240,19 @@ class WritesFollowThePersonTest extends BaseAssistantTest
       assertThat(tables.get("media")).containsEntry("canInsert", false).containsEntry("canEdit", false).containsEntry("canDelete", false);
       assertThat(tables.get("page")).containsEntry("canInsert", true).containsEntry("canEdit", true).containsEntry("canDelete", true);
 
-      AssistantToolCall proposed = outcome.toolCalls().get(1);
-      assertThat(proposed.getPendingActionId()).isNotNull();
-      Map<String, Object> confirmed = api(AUTHOR).confirmAction(proposed.getPendingActionId());
+      AssistantToolCall refused = outcome.toolCalls().get(1);
+      assertThat(refused.getPendingActionId()).as("no card for a change that will certainly be refused").isNull();
+      assertThat(refused.getOutcome()).isEqualTo("DENIED");
+      assertThat(refused.getPermissionCheck()).isEqualTo("uiApi:GET /metaData/table/{tableName}:insertPermission");
+      assertThat(refused.getResultJson()).contains("does not have permission to create Media records").contains("there is no card");
 
-      UiApiResult onScreen = RuntimeInternals.gateway(config.getRuntime()).invoke(new UiApiCall("POST", "/table/{tableName}").withPathParam("tableName", "media").withJsonBody(Map.of("fileName", "new.png"))
+      ToolCallOutcome card = config.getRuntime().getToolCalls().executeAndLog(ToolCalls.call(config, AUTHOR, UiApiToolbox.CREATE_RECORD,
+         input("table", "page", "values", Map.of("title", "Proposed while permitted"))), null, false);
+      assertThat(card.extras().getPendingActionId()).as("a change they may make gets its card").isNotNull();
+      AssistantTestFixture.revoke(AUTHOR, "page.insert");
+      Map<String, Object> confirmed = api(AUTHOR).confirmAction(card.extras().getPendingActionId());
+
+      UiApiResult onScreen = RuntimeInternals.gateway(config.getRuntime()).invoke(new UiApiCall("POST", "/table/{tableName}").withPathParam("tableName", "page").withJsonBody(Map.of("title", "On screen"))
          .withSessionUUID(AUTHOR));
       assertThat(onScreen.status()).isEqualTo(403);
       assertThat(confirmed).containsEntry("status", AssistantPendingAction.STATUS_FAILED).containsEntry("outcome", "DENIED").containsEntry("httpStatus", 403);

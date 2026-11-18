@@ -1,5 +1,44 @@
 # Upgrading qbit-assistant
 
+## One confirmation runs a set to its end (Unreleased, UI API extension assistant 1.11.0)
+
+**After this upgrade a person confirms a run over a set of records once, and it runs to its end: through a table's own bulk edit or bulk delete, or through a process on the host's reviewed list. It comes back to them only when the process would do something their card did not show.** Design and safety argument: `docs/one-card-for-a-set.md`.
+
+### What a host must change
+
+Nothing, for a host on core's defaults: no configuration, no schema change, no permission, no settings row.
+
+One case needs a setting in the host's code. **If the application hands runs of 500 records or fewer to a background job** (it lowered core's `durableThresholdRows` below the sets it wants the assistant to run, or marked a process the assistant may run `alwaysDurable`), core creates that job waiting unless the host lets jobs that came through the assistant start by themselves:
+
+```java
+DurableJobsMetaData.of(qInstance).withAssistantAutoStartMaxRows(500);   // the largest set the assistant runs is 500 records
+```
+
+Without it such a run ends on its card as "did not run": the assistant cancels the waiting job, as the person, instead of leaving it to wait (a waiting job needs a second action from the person, and two of them have core refuse the person's next run). With core's default threshold (1,000 rows) no run through the assistant is handed to a job, and nothing needs setting.
+
+### What changes for a person
+
+- One card for a set, and one confirmation. The card shows the process, what its screens say, every input with its value (given, its default, or left empty), and the records (how many, a few by name).
+- A run comes back with a new card when the process reaches a screen that was not on the card, has another value for an input than the card showed, shows values or records that did not exist when the card was made, counts other records than the card, reports a warning or an error for a record, says nothing at its review of what will happen to the records, or (a host's own process) says something at its review that the card did not.
+- A person who may not make a change is told so, and is no longer offered a card that would be refused.
+- **Cards proposed under the previous release are refused at confirmation** with "propose it again": their stored proposal has no record of what the card displayed. Cards live 15 minutes, so this affects only cards open across the upgrade.
+
+### What the panel must draw
+
+- **The list of records.** A released panel draws the card's lines, which name five records of a set. The whole set is sent on the card as `records` (id, label, href for each): the panel must draw that list (it scrolls) for a person to see every record before confirming. Until it does, a person sees five names and the count. The names are in the order the application returned the records, not in an order the model chose.
+- `recordsBefore` (what was kept of the records as they were) is sent too.
+
+### What changes for a host's own process on the reviewed list
+
+- It runs through its own `init` and `step` operations also when it may run as a durable job. The assistant no longer calls `POST /processes/{processName}/jobs`.
+- Its forms are filled with the values of the card and passed, when they are screens of the process's own list of steps and show what the card showed. A screen outside that list (an optional step a backend step routes the run through), a screen the process changes while it runs (`processMetaDataAdjustment`) and every screen of a state-machine process stop the run for a new card.
+- Its review is passed only when its lines (`validationSummary`) are all fine and count every record of the card. A process that is not core's streamed one is never asked to "validate fully" by the assistant (its next step may be the one that stores), so it must put its lines on the review itself; with a warning, an error, or no lines at all, the run comes back to the person. A line of status INFO at its review brings the run back too: put what a person must know before confirming into the process's help text or inputs (both are on the first card) if one confirmation should be enough.
+- If the application hands the work to a background job and the person may not read jobs (core asks for the jobs table's read permission), the card says the outcome could not be read. Give the people who use the assistant read access to their own jobs if runs are diverted.
+
+### API
+
+- UI API extension `assistant` 1.11.0 (additive): `AssistantActionV1` gains `recordCount`, `records` and `recordsBefore` for a run over a set. A panel that does not know them draws the card's lines as before.
+
 ## render_widget renders only widgets the host allowed (Unreleased)
 
 **After this upgrade the assistant renders no dashboard widget until the application names it in code.** Until now `render_widget` rendered any widget the signed-in person may see, including one that shows rows of a table the assistant may not read.
@@ -15,7 +54,6 @@ new AssistantQBitConfig()
 - Name the tables each allowed widget reads: **both calls are needed for every widget.** A widget that is allowed by name and has no `withWidgetTables` entry is refused. A declared one is closed whenever the assistant may not read one of its tables (a `NONE` row of an administrator, a pin, a table kept from AI) and for a person who may not read one of them. For a widget that shows nothing of any table, declare an empty set: `withWidgetTables("clock", Set.of())`.
 - Allow only widgets that render the same data for every person who can see them.
 - No schema change, no permission change, no settings row.
-
 ## The assistant runs a process the signed-in person may run (Unreleased, UI API extension assistant 1.10.0)
 
 **After this upgrade, with nothing else changed, the assistant can run two kinds of process for a person who may run them themselves, once that person confirmed the run on a card: a table's own bulk edit and its bulk delete, on a table the assistant may already change for that person.** Every other process stays closed until the application's code names it on a reviewed list. No DDL changes.

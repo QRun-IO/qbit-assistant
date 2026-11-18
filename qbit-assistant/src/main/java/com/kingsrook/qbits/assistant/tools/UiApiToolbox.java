@@ -1637,9 +1637,11 @@ public class UiApiToolbox
 
    /*******************************************************************************
     ** create / update / delete: checked against data access, then proposed
-    ** (pending action). An update or a delete reads the record as the person
-    ** first, so a record they may not read is refused here with the UI API's
-    ** own answer. A write runs only from executeConfirmedWrite, once the person
+    ** (pending action). No card is made for a change the application will
+    ** certainly refuse: it is asked first, as the person, whether they may make
+    ** this kind of change to the table ({@link TablePermissions}), and an
+    ** update or a delete reads the record as the person, so a record they may
+    ** not read is refused here with the UI API's own answer. A write runs only from executeConfirmedWrite, once the person
     ** confirmed, as that person: the UI API decides with their permissions as
     ** they are then, and a person who may not make the change gets the answer
     ** the screen would give them.
@@ -1677,6 +1679,33 @@ public class UiApiToolbox
             }
             values.put(entry.getKey(), entry.getValue());
          }
+      }
+
+      ///////////////////////////////////////////////////////////////////////
+      // no card for what cannot happen: the application is asked, as the  //
+      // person, whether they may make this kind of change to records of   //
+      // this table (what it tells their own screens). When they may not,  //
+      // they are told so and nothing is proposed. It refuses only what    //
+      // the application says it will refuse; the change itself is still   //
+      // decided by the application when the person confirms it            //
+      ///////////////////////////////////////////////////////////////////////
+      TablePermissions.Change change = CREATE_RECORD.equals(toolName) ? TablePermissions.Change.CREATE
+         : (UPDATE_RECORD.equals(toolName) ? TablePermissions.Change.EDIT : TablePermissions.Change.DELETE);
+      if(context.gateway().isInvocable("GET", TablePermissions.PATH))
+      {
+         String      proposing = outcome.operation;
+         UiApiResult asked     = call(context, outcome, new UiApiCall("GET", TablePermissions.PATH).withPathParam("tableName", tableName));
+         if(!asked.isSuccess())
+         {
+            return;
+         }
+         if(TablePermissions.certainlyRefused(asMap(asked.json()), change))
+         {
+            deny(outcome.result, TablePermissions.CHECK + change.flag(), TablePermissions.refusal(label(table), change));
+            return;
+         }
+         outcome.operation = proposing;
+         outcome.httpStatus = null;
       }
 
       ///////////////////////////////////////////////////////////////////////
@@ -1769,7 +1798,7 @@ public class UiApiToolbox
     ** nothing else: the values cannot be read back from it, since it covers
     ** the whole record and not one field.
     *******************************************************************************/
-   static String recordVersion(String tableName, String recordId, Map<String, Object> record) throws QException
+   public static String recordVersion(String tableName, String recordId, Map<String, Object> record) throws QException
    {
       try
       {
@@ -2011,6 +2040,36 @@ public class UiApiToolbox
          rs.put(name, visible);
       }
       return (rs);
+   }
+
+
+
+   /*******************************************************************************
+    ** What a card may show of a record the person read, for another tool family
+    ** of this QBit (a process run over a set keeps a sample of its records as
+    ** they were): the values after the exposure rules of get_record, masked,
+    ** redacted and noted for the stored transcript like every value a tool
+    ** shows. It reads nothing: the record is one the caller got from the UI API
+    ** as the person.
+    **
+    ** @param fields the fields wanted; null for every field the assistant may
+    **               see the values of
+    *******************************************************************************/
+   public Map<String, Object> shownValues(Context context, QTableMetaData table, Map<String, Object> record, Set<String> fields, Set<String> redactions)
+   {
+      return (visibleValues(table, record, fields, context, redactions));
+   }
+
+
+
+   /*******************************************************************************
+    ** The name of a record the person read, as a card or an answer shows it:
+    ** its record label, redacted like every value, or its primary key when it
+    ** has none.
+    *******************************************************************************/
+   public String shownLabel(Context context, Map<String, Object> record, String id, Set<String> redactions)
+   {
+      return (sanitize(record.get("recordLabel") instanceof String label && StringUtils.hasContent(label) ? label : id, context, redactions));
    }
 
 
