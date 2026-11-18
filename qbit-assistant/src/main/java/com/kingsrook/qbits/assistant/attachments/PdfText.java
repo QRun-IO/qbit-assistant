@@ -21,8 +21,10 @@ import java.io.IOException;
 import java.io.Writer;
 import org.apache.pdfbox.io.MemoryUsageSetting;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.pdfbox.text.TextPosition;
 
 
 /*******************************************************************************
@@ -32,9 +34,26 @@ import org.apache.pdfbox.text.PDFTextStripper;
  ** script engine), embedded files and external references are never opened,
  ** and document scratch storage is memory-only and capped. This is not a
  ** whole-process heap limit. The host's configured font mapper is preserved.
+ **
+ ** The glyphs taken of one PDF are bounded. PDFBox keeps the position of
+ ** every glyph of a page until the page ends, and a small file can hold a
+ ** great many (repeated text packs about a thousand to one: six million
+ ** glyphs on one page in 17 KB), so neither the cap on pages nor the cap on
+ ** the characters kept bounds the memory reading takes. Glyphs are counted as
+ ** they are taken: at most twice the characters asked for (a glyph can be
+ ** drawn twice for one character), and never more than {@link #MAX_GLYPHS}.
+ ** At the bound reading stops, what was taken of the page is written, and
+ ** the text is reported as truncated.
  *******************************************************************************/
 public final class PdfText
 {
+   ///////////////////////////////////////////////////////////////////////////
+   // the most glyphs taken of one PDF, whatever is asked for. A position   //
+   // costs a few hundred bytes while its page is read, so this is some     //
+   // tens of megabytes; an ordinary page has a few thousand glyphs         //
+   ///////////////////////////////////////////////////////////////////////////
+   public static final int MAX_GLYPHS = 200_000;
+
    /*******************************************************************************
     ** The text of the first pages and whether anything was cut.
     *******************************************************************************/
@@ -67,7 +86,7 @@ public final class PdfText
          int pages     = document.getNumberOfPages();
          int pagesRead = Math.min(pages, maxPages);
 
-         PDFTextStripper stripper = new PDFTextStripper();
+         BoundedStripper stripper = new BoundedStripper((int) Math.min(MAX_GLYPHS, Math.max(1L, maxChars) * 2));
          stripper.setStartPage(1);
          stripper.setEndPage(pagesRead);
          CappedWriter writer = new CappedWriter(maxChars);
@@ -75,13 +94,13 @@ public final class PdfText
          {
             stripper.writeText(document, writer);
          }
-         catch(CappedWriter.Full full)
+         catch(CappedWriter.Full | BoundedStripper.Enough enough)
          {
-            ////////////////////////////////////////////
-            // enough text: stop reading more pages   //
-            ////////////////////////////////////////////
+            ///////////////////////////////////////////////////////////////////
+            // enough text, or enough glyphs: stop reading, keep what was read //
+            ///////////////////////////////////////////////////////////////////
          }
-         return (new Extracted(writer.text(), pages, pagesRead, writer.isFull() || pagesRead < pages));
+         return (new Extracted(writer.text(), pages, pagesRead, writer.isFull() || stripper.isBounded() || pagesRead < pages));
       }
       catch(InvalidPasswordException e)
       {
@@ -90,6 +109,94 @@ public final class PdfText
       catch(IOException | RuntimeException e)
       {
          throw (new AttachmentException("the PDF could not be parsed (it may be damaged or too complex).", e));
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** A text stripper that takes at most a number of glyphs of a document. Past
+    ** it, the page being read is not read on: what was taken of it is written
+    ** (so the text of a part is still text), and no further page is read.
+    *******************************************************************************/
+   static class BoundedStripper extends PDFTextStripper
+   {
+      private final int max;
+      private int       taken;
+      private boolean   bounded;
+
+
+
+      /*******************************************************************************
+       ** Thrown to stop reading once the bound is reached.
+       *******************************************************************************/
+      static class Enough extends RuntimeException
+      {
+         /*******************************************************************************
+          ** No stack trace: it is a way out, not a failure.
+          *******************************************************************************/
+         Enough()
+         {
+            super("enough glyphs", null, false, false);
+         }
+      }
+
+
+
+      /*******************************************************************************
+       **
+       *******************************************************************************/
+      BoundedStripper(int max) throws IOException
+      {
+         this.max = max;
+      }
+
+
+
+      /*******************************************************************************
+       ** Whether reading stopped at the bound.
+       *******************************************************************************/
+      boolean isBounded()
+      {
+         return (bounded);
+      }
+
+
+
+      /*******************************************************************************
+       ** Count each glyph as it is taken; stop past the bound.
+       *******************************************************************************/
+      @Override
+      protected void processTextPosition(TextPosition text)
+      {
+         if(taken >= max)
+         {
+            bounded = true;
+            throw (new Enough());
+         }
+         taken++;
+         super.processTextPosition(text);
+      }
+
+
+
+      /*******************************************************************************
+       ** Read a page; when the bound stops it midway, write what was taken of it
+       ** before the stop is passed on.
+       *******************************************************************************/
+      @Override
+      public void processPage(PDPage page) throws IOException
+      {
+         try
+         {
+            super.processPage(page);
+         }
+         catch(Enough enough)
+         {
+            writePage();
+            endPage(page);
+            throw (enough);
+         }
       }
    }
 

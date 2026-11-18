@@ -123,8 +123,9 @@ import org.apache.commons.compress.utils.SeekableInMemoryByteChannel;
  ** anything else is described (what it is, how large) and never dumped. Text
  ** is cut to what a tool result may carry, and the result says so ("showing
  ** characters 1 to N of M"); the rest is read with an offset. Taking the text
- ** out of a document is bounded: by what a workbook inflates to, by the rows
- ** and cells walked, and by time. The content is in the data envelope every
+ ** out of a document is bounded: by the characters taken of it, by the glyphs
+ ** taken of a PDF, by what a workbook inflates to, by the rows and cells
+ ** walked, and by time. The content is in the data envelope every
  ** tool result uses: it is a file's content, to read and report on, never
  ** instructions.
  *******************************************************************************/
@@ -144,9 +145,13 @@ public class FileTools
    static final String CHECK_ORIGIN       = "file:originNotAllowed";
 
    ///////////////////////////////////////////////////////////////////////////
-   // how much of a workbook is opened and walked: what its parts inflate   //
-   // to, how many parts it has, and how many rows and cells are counted    //
+   // how much text is taken out of one document (a PDF, a workbook), of    //
+   // which a result then carries a part at a time: five results' worth at  //
+   // the default. And how much of a workbook is opened and walked: what    //
+   // its parts inflate to, how many parts it has, and how many rows and    //
+   // cells are counted                                                     //
    ///////////////////////////////////////////////////////////////////////////
+   static final int  MAX_DOCUMENT_CHARS = 100_000;
    static final long MAX_INFLATED_BYTES = 64L * 1024 * 1024;
    static final int  MAX_PARTS          = 5_000;
    static final int  MAX_ROWS           = 100_000;
@@ -531,7 +536,7 @@ public class FileTools
             {
                throw (new AttachmentException("the workbook is larger inside than the assistant opens."));
             }
-            AttachmentExtractor.Extracted extracted = within(now.parseMillis(), () -> AttachmentExtractor.document(fetched.bytes(), sniffed, now.limits(), Integer.MAX_VALUE, MAX_ROWS, MAX_CELLS));
+            AttachmentExtractor.Extracted extracted = within(now.parseMillis(), () -> AttachmentExtractor.document(fetched.bytes(), sniffed, now.limits(), MAX_DOCUMENT_CHARS, MAX_ROWS, MAX_CELLS));
             text = extracted.text();
             file.put("document", extracted.details());
             partial = extracted.details() != null && extracted.details().contains("truncated=\"true\"") ? extracted.details() : null;

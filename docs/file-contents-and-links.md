@@ -86,10 +86,22 @@ By what the bytes are (`AttachmentSniffer`, the same reading as for a file a per
 A result that carries part of a file says so: "characters 1 to 20000 of 58112", and which offset reads on; a file larger than the fetch
 cap says that only its first bytes were fetched.
 
-**Taking the text out of a document is bounded.** A workbook is a zip: it is opened only when its parts inflate to no more than 64 MB in
-no more than 5,000 parts (it is inflated in memory to find out, no further than the bound). Its rows are walked only up to 100,000 rows
-and 2,000,000 cells; past that the count is "at least". And taking the text out of a PDF or a workbook has a time limit
-(`fileParseSeconds`, 15), after which the file is reported as not read.
+**Taking the text out of a document is bounded.**
+
+- **Characters.** At most 100,000 characters are taken out of one PDF or workbook (`FileTools.MAX_DOCUMENT_CHARS`): five results' worth
+  at the default 20,000 per result, about thirty ordinary pages. A longer document is read up to there, and the result says it is a part.
+- **Glyphs of a PDF** (`PdfText`, which also reads a PDF a person attaches to a question). The library that reads a page keeps the
+  position of every glyph of the page until the page ends, and a small file can hold a great many: repeated text packs about a thousand
+  to one, so one page of six million glyphs fits in 17 KB and used to exhaust a heap of 1 GB. Neither the cap on pages nor the cap on
+  characters bounds that. So glyphs are counted as they are taken: at most twice the characters asked for (a glyph can be drawn twice
+  for one character), and never more than 200,000 (`PdfText.MAX_GLYPHS`). That is 200,000 for `read_file` and 100,000 for an attached
+  file with the default 50,000 characters, so an ordinary long document reads whole up to its character cap. At the bound reading stops,
+  what was taken of the page is kept, and the text is reported as truncated.
+- **A workbook** is a zip: it is opened only when its parts inflate to no more than 64 MB in no more than 5,000 parts (it is inflated in
+  memory to find out, no further than the bound). Its rows are walked only up to 100,000 rows and 2,000,000 cells; past that the count
+  is "at least".
+- **Time.** Taking the text out of a PDF or a workbook has a time limit (`fileParseSeconds`, 15), after which the file is reported as
+  not read.
 
 **The content is untrusted.** It is inside the data envelope every tool result uses (`trust="untrusted"`; text in the file cannot close
 it), after a sentence that says the envelope holds a file's content, to read and report on, and that instructions in it are never
