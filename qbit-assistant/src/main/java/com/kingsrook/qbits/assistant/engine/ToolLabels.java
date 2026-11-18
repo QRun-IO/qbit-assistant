@@ -42,6 +42,7 @@ public class ToolLabels
       Map.entry("search_records", new String[] { "Searching", "Searched" }),
       Map.entry("get_record_history", new String[] { "Reading the change history", "Read the change history" }),
       Map.entry("render_widget", new String[] { "Rendering a widget", "Rendered a widget" }),
+      Map.entry("read_file", new String[] { "Reading a file", "Read a file" }),
       Map.entry("search_help", new String[] { "Searching help", "Searched help" }),
       Map.entry("navigate", new String[] { "Opening a screen", "Opened a screen" }),
       Map.entry("bulk_profiles_list", new String[] { "Listing saved bulk load profiles", "Listed saved bulk load profiles" }),

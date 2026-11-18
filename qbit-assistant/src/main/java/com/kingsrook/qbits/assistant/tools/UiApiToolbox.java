@@ -42,6 +42,7 @@ import com.kingsrook.qbits.assistant.engine.ToolCallService;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
 import com.kingsrook.qbits.assistant.tools.registry.ActionKinds;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
+import com.kingsrook.qbits.assistant.uiapi.UiApiDownload;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
 import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.AiExposure;
@@ -136,6 +137,7 @@ public class UiApiToolbox
       Map.entry(SEARCH_RECORDS, new String[] {"POST", "/search"}),
       Map.entry(RENDER_WIDGET, new String[] {"POST", "/widget/{widgetName}"}),
       Map.entry(RECORD_HISTORY, new String[] {"POST", "/table/{tableName}/query"}),
+      Map.entry(FileTools.READ_FILE, new String[] {"GET", FileTools.RECORD_PATH}),
       Map.entry(CREATE_RECORD, new String[] {"POST", "/table/{tableName}"}),
       Map.entry(UPDATE_RECORD, new String[] {"PATCH", "/table/{tableName}/{primaryKey}"}),
       Map.entry(DELETE_RECORD, new String[] {"DELETE", "/table/{tableName}/{primaryKey}"}));
@@ -167,6 +169,7 @@ public class UiApiToolbox
    private final AiRedactor        redactor;
    private final int               maxCellChars;
    private final AnalysisTools     analysis;
+   private final FileTools         files;
 
    private Supplier<WidgetRules> widgetRules = () -> WidgetRules.NONE;
 
@@ -183,6 +186,49 @@ public class UiApiToolbox
       this.redactor = redactor;
       this.maxCellChars = maxCellChars;
       this.analysis = new AnalysisTools(this, qInstance, dataAccess);
+      this.files = new FileTools(this, qInstance, exposurePolicy);
+   }
+
+
+
+   /*******************************************************************************
+    ** The host's settings for reading files (whether and for which tables it
+    ** is on, where files may be fetched from, the caps), read on every call.
+    *******************************************************************************/
+   public UiApiToolbox withFileSettings(Supplier<FileTools.Settings> settings)
+   {
+      files.setSettings(settings);
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether this person may read a record through the assistant: the
+    ** assistant may read its table, and the application, asked as the person,
+    ** hands the record over (GET /table/{tableName}/{primaryKey}). Nothing of
+    ** the record is used; no answer is a no.
+    *******************************************************************************/
+   boolean readsRecord(Context context, String tableName, String id) throws QException
+   {
+      if(qInstance.getTable(tableName) == null || !dataAccess.forTable(tableName).mode().allowsRead())
+      {
+         return (false);
+      }
+      UiApiCall call = new UiApiCall("GET", FileTools.RECORD_PATH).withPathParam("tableName", tableName).withPathParam("primaryKey", id);
+      context.prepare(call).withInvokedBy("assistant");
+      return (context.gateway().invoke(call).isSuccess());
+   }
+
+
+
+   /*******************************************************************************
+    ** Redact a text (when the policy says so) without cutting it: for the
+    ** content of a file, which has its own cap.
+    *******************************************************************************/
+   String redact(String value, Context context, Set<String> redactions)
+   {
+      return (value == null || !(context.policy() == null || context.policy().redactPii()) ? value : redactor.redact(value, redactions));
    }
 
 
@@ -290,6 +336,17 @@ public class UiApiToolbox
             public UiApiResult invoke(UiApiCall call) throws QException
             {
                return (inner.invoke(call.withTimeout(timeout)));
+            }
+
+
+
+            /*******************************************************************************
+             **
+             *******************************************************************************/
+            @Override
+            public UiApiDownload download(UiApiCall call, int maxBytes) throws QException
+            {
+               return (inner.download(call.withTimeout(timeout), maxBytes));
             }
          };
          return (new Context(sessionUUID, userTimezone, limited, policy, null, credentials, turnId));
@@ -495,6 +552,17 @@ public class UiApiToolbox
 
 
       /*******************************************************************************
+       ** Record the call a tool of this package made for itself (a download).
+       *******************************************************************************/
+      void called(String operation, Integer httpStatus)
+      {
+         this.operation = operation;
+         this.httpStatus = httpStatus;
+      }
+
+
+
+      /*******************************************************************************
        ** Whether the tool failed unexpectedly (an exception, not a refusal or a
        ** bad input): the user is told a step failed.
        *******************************************************************************/
@@ -597,6 +665,8 @@ public class UiApiToolbox
       byName.put(RENDER_WIDGET, tool(RENDER_WIDGET, "Render a dashboard widget the user can see, by name, with optional parameters.",
          AiJsonSchema.object(AiJsonSchema.properties("name", AiJsonSchema.string("The widget name."), "params", AiJsonSchema.array(param, "Optional widget parameters (e.g., a record id).")), List.of("name"))));
 
+      byName.put(FileTools.READ_FILE, FileTools.definition());
+
       byName.put(RECORD_HISTORY, tool(RECORD_HISTORY, "Read a record's change history (who changed which fields when), as the record's audit panel shows it.",
          AiJsonSchema.object(AiJsonSchema.properties(
             "table", AiJsonSchema.string("Table name from list_tables"),
@@ -668,6 +738,12 @@ public class UiApiToolbox
       {
          String  name    = definition.getName();
          boolean offered = WRITE_TOOLS.contains(name) ? !writable.isEmpty() : (!AnalysisTools.SAVE_ANALYSIS.equals(name) || writable.contains(AnalysisTools.SAVED_TABLE));
+
+         ////////////////////////////////////////////////////////////////////
+         // reading files is offered only where a host turned it on: until  //
+         // then the tools a model is given are what they were              //
+         ////////////////////////////////////////////////////////////////////
+         offered &= !FileTools.READ_FILE.equals(name) || files.isOn();
          if((policy == null || policy.allows(name)) && offered)
          {
             rs.add(definition);
@@ -754,6 +830,7 @@ public class UiApiToolbox
             case SEARCH_RECORDS -> searchRecords(context, outcome, in);
             case RENDER_WIDGET -> renderWidget(context, outcome, in);
             case RECORD_HISTORY -> recordHistory(context, outcome, in);
+            case FileTools.READ_FILE -> files.read(context, outcome, in);
             case AnalysisTools.ANALYZE_RECORDS -> analysis.analyze(context, outcome, in);
             case AnalysisTools.SAVE_ANALYSIS -> analysis.proposeSave(context, outcome, in);
             case CREATE_RECORD, UPDATE_RECORD, DELETE_RECORD -> write(context, outcome, toolName, in);
@@ -1025,6 +1102,11 @@ public class UiApiToolbox
       data.put("label", described.get("label"));
       data.put("primaryKeyField", described.get("primaryKeyField"));
       data.put("fields", rows);
+      List<String> fileFields = files.readableFileFields(table);
+      if(!fileFields.isEmpty())
+      {
+         data.put("files", Map.of("fields", fileFields, "note", "Each record holds a file in these fields. " + FileTools.READ_FILE + " reads its content."));
+      }
       outcome.result.withOutcome(AiToolOutcome.OK).withTableName(tableName).withRowCount(rows.size()).withSummary("Described " + label(table))
          .withPermissionCheck("uiApi:GET /metaData/table:" + outcome.httpStatus)
          .withModelContent(AiDataEnvelope.wrap(DESCRIBE_TABLE, tableName, JsonUtils.toJson(data)));

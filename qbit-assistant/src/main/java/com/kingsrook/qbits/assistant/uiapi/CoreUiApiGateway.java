@@ -17,6 +17,8 @@
 package com.kingsrook.qbits.assistant.uiapi;
 
 
+import java.io.IOException;
+import java.util.Arrays;
 import java.util.Locale;
 import java.util.function.Supplier;
 import com.kingsrook.qqq.backend.core.exceptions.QException;
@@ -26,6 +28,7 @@ import com.kingsrook.qqq.middleware.javalin.specs.invoke.HeaderedUiApiInvoker;
 import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
 import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiInvoker;
 import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiResponse;
+import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiStreamResponse;
 import com.kingsrook.qqq.middleware.javalin.specs.v1.MiddlewareVersionV1;
 import com.kingsrook.qqq.openapi.model.HttpMethod;
 
@@ -117,6 +120,57 @@ public class CoreUiApiGateway implements UiApiGateway
    @Override
    public UiApiResult invoke(UiApiCall call) throws QException
    {
+      UiApiResponse response = invoker().invoke(request(call));
+      return (new UiApiResult(response.getStatus(), response.getBody()));
+   }
+
+
+
+   /*******************************************************************************
+    ** The same call, for an operation that answers with a file: its body is
+    ** read as bytes, and no more of it than maxBytes (one byte more is looked
+    ** for, to know whether there was more). A redirect is not followed: where
+    ** it leads is handed back.
+    *******************************************************************************/
+   @Override
+   public UiApiDownload download(UiApiCall call, int maxBytes) throws QException
+   {
+      try(UiApiStreamResponse response = invoker().invokeForStream(request(call)))
+      {
+         String contentType = response.getHeader("Content-Type");
+         String location    = response.getHeader("Location");
+         Long   length      = null;
+         try
+         {
+            length = response.getHeader("Content-Length") == null ? null : Long.valueOf(response.getHeader("Content-Length").strip());
+         }
+         catch(NumberFormatException e)
+         {
+            length = null;
+         }
+         if(!response.isSuccess())
+         {
+            String body = response.getStatus() >= 300 && response.getStatus() < 400 ? null : response.readBodyAsString();
+            return (new UiApiDownload(response.getStatus(), contentType, new byte[0], false, length, location, new UiApiResult(response.getStatus(), body).errorMessage()));
+         }
+         byte[] read = response.getInputStream().readNBytes(Math.max(0, maxBytes) + 1);
+         boolean more = read.length > Math.max(0, maxBytes);
+         return (new UiApiDownload(response.getStatus(), contentType, more ? Arrays.copyOf(read, Math.max(0, maxBytes)) : read, more, length, location, null));
+      }
+      catch(IOException e)
+      {
+         throw (new QException("The file could not be read from " + call.operation(), e));
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** The invoker's request for a call: only a spec'd operation, only with the
+    ** person's credentials.
+    *******************************************************************************/
+   private HeaderedUiApiInvoker.HeaderedRequest request(UiApiCall call) throws QException
+   {
       if(call == null || call.getMethod() == null || call.getPathTemplate() == null)
       {
          throw (new QException("A UI API call needs a method and a path template"));
@@ -163,8 +217,7 @@ public class CoreUiApiGateway implements UiApiGateway
       {
          request.withJsonBody(call.getJsonBody());
       }
-      UiApiResponse response = invoker().invoke(request);
-      return (new UiApiResult(response.getStatus(), response.getBody()));
+      return (request);
    }
 
 }

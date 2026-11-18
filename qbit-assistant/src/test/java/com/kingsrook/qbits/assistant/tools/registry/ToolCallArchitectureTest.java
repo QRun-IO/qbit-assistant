@@ -326,9 +326,10 @@ class ToolCallArchitectureTest
       {
          ///////////////////////////////////////////////////////////////////
          // the runtime builds the toolboxes and their families, and     //
-         // hands the record tools the host's rules for widgets          //
+         // hands the record tools the host's rules for widgets and for  //
+         // reading files                                                //
          ///////////////////////////////////////////////////////////////////
-         return ("<init>".equals(name) || "withScheduledDeliveryCheck".equals(name) || "withWidgetRules".equals(name));
+         return ("<init>".equals(name) || "withScheduledDeliveryCheck".equals(name) || "withWidgetRules".equals(name) || "withFileSettings".equals(name));
       }
       if(owner.equals(UiApiToolbox.class.getName()))
       {
