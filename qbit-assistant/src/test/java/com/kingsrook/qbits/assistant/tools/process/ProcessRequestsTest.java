@@ -46,8 +46,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  ** What the process tools send to the application, call by call.
  **
  ** The application here is the fixture's own UI API with every call noted on
- ** its way. It offers no operation that creates a durable job, and reports
- ** backgroundSync as a process that may run as one.
+ ** its way. It reports backgroundSync as a process that may run as a durable
+ ** job.
  *******************************************************************************/
 class ProcessRequestsTest extends BaseAssistantTest
 {
@@ -70,7 +70,7 @@ class ProcessRequestsTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** The UI API, noted; without the operation that creates a job.
+    ** The UI API, noted.
     *******************************************************************************/
    @Override
    protected void customizeConfig(AssistantQBitConfig config)
@@ -84,7 +84,7 @@ class ProcessRequestsTest extends BaseAssistantTest
          @Override
          public boolean isInvocable(String method, String pathTemplate)
          {
-            return (!pathTemplate.equals(ProcessTools.LAUNCH_PATH) && core.isInvocable(method, pathTemplate));
+            return (core.isInvocable(method, pathTemplate));
          }
 
 
@@ -157,10 +157,9 @@ class ProcessRequestsTest extends BaseAssistantTest
 
       ToolCallOutcome proposed = call(ProcessTools.RUN, Map.of("process", "media.bulkEdit", "values", Map.of("mimeType", "image/webp"), "recordIds", List.of("1")));
       assertThat(proposed.result().getOutcome()).as(proposed.result().getModelContent()).isEqualTo(AiToolOutcome.OK);
-      Map<String, Object> stopped = json(String.valueOf(confirm(proposed).get("message")));
-      assertThat(stopped).as("the process runs for its other fields").containsEntry("status", "STOPPED_FOR_REVIEW");
-      Map<String, Object> done = confirm(call(ProcessTools.RUN, Map.of("run", String.valueOf(stopped.get("run")))));
+      Map<String, Object> done = confirm(proposed);
       assertThat(done).as(String.valueOf(done.get("message"))).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED);
+      assertThat(String.valueOf(done.get("resultSummary"))).as("the process runs for its other fields, to its end").startsWith("Media Bulk Edit finished");
 
       List<UiApiCall> runs = calls.stream().filter(call -> call.getPathTemplate().startsWith("/processes/")).toList();
       assertThat(runs).extracting(UiApiCall::operation).contains("POST " + ProcessTools.INIT_PATH, "POST " + ProcessTools.STEP_PATH);
@@ -198,23 +197,27 @@ class ProcessRequestsTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** A process that may run as a durable job is created as a job that waits
-    ** for the person, or it is not run. Where the application does not offer
-    ** the operation that creates a job, nothing is proposed, and nothing runs
-    ** on a confirmation.
+    ** A process that may run as a durable job is run like every other: through
+    ** its own init and step operations, as the person, when they confirm. The
+    ** assistant calls no operation that creates, starts or controls a job: if
+    ** work goes to a job, it is the application that sends it there.
     *******************************************************************************/
    @Test
-   void aProcessThatMayRunAsAJobIsNeverRunOnConfirmationInstead() throws Exception
+   void aProcessThatMayRunAsAJobRunsThroughItsOwnOperationsAndNoJobOperationIsCalled() throws Exception
    {
-      assertThat(String.valueOf(json(call(ProcessTools.DESCRIBE, Map.of("process", "backgroundSync")).result().getModelContent()).get("runs"))).isEqualTo("as a background job the user starts on its job record");
+      assertThat(String.valueOf(json(call(ProcessTools.DESCRIBE, Map.of("process", "backgroundSync")).result().getModelContent()).get("runs")))
+         .isEqualTo("when the user confirms, to its end on that one confirmation (the application may hand a large run to a background job of the user's)");
 
-      ToolCallOutcome refused = call(ProcessTools.RUN, Map.of("process", "backgroundSync", "recordIds", List.of("1", "2")));
-      assertThat(refused.result().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
-      assertThat(refused.result().getPermissionCheck()).isEqualTo("uiApi:notSpecd");
-      assertThat(refused.result().getModelContent()).contains("runs as a background job").contains("it is not run through the assistant").contains("/app/");
-      assertThat(refused.extras().getPendingActionId()).as("no card").isNull();
-      assertThat(calls).extracting(UiApiCall::operation).doesNotContain("POST " + ProcessTools.INIT_PATH, "POST " + ProcessTools.LAUNCH_PATH);
-      assertThat(ProcessFixture.RAN).as("the process did not run").isEmpty();
+      ToolCallOutcome proposed = call(ProcessTools.RUN, Map.of("process", "backgroundSync", "recordIds", List.of("1", "2")));
+      assertThat(proposed.result().getOutcome()).as(proposed.result().getModelContent()).isEqualTo(AiToolOutcome.OK);
+      assertThat(ProcessFixture.RAN).as("nothing runs before the person confirms").isEmpty();
+      assertThat(calls).extracting(UiApiCall::operation).doesNotContain("POST " + ProcessTools.INIT_PATH);
+
+      Map<String, Object> done = confirm(proposed);
+      assertThat(done).as(String.valueOf(done.get("message"))).containsEntry("status", AssistantPendingAction.STATUS_EXECUTED);
+      assertThat(ProcessFixture.RAN).singleElement().satisfies(ran -> assertThat(ran).containsEntry("process", "backgroundSync").containsEntry("records", 2).containsEntry("user", RUNNER));
+      assertThat(calls).extracting(UiApiCall::operation).contains("POST " + ProcessTools.INIT_PATH);
+      assertThat(calls).as("no operation on a job, and none that creates one").noneMatch(call -> call.getPathTemplate().contains("/jobs"));
    }
 
 

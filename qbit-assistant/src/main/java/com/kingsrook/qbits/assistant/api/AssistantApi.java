@@ -1339,6 +1339,21 @@ public class AssistantApi
             map.put("processName", plan.get("process"));
             map.put("processLabel", plan.get("label"));
             map.put("changes", plan.get("card") instanceof List<?> card ? card : List.of());
+            if(plan.get("records") instanceof List<?> records && !records.isEmpty())
+            {
+               //////////////////////////////////////////////////////////////////
+               // a run over a set: every record of the set by name (the card  //
+               // lists them and scrolls), and what was kept of them as they   //
+               // were: how many, and a capped sample of their values           //
+               //////////////////////////////////////////////////////////////////
+               map.put("recordCount", plan.get("count"));
+               map.put("records", ActionKinds.recordLinks(action.getTableName(), records));
+               Map<String, Object> before = action.getBeforeJson() == null ? null : storedObject(action.getBeforeJson());
+               if(before != null)
+               {
+                  map.put("recordsBefore", before);
+               }
+            }
          }
          if(action.getTableName() != null && runtime.getQInstance().getTable(action.getTableName()) != null)
          {

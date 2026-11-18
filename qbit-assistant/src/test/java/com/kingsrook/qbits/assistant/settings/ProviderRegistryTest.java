@@ -315,7 +315,7 @@ class ProviderRegistryTest extends BaseAssistantTest
       AssistantModel disabled = store.insert(new AssistantModel().withProviderId(row.getId()).withModelId("disabled").withEnabled(false));
       assertThatThrownBy(() -> service.forRow(row, "fallback")).hasMessageContaining("All models");
       AssistantModel model = store.insert(new AssistantModel().withProviderId(row.getId()).withModelId("active").withEnabled(true)
-         .withSupportsTools(false).withSupportsVision(true).withSupportsStreaming(false).withSupportsReasoningEffort(true).withContextWindowTokens(4096).withMaxOutputTokens(16));
+         .withSupportsTools(false).withSupportsVision(true).withSupportsStreaming(false).withSupportsReasoningEffort(true).withContextWindowTokens(4096).withMaxOutputTokens(8000));
       var active = service.forRow(row, "fallback");
       assertThat(active.model()).isEqualTo("active");
       var caps = active.provider().getCapabilities("active");
@@ -325,8 +325,8 @@ class ProviderRegistryTest extends BaseAssistantTest
       assertThat(caps.getReasoningEffort()).isTrue();
       assertThat(caps.getMaxContextTokens()).isEqualTo(4096);
       provider.thenText("OK");
-      active.provider().stream(new ModelRequest().withModel("active").withMaxTokens(32), t -> {}).await(Duration.ofSeconds(2));
-      assertThat(provider.getRequests().getLast().getMaxTokens()).isEqualTo(16);
+      active.provider().stream(new ModelRequest().withModel("active").withMaxTokens(16000), t -> {}).await(Duration.ofSeconds(2));
+      assertThat(provider.getRequests().getLast().getMaxTokens()).as("the model's row lowers the ceiling (not below the floor in code: see OutputCeilingTest)").isEqualTo(8000);
       assertThat(provider.getRequests().getLast().getCapabilities().getStreaming()).isFalse();
       assertThat(active.provider().countTokens(new ModelRequest())).isNull();
       assertThatThrownBy(() -> service.forRow(row.withModel("disabled"), "fallback")).hasMessageContaining("disabled");

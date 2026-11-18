@@ -101,6 +101,26 @@ components:
             type: "object"
           nullable: true
           type: "array"
+        recordCount:
+          description: "A process run over a set of records: how many records."
+          nullable: true
+          type: "integer"
+        records:
+          items:
+            additionalProperties: true
+            description: "A process run over a set of records, one per record, all\
+              \ of them: id, label, href. The card lists them and scrolls."
+            type: "object"
+          nullable: true
+          type: "array"
+        recordsBefore:
+          additionalProperties: true
+          description: "A process run over a set of records, what was kept of them\
+            \ as they were when the run was proposed: count, sampleCap, and sample\
+            \ (one per record of the sample: id, label, values as the user may see\
+            \ them)."
+          nullable: true
+          type: "object"
         outcome:
           description: "After a confirm: the tool outcome."
           nullable: true
@@ -552,7 +572,7 @@ info:
   description: "QQQ Assistant: conversations, streamed turns, feedback, pending actions\
     \ and data access explanations"
   title: "QQQ Middleware API extension: assistant"
-  version: "1.10.0"
+  version: "1.11.0"
 openapi: "3.0.3"
 paths:
   /qqq/v1/assistant/config:

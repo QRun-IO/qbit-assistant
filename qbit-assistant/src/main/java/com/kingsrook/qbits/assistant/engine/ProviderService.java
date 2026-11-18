@@ -237,7 +237,7 @@ public class ProviderService
          + "|" + settings.getApiVersion() + "|" + settings.getRegion() + "|" + settings.getCloudProject() + "|" + settings.getConnectTimeoutSeconds()
          + "|" + settings.getTlsCaBundle() + "|" + settings.getRequestTimeoutSeconds() + "|" + fingerprint(settings.getApiKey());
       AssistantModelProvider provider = built.computeIfAbsent(cacheKey, k -> type.create(settings));
-      return (new Active(row, row.getProviderType(), model, registry == null ? provider : new RegistryModelProvider(provider, registry)));
+      return (new Active(row, row.getProviderType(), model, registry == null ? provider : new RegistryModelProvider(provider, registry, config.getMinOutputTokensPerRequest())));
    }
 
 

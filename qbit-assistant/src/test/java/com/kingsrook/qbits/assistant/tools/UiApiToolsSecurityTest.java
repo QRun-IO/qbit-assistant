@@ -66,6 +66,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *******************************************************************************/
 class UiApiToolsSecurityTest extends BaseAssistantTest
 {
+   private static final String OWNER = "author-owner";
+
    /*******************************************************************************
     ** Flat v1 metadata is described without exposing hidden or NONE fields.
     *******************************************************************************/
@@ -228,6 +230,22 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
    private Map<String, Object> proposedThenConfirmed(String user, String toolName, Map<String, Object> in) throws Exception
    {
       UiApiToolbox.Outcome proposed = tool(user, null, toolName, in);
+      if(proposed.getResult().getOutcome() != AiToolOutcome.OK && !"GET /table/{tableName}/{primaryKey}".equals(proposed.getOperation()))
+      {
+         ///////////////////////////////////////////////////////////////////////
+         // no card for what cannot happen: the application told the person's //
+         // own screens that they may not make this kind of change to the     //
+         // table (or may not see the table at all), so nothing is proposed   //
+         ///////////////////////////////////////////////////////////////////////
+         assertThat(proposed.getPendingActionId()).as("a refused proposal makes no card").isNull();
+         assertThat(proposed.getOperation()).as("refused by what the application says of the table to this person").isEqualTo("GET " + TablePermissions.PATH);
+         Map<String, Object> refused = new LinkedHashMap<>();
+         refused.put("beforeACard", true);
+         refused.put("httpStatus", proposed.getHttpStatus());
+         refused.put("outcome", proposed.getResult().getOutcome().name());
+         refused.put("message", proposed.getResult().getModelContent());
+         return (refused);
+      }
       if(!UiApiToolbox.CREATE_RECORD.equals(toolName) && proposed.getResult().getOutcome() != AiToolOutcome.OK)
       {
          ///////////////////////////////////////////////////////////////////////
@@ -297,8 +315,12 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** No insert permission: even with data access READ_WRITE, the write the
-    ** person confirms gets the UI's 403.
+    ** No insert permission: even with data access READ_WRITE, a person the
+    ** UI refuses is refused by the assistant. Where the application says so
+    ** beforehand (what it tells that person's screens about the table), they
+    ** are told so and get no card; and a write that was proposed while they
+    ** had the permission and is confirmed after they lost it gets the UI's
+    ** own 403, with the UI's own message.
     *******************************************************************************/
    @Test
    void testWriteDeniedIsTheSameDenial() throws Exception
@@ -307,15 +329,29 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
       HttpResponse<String> ui = ui("POST", "/table/blog_post", AssistantTestFixture.EDITOR, "{\"title\":\"From the UI\"}");
       assertThat(ui.statusCode()).isEqualTo(403);
 
-      Map<String, Object> outcome = proposedThenConfirmed(AssistantTestFixture.EDITOR, UiApiToolbox.CREATE_RECORD,
-         input("table", "blog_post", "values", Map.of("title", "From the assistant")));
+      Map<String, Object> refused = proposedThenConfirmed(AssistantTestFixture.EDITOR, UiApiToolbox.CREATE_RECORD, input("table", "blog_post", "values", Map.of("title", "From the assistant")));
+      assertThat(refused).as("refused before a card").containsEntry("beforeACard", true).containsEntry("outcome", AiToolOutcome.DENIED.name());
+      assertThat(String.valueOf(refused.get("message"))).contains("does not have permission to create Blog Post records");
+      assertThat(proposedThenConfirmed(AssistantTestFixture.EDITOR, UiApiToolbox.DELETE_RECORD, input("table", "blog_post", "id", "1"))).containsEntry("beforeACard", true)
+         .containsEntry("outcome", AiToolOutcome.DENIED.name());
+      assertThat(ui("DELETE", "/table/blog_post/1", AssistantTestFixture.EDITOR, null).statusCode()).as("as the UI refuses it").isEqualTo(403);
+
+      ///////////////////////////////////////////////////////////////////////
+      // the permission goes between the card and the confirmation: the    //
+      // confirmed write is the person's own request, and the UI decides   //
+      ///////////////////////////////////////////////////////////////////////
+      String               author   = "author-denied";
+      UiApiToolbox.Outcome proposed = tool(author, null, UiApiToolbox.CREATE_RECORD, input("table", "blog_post", "values", Map.of("title", "From the assistant")));
+      assertThat(proposed.getPendingActionId()).as("the author may create posts: a card").isNotNull();
+      AssistantTestFixture.revoke(author, "blog_post.insert");
+      HttpResponse<String> now = ui("POST", "/table/blog_post", author, "{\"title\":\"From the UI\"}");
+      assertThat(now.statusCode()).isEqualTo(403);
+      QContext.init(qInstance, AssistantTestFixture.sessionFor(author));
+      Map<String, Object> outcome = new AssistantApi(config.getRuntime(), QContext.getQSession()).confirmAction(proposed.getPendingActionId());
       assertThat(outcome.get("httpStatus")).isEqualTo(403);
       assertThat(outcome.get("status")).isEqualTo(AssistantPendingAction.STATUS_FAILED);
       assertThat(outcome.get("outcome")).isEqualTo(AiToolOutcome.DENIED.name());
-      assertThat(String.valueOf(outcome.get("message"))).contains(new UiApiResult(ui.statusCode(), ui.body()).errorMessage());
-
-      assertThat(proposedThenConfirmed(AssistantTestFixture.EDITOR, UiApiToolbox.DELETE_RECORD, input("table", "blog_post", "id", "1")).get("httpStatus"))
-         .isEqualTo(ui("DELETE", "/table/blog_post/1", AssistantTestFixture.EDITOR, null).statusCode());
+      assertThat(String.valueOf(outcome.get("message"))).contains(new UiApiResult(now.statusCode(), now.body()).errorMessage());
    }
 
 
@@ -402,7 +438,7 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
    void testOnlyTheOwnerDecides() throws Exception
    {
       setAccess("blog_post", DataAccessMode.READ_WRITE);
-      UiApiToolbox.Outcome proposed = tool(AssistantTestFixture.EDITOR, PolicyService.ToolPolicy.defaults(), UiApiToolbox.UPDATE_RECORD,
+      UiApiToolbox.Outcome proposed = tool(OWNER, PolicyService.ToolPolicy.defaults(), UiApiToolbox.UPDATE_RECORD,
          input("table", "blog_post", "id", "1", "values", Map.of("title", "Changed")));
       Integer actionId = proposed.getPendingActionId();
       assertThat(actionId).isNotNull();
@@ -412,7 +448,7 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
       assertThatThrownBy(() -> other.confirmAction(actionId)).hasMessageContaining("not found");
       QContext.clear();
 
-      QContext.init(qInstance, AssistantTestFixture.sessionFor(AssistantTestFixture.EDITOR));
+      QContext.init(qInstance, AssistantTestFixture.sessionFor(OWNER));
       AssistantApi owner = new AssistantApi(config.getRuntime(), QContext.getQSession());
       assertThat(owner.rejectAction(actionId).get("status")).isEqualTo(AssistantPendingAction.STATUS_REJECTED);
       assertThatThrownBy(() -> owner.confirmAction(actionId)).hasMessageContaining("already");
@@ -514,9 +550,11 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
          Integer              httpStatus;
          String               outcome;
          String               content;
+         boolean              beforeACard = false;
          if(UiApiToolbox.WRITE_TOOLS.contains(toolName))
          {
             Map<String, Object> confirmed = proposedThenConfirmed(user, toolName, (Map<String, Object>) row[3]);
+            beforeACard = Boolean.TRUE.equals(confirmed.get("beforeACard"));
             httpStatus = (Integer) confirmed.get("httpStatus");
             outcome = (String) confirmed.get("outcome");
             content = String.valueOf(confirmed.get("message"));
@@ -529,8 +567,18 @@ class UiApiToolsSecurityTest extends BaseAssistantTest
             content = assistant.getResult().getModelContent();
          }
          assertThat(direct.statusCode()).as(row[0] + " via the UI").isBetween(400, 499);
-         assertThat(httpStatus).as(row[0] + " via the assistant").isEqualTo(direct.statusCode());
          assertThat(outcome).as(String.valueOf(row[0])).isIn(AiToolOutcome.DENIED.name(), AiToolOutcome.NOT_FOUND.name());
+         if(beforeACard)
+         {
+            /////////////////////////////////////////////////////////////////
+            // a write the application said beforehand it will refuse: the //
+            // person is refused without a card, by the application's own  //
+            // answer about the table (a 4xx, or its "may not" flag)       //
+            /////////////////////////////////////////////////////////////////
+            assertThat(httpStatus == 200 ? content : String.valueOf(httpStatus)).as(row[0] + " via the assistant").matches("(?s)4\\d\\d|.*does not have permission.*");
+            continue;
+         }
+         assertThat(httpStatus).as(row[0] + " via the assistant").isEqualTo(direct.statusCode());
          String message = new UiApiResult(direct.statusCode(), direct.body()).errorMessage();
          if(message != null)
          {

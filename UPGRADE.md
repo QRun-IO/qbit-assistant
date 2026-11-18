@@ -1,5 +1,117 @@
 # Upgrading qbit-assistant
 
+## The assistant can read the files of records (Unreleased)
+
+**Nothing changes on upgrade: reading the content of files is off until a host turns it on in code.** Turned on, the assistant reads the content of a file a record holds, for a person who may open it. An answer keeps no address of the application that the application did not give. No schema change, no permission, no API change. Design: `docs/file-contents-and-links.md`.
+
+### Before you turn it on
+
+- **Lock your attachment rows to the records they belong to, or declare them.** A row of an attachment table (a file, with fields that say which record of which table it belongs to) can usually be read by anyone who may read the attachment table. Reading the row is then not the same as being allowed to read the record it belongs to. The assistant does not read a file of such a table until you say what its rows are attached to; then it reads a file only when the person may read that record and the assistant may read that record's table. If your attachment table refers to one table through a plain reference, lock the rows to their records with a record security lock, or declare it with `withAttachedToRecordOf`.
+- **Decide which tables.** With `withFileReading(true)` every BLOB field and every field with a file-download adornment of every table the assistant may read becomes readable to a person who may read the record. To open single tables instead, declare a file source for each.
+- **Keep a file from the assistant** with the field's AI exposure (`AiFieldMetaData.withExposure`, anything but `VALUES`), the table's data access (`NONE`), or the tool switch of an administrator for `read_file`. A field that is hidden, of a password type or under a field security lock is not read.
+
+### What a host declares
+
+```java
+new AssistantQBitConfig()
+   // single tables ...
+   .withFileSource(new AssistantFileSource("document"))
+   .withFileSource(new AssistantFileSource("attachment")
+      .withAttachedTo("recordTable", "recordId")    // an attachment table: the fields that name the record a row belongs to
+      .withFileNameField("fileName").withMediaTypeField("mediaType").withSizeField("sizeBytes"))
+   // ... or every table the assistant may read (attachment tables still need their declaration)
+   .withFileReading(true)
+   // files kept outside the application (an object store): where they may be fetched from
+   .withFileOrigins("https://files.example.com");
+```
+
+- **`withFileSource(new AssistantFileSource(table))`** turns reading on for one table. Which field is the file is found from the metadata (a BLOB, a file-download adornment); `withFieldName` names it when the metadata does not.
+- **`withAttachedTo(tableField, idField)`** (or `withAttachedToRecordOf(table, idField)`, or `withStandsAlone()`) is required for a table whose rows name another record: without it the files of that table are refused, and the refusal says so. The chip of a file then opens the record it is attached to.
+- **`withFileOrigins(...)`** is required for files kept outside the application, where the record carries an address to download from. An origin is a scheme, a host and a port, with nothing after it (`https://files.example.com`, `https://files.example.com:8443`); only https, unless you list an http origin on purpose for local development. The address must be in the record when it is read through the UI API as the person (`GET /table/{tableName}/{primaryKey}`). Nothing but the address is sent: an address that needs a cookie or a header of its own cannot be read. An address that is itself a credential (a signed address) should be a virtual field or a field kept from AI: a stored field's value is shown to a model by `get_record` like any other.
+- **Limits, in code:** `withFileReadMaxBytes` (2 MB fetched of one file), `withFileReadMaxChars` (20,000 characters in one tool result; a longer file is read in parts), `withFileFetchSeconds` (20: the deadline of one fetch from outside, for all of it), `withFileParseSeconds` (15: taking the text out of a PDF or a workbook). A PDF and a workbook are read within the limits of attachments (`withAttachments`), and at most 100,000 characters are taken out of one document.
+- **A PDF a person attaches to a question** is now read up to a bound of glyphs as well (twice its character cap, at most 200,000): a PDF with more on its pages than that is read in part and marked as truncated, where it used to be read to the end of each page whatever that took.
+
+### What to know
+
+- **Not readable yet:** images kept with records (a person can attach an image to a question instead), a PDF without a text layer, word-processor and presentation files, archives. These are described (name, type, size), never dumped.
+- **Links.** An address of the application that the model writes and the application did not give (in a tool result, earlier in the conversation, or as the page the person is on) is removed from the answer, with a notice: as a link it keeps its words, as plain text it becomes "(link removed)". A path that is only written inside the content of a file or a record does not count as given. Links the tools give are unchanged. This applies with or without file reading.
+- **Your panel is the control for addresses of other sites.** The rule above is about paths of the application. An answer can still name an address of another site or an image from one; which of those the panel turns into links, and that it loads no image from outside, is the panel's to enforce.
+- **A custom `UiApiGateway`** (a host or a test that supplies its own) reads no BLOB until it implements `download`; the default refuses with a message. `CoreUiApiGateway` implements it.
+- The system prompt gains a rule (links), so the cached request prefix changes once. The tool set gains `read_file` only where a host turned file reading on; an administrator who lists allowed tools on a policy adds `read_file` there to offer it.
+
+## Compact answers and the output ceiling (Unreleased)
+
+**Nothing for a host to change: no configuration, no schema change, no permission.** What a host can set in code, with the defaults in brackets:
+
+```java
+new AssistantQBitConfig()
+   .withMaxRecordCardsPerTurn(3)         // cards of single records in one answer
+   .withMaxRecordChipsPerTurn(8)         // record links in one answer
+   .withMaxOutputContinuations(2)        // times an answer goes on by itself after a reply stopped at the output ceiling
+   .withMinOutputTokensPerRequest(4096); // the floor under what a provider row may lower the ceiling of one reply to
+```
+
+What to know:
+
+- **A new status, `INCOMPLETE`**, for a turn and an assistant message (`assistant_turn.status`, `assistant_message.status`, and `message.end` of the stream): an answer that stopped at the output ceiling and did not go on. Until now such an answer was `COMPLETE`. The columns are text and take it as they are. A client that only knows the other statuses shows the answer and its notice.
+- **A provider row whose "max output tokens per request" is below 4,096, and a model row whose "Max output tokens" is,** is read as 4,096 from now on (or as `models.mainMaxOutputTokens`, when that is lower). A row that low cut off every answer with a tool call in it. The two rows follow one rule. A model that really cannot write 4,096 tokens in one reply is then refused by its provider (the turn fails with the provider's error, which an operator sees) instead of cutting answers off silently: to use such a model, set `withMinOutputTokensPerRequest` lower, in code.
+- **The panel should know `INCOMPLETE`.** A released panel shows such an answer with its notice (what was done, what was not, "say continue"), which is enough to go on; it does not mark the answer as unfinished in any other way. Drawing the status (for example a "continue" button that sends "continue") is the panel's to add.
+- The system prompt changed (no tool definition did), so the cached request prefix changes once.
+
+## One confirmation runs a set to its end (Unreleased, UI API extension assistant 1.11.0)
+
+**After this upgrade a person confirms a run over a set of records once, and it runs to its end: through a table's own bulk edit or bulk delete, or through a process on the host's reviewed list. It comes back to them only when the process would do something their card did not show.** Design and safety argument: `docs/one-card-for-a-set.md`.
+
+### What a host must change
+
+Nothing, for a host on core's defaults: no configuration, no schema change, no permission, no settings row.
+
+One case needs a setting in the host's code. **If the application hands runs of 500 records or fewer to a background job** (it lowered core's `durableThresholdRows` below the sets it wants the assistant to run, or marked a process the assistant may run `alwaysDurable`), core creates that job waiting unless the host lets jobs that came through the assistant start by themselves:
+
+```java
+DurableJobsMetaData.of(qInstance).withAssistantAutoStartMaxRows(500);   // the largest set the assistant runs is 500 records
+```
+
+Without it such a run ends on its card as "did not run": the assistant cancels the waiting job, as the person, instead of leaving it to wait (a waiting job needs a second action from the person, and two of them have core refuse the person's next run). With core's default threshold (1,000 rows) no run through the assistant is handed to a job, and nothing needs setting.
+
+### What changes for a person
+
+- One card for a set, and one confirmation. The card shows the process, what its screens say, every input with its value (given, its default, or left empty), and the records (how many, a few by name).
+- A run comes back with a new card when the process reaches a screen that was not on the card, has another value for an input than the card showed, shows values or records that did not exist when the card was made, counts other records than the card, reports a warning or an error for a record, says nothing at its review of what will happen to the records, or (a host's own process) says something at its review that the card did not.
+- A person who may not make a change is told so, and is no longer offered a card that would be refused.
+- **Cards proposed under the previous release are refused at confirmation** with "propose it again": their stored proposal has no record of what the card displayed. Cards live 15 minutes, so this affects only cards open across the upgrade.
+
+### What the panel must draw
+
+- **The list of records.** A released panel draws the card's lines, which name five records of a set. The whole set is sent on the card as `records` (id, label, href for each): the panel must draw that list (it scrolls) for a person to see every record before confirming. Until it does, a person sees five names and the count. The names are in the order the application returned the records, not in an order the model chose.
+- `recordsBefore` (what was kept of the records as they were) is sent too.
+
+### What changes for a host's own process on the reviewed list
+
+- It runs through its own `init` and `step` operations also when it may run as a durable job. The assistant no longer calls `POST /processes/{processName}/jobs`.
+- Its forms are filled with the values of the card and passed, when they are screens of the process's own list of steps and show what the card showed. A screen outside that list (an optional step a backend step routes the run through), a screen the process changes while it runs (`processMetaDataAdjustment`) and every screen of a state-machine process stop the run for a new card.
+- Its review is passed only when its lines (`validationSummary`) are all fine and count every record of the card. A process that is not core's streamed one is never asked to "validate fully" by the assistant (its next step may be the one that stores), so it must put its lines on the review itself; with a warning, an error, or no lines at all, the run comes back to the person. A line of status INFO at its review brings the run back too: put what a person must know before confirming into the process's help text or inputs (both are on the first card) if one confirmation should be enough.
+- If the application hands the work to a background job and the person may not read jobs (core asks for the jobs table's read permission), the card says the outcome could not be read. Give the people who use the assistant read access to their own jobs if runs are diverted.
+
+### API
+
+- UI API extension `assistant` 1.11.0 (additive): `AssistantActionV1` gains `recordCount`, `records` and `recordsBefore` for a run over a set. A panel that does not know them draws the card's lines as before.
+
+## render_widget renders only widgets the host allowed (Unreleased)
+
+**After this upgrade the assistant renders no dashboard widget until the application names it in code.** Until now `render_widget` rendered any widget the signed-in person may see, including one that shows rows of a table the assistant may not read.
+
+What a host changes, only if it wants the assistant to render widgets:
+
+```java
+new AssistantQBitConfig()
+   .withAllowedWidgetNames(Set.of("openOrdersByStatus"))                  // nothing else is renderable
+   .withWidgetTables("openOrdersByStatus", Set.of("order", "customer"));  // the tables its renderer reads
+```
+
+- Name the tables each allowed widget reads: **both calls are needed for every widget.** A widget that is allowed by name and has no `withWidgetTables` entry is refused. A declared one is closed whenever the assistant may not read one of its tables (a `NONE` row of an administrator, a pin, a table kept from AI) and for a person who may not read one of them. For a widget that shows nothing of any table, declare an empty set: `withWidgetTables("clock", Set.of())`.
+- Allow only widgets that render the same data for every person who can see them.
+- No schema change, no permission change, no settings row.
 ## The assistant runs a process the signed-in person may run (Unreleased, UI API extension assistant 1.10.0)
 
 **After this upgrade, with nothing else changed, the assistant can run two kinds of process for a person who may run them themselves, once that person confirmed the run on a card: a table's own bulk edit and its bulk delete, on a table the assistant may already change for that person.** Every other process stays closed until the application's code names it on a reviewed list. No DDL changes.

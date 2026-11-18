@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Supplier;
 import com.kingsrook.qbits.assistant.persistence.TranscriptRedactor;
 import com.kingsrook.qbits.assistant.access.DataAccessMode;
 import com.kingsrook.qbits.assistant.access.DataAccessService;
@@ -41,6 +42,7 @@ import com.kingsrook.qbits.assistant.engine.ToolCallService;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
 import com.kingsrook.qbits.assistant.tools.registry.ActionKinds;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
+import com.kingsrook.qbits.assistant.uiapi.UiApiDownload;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
 import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.AiExposure;
@@ -135,6 +137,7 @@ public class UiApiToolbox
       Map.entry(SEARCH_RECORDS, new String[] {"POST", "/search"}),
       Map.entry(RENDER_WIDGET, new String[] {"POST", "/widget/{widgetName}"}),
       Map.entry(RECORD_HISTORY, new String[] {"POST", "/table/{tableName}/query"}),
+      Map.entry(FileTools.READ_FILE, new String[] {"GET", FileTools.RECORD_PATH}),
       Map.entry(CREATE_RECORD, new String[] {"POST", "/table/{tableName}"}),
       Map.entry(UPDATE_RECORD, new String[] {"PATCH", "/table/{tableName}/{primaryKey}"}),
       Map.entry(DELETE_RECORD, new String[] {"DELETE", "/table/{tableName}/{primaryKey}"}));
@@ -156,6 +159,8 @@ public class UiApiToolbox
    public static final int DEFAULT_LIMIT = 20;
 
    public static final String CHECK_STALE   = "pending:stale";
+
+   static final String TABLE_META_PATH = "/metaData/table/{tableName}";
    public static final String STALE_MESSAGE = "This record changed after the change was proposed. Nothing was changed.";
 
    private final QInstance         qInstance;
@@ -164,6 +169,9 @@ public class UiApiToolbox
    private final AiRedactor        redactor;
    private final int               maxCellChars;
    private final AnalysisTools     analysis;
+   private final FileTools         files;
+
+   private Supplier<WidgetRules> widgetRules = () -> WidgetRules.NONE;
 
 
 
@@ -178,6 +186,49 @@ public class UiApiToolbox
       this.redactor = redactor;
       this.maxCellChars = maxCellChars;
       this.analysis = new AnalysisTools(this, qInstance, dataAccess);
+      this.files = new FileTools(this, qInstance, exposurePolicy);
+   }
+
+
+
+   /*******************************************************************************
+    ** The host's settings for reading files (whether and for which tables it
+    ** is on, where files may be fetched from, the caps), read on every call.
+    *******************************************************************************/
+   public UiApiToolbox withFileSettings(Supplier<FileTools.Settings> settings)
+   {
+      files.setSettings(settings);
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether this person may read a record through the assistant: the
+    ** assistant may read its table, and the application, asked as the person,
+    ** hands the record over (GET /table/{tableName}/{primaryKey}). Nothing of
+    ** the record is used; no answer is a no.
+    *******************************************************************************/
+   boolean readsRecord(Context context, String tableName, String id) throws QException
+   {
+      if(qInstance.getTable(tableName) == null || !dataAccess.forTable(tableName).mode().allowsRead())
+      {
+         return (false);
+      }
+      UiApiCall call = new UiApiCall("GET", FileTools.RECORD_PATH).withPathParam("tableName", tableName).withPathParam("primaryKey", id);
+      context.prepare(call).withInvokedBy("assistant");
+      return (context.gateway().invoke(call).isSuccess());
+   }
+
+
+
+   /*******************************************************************************
+    ** Redact a text (when the policy says so) without cutting it: for the
+    ** content of a file, which has its own cap.
+    *******************************************************************************/
+   String redact(String value, Context context, Set<String> redactions)
+   {
+      return (value == null || !(context.policy() == null || context.policy().redactPii()) ? value : redactor.redact(value, redactions));
    }
 
 
@@ -285,6 +336,17 @@ public class UiApiToolbox
             public UiApiResult invoke(UiApiCall call) throws QException
             {
                return (inner.invoke(call.withTimeout(timeout)));
+            }
+
+
+
+            /*******************************************************************************
+             **
+             *******************************************************************************/
+            @Override
+            public UiApiDownload download(UiApiCall call, int maxBytes) throws QException
+            {
+               return (inner.download(call.withTimeout(timeout), maxBytes));
             }
          };
          return (new Context(sessionUUID, userTimezone, limited, policy, null, credentials, turnId));
@@ -490,6 +552,17 @@ public class UiApiToolbox
 
 
       /*******************************************************************************
+       ** Record the call a tool of this package made for itself (a download).
+       *******************************************************************************/
+      void called(String operation, Integer httpStatus)
+      {
+         this.operation = operation;
+         this.httpStatus = httpStatus;
+      }
+
+
+
+      /*******************************************************************************
        ** Whether the tool failed unexpectedly (an exception, not a refusal or a
        ** bad input): the user is told a step failed.
        *******************************************************************************/
@@ -592,6 +665,8 @@ public class UiApiToolbox
       byName.put(RENDER_WIDGET, tool(RENDER_WIDGET, "Render a dashboard widget the user can see, by name, with optional parameters.",
          AiJsonSchema.object(AiJsonSchema.properties("name", AiJsonSchema.string("The widget name."), "params", AiJsonSchema.array(param, "Optional widget parameters (e.g., a record id).")), List.of("name"))));
 
+      byName.put(FileTools.READ_FILE, FileTools.definition());
+
       byName.put(RECORD_HISTORY, tool(RECORD_HISTORY, "Read a record's change history (who changed which fields when), as the record's audit panel shows it.",
          AiJsonSchema.object(AiJsonSchema.properties(
             "table", AiJsonSchema.string("Table name from list_tables"),
@@ -663,6 +738,12 @@ public class UiApiToolbox
       {
          String  name    = definition.getName();
          boolean offered = WRITE_TOOLS.contains(name) ? !writable.isEmpty() : (!AnalysisTools.SAVE_ANALYSIS.equals(name) || writable.contains(AnalysisTools.SAVED_TABLE));
+
+         ////////////////////////////////////////////////////////////////////
+         // reading files is offered only where a host turned it on: until  //
+         // then the tools a model is given are what they were              //
+         ////////////////////////////////////////////////////////////////////
+         offered &= !FileTools.READ_FILE.equals(name) || files.isOn();
          if((policy == null || policy.allows(name)) && offered)
          {
             rs.add(definition);
@@ -749,6 +830,7 @@ public class UiApiToolbox
             case SEARCH_RECORDS -> searchRecords(context, outcome, in);
             case RENDER_WIDGET -> renderWidget(context, outcome, in);
             case RECORD_HISTORY -> recordHistory(context, outcome, in);
+            case FileTools.READ_FILE -> files.read(context, outcome, in);
             case AnalysisTools.ANALYZE_RECORDS -> analysis.analyze(context, outcome, in);
             case AnalysisTools.SAVE_ANALYSIS -> analysis.proposeSave(context, outcome, in);
             case CREATE_RECORD, UPDATE_RECORD, DELETE_RECORD -> write(context, outcome, toolName, in);
@@ -878,11 +960,40 @@ public class UiApiToolbox
 
 
    /*******************************************************************************
+    ** Which widgets render_widget may render, as the host declared it in code.
+    **
+    ** @param allowed the widgets a host allowed; a widget not named is refused
+    ** @param hidden  widgets a host took away again; one named here is refused
+    **                also when it is allowed
+    ** @param tables  for an allowed widget, the tables it reads: it is rendered
+    **                only while the assistant and the person may read every one
+    **                of them. A widget with no entry here is not rendered
+    *******************************************************************************/
+   public record WidgetRules(Set<String> allowed, Set<String> hidden, Map<String, Set<String>> tables)
+   {
+      public static final WidgetRules NONE = new WidgetRules(Set.of(), Set.of(), Map.of());
+   }
+
+
+
+   /*******************************************************************************
+    ** The widget rules of the host, read on every call. Without them no widget
+    ** is renderable.
+    *******************************************************************************/
+   public UiApiToolbox withWidgetRules(Supplier<WidgetRules> rules)
+   {
+      this.widgetRules = rules == null ? () -> WidgetRules.NONE : rules;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
     ** The host's check of scheduled delivery (what is missing for a schedule to
     ** run and be emailed; empty when nothing is). Null: only what the instance
     ** itself shows is checked.
     *******************************************************************************/
-   public UiApiToolbox withScheduledDeliveryCheck(java.util.function.Supplier<List<String>> check)
+   public UiApiToolbox withScheduledDeliveryCheck(Supplier<List<String>> check)
    {
       analysis.setScheduledDeliveryCheck(check);
       return (this);
@@ -991,6 +1102,11 @@ public class UiApiToolbox
       data.put("label", described.get("label"));
       data.put("primaryKeyField", described.get("primaryKeyField"));
       data.put("fields", rows);
+      List<String> fileFields = files.readableFileFields(table);
+      if(!fileFields.isEmpty())
+      {
+         data.put("files", Map.of("fields", fileFields, "note", "Each record holds a file in these fields. " + FileTools.READ_FILE + " reads its content."));
+      }
       outcome.result.withOutcome(AiToolOutcome.OK).withTableName(tableName).withRowCount(rows.size()).withSummary("Described " + label(table))
          .withPermissionCheck("uiApi:GET /metaData/table:" + outcome.httpStatus)
          .withModelContent(AiDataEnvelope.wrap(DESCRIBE_TABLE, tableName, JsonUtils.toJson(data)));
@@ -1495,10 +1611,75 @@ public class UiApiToolbox
 
    /*******************************************************************************
     ** POST /widget/{widgetName}.
+    **
+    ** The renderer of a widget is code of the application, and what it shows
+    ** can be rows of any table: the assistant cannot tell, and the UI API
+    ** decides only whether the person may see the widget. So the rules of the
+    ** assistant decide first, before the application is asked to render: a
+    ** widget is rendered only when the host allowed it by name (none is, by
+    ** default), did not hide it, declared the tables it reads, and every one
+    ** of those tables may be read by the assistant (its data access) and by
+    ** the person (what the application tells their own screens of the table).
+    ** A widget whose tables the host did not declare is refused: nothing says
+    ** what it would show. Everything is refused with one answer, which does
+    ** not say whether the widget exists.
     *******************************************************************************/
    private void renderWidget(Context context, Outcome outcome, Map<String, Object> in) throws QException
    {
-      String name = requiredString(in, "name");
+      String      name  = requiredString(in, "name");
+      WidgetRules rules  = widgetRules.get() == null ? WidgetRules.NONE : widgetRules.get();
+      Set<String> tables = rules.tables() == null ? null : rules.tables().get(name);
+      String      check  = null;
+      if(rules.allowed() == null || !rules.allowed().contains(name))
+      {
+         check = "widget:notAllowed";
+      }
+      else if(rules.hidden() != null && rules.hidden().contains(name))
+      {
+         check = "widget:hidden";
+      }
+      else if(tables == null)
+      {
+         check = "widget:tablesNotDeclared";
+      }
+      else
+      {
+         for(String tableName : tables)
+         {
+            DataAccessService.Decision decision = dataAccess.forTable(tableName);
+            if(qInstance.getTable(tableName) == null || !decision.mode().allowsRead())
+            {
+               check = "dataAccess:table:" + decision.mode();
+               break;
+            }
+         }
+      }
+      String refusal = "The widget \"" + shortText(name) + "\" is not available to the assistant.";
+      if(check != null)
+      {
+         deny(outcome.result.withWidgetName(name), check, refusal);
+         return;
+      }
+
+      ///////////////////////////////////////////////////////////////////////
+      // and the person: a widget that reads a table shows it to whoever    //
+      // may see the widget, so the application is asked, as the person,    //
+      // whether they may read each table it reads. No answer is a refusal  //
+      ///////////////////////////////////////////////////////////////////////
+      for(String tableName : tables)
+      {
+         boolean readable = false;
+         if(context.gateway().isInvocable("GET", TABLE_META_PATH))
+         {
+            UiApiResult described = call(context, outcome, new UiApiCall("GET", TABLE_META_PATH).withPathParam("tableName", tableName));
+            readable = described.isSuccess() && Boolean.TRUE.equals(asMap(described.json()).get("readPermission"));
+         }
+         if(!readable)
+         {
+            deny(outcome.result.withWidgetName(name), "uiApi:GET " + TABLE_META_PATH + ":readPermission", refusal);
+            return;
+         }
+      }
       if(qInstance.getWidget(name) == null)
       {
          throw (new AiToolException(AiToolOutcome.NOT_FOUND, "No widget named " + name + "."));
@@ -1538,9 +1719,11 @@ public class UiApiToolbox
 
    /*******************************************************************************
     ** create / update / delete: checked against data access, then proposed
-    ** (pending action). An update or a delete reads the record as the person
-    ** first, so a record they may not read is refused here with the UI API's
-    ** own answer. A write runs only from executeConfirmedWrite, once the person
+    ** (pending action). No card is made for a change the application will
+    ** certainly refuse: it is asked first, as the person, whether they may make
+    ** this kind of change to the table ({@link TablePermissions}), and an
+    ** update or a delete reads the record as the person, so a record they may
+    ** not read is refused here with the UI API's own answer. A write runs only from executeConfirmedWrite, once the person
     ** confirmed, as that person: the UI API decides with their permissions as
     ** they are then, and a person who may not make the change gets the answer
     ** the screen would give them.
@@ -1578,6 +1761,33 @@ public class UiApiToolbox
             }
             values.put(entry.getKey(), entry.getValue());
          }
+      }
+
+      ///////////////////////////////////////////////////////////////////////
+      // no card for what cannot happen: the application is asked, as the  //
+      // person, whether they may make this kind of change to records of   //
+      // this table (what it tells their own screens). When they may not,  //
+      // they are told so and nothing is proposed. It refuses only what    //
+      // the application says it will refuse; the change itself is still   //
+      // decided by the application when the person confirms it            //
+      ///////////////////////////////////////////////////////////////////////
+      TablePermissions.Change change = CREATE_RECORD.equals(toolName) ? TablePermissions.Change.CREATE
+         : (UPDATE_RECORD.equals(toolName) ? TablePermissions.Change.EDIT : TablePermissions.Change.DELETE);
+      if(context.gateway().isInvocable("GET", TablePermissions.PATH))
+      {
+         String      proposing = outcome.operation;
+         UiApiResult asked     = call(context, outcome, new UiApiCall("GET", TablePermissions.PATH).withPathParam("tableName", tableName));
+         if(!asked.isSuccess())
+         {
+            return;
+         }
+         if(TablePermissions.certainlyRefused(asMap(asked.json()), change))
+         {
+            deny(outcome.result, TablePermissions.CHECK + change.flag(), TablePermissions.refusal(label(table), change));
+            return;
+         }
+         outcome.operation = proposing;
+         outcome.httpStatus = null;
       }
 
       ///////////////////////////////////////////////////////////////////////
@@ -1670,7 +1880,7 @@ public class UiApiToolbox
     ** nothing else: the values cannot be read back from it, since it covers
     ** the whole record and not one field.
     *******************************************************************************/
-   static String recordVersion(String tableName, String recordId, Map<String, Object> record) throws QException
+   public static String recordVersion(String tableName, String recordId, Map<String, Object> record) throws QException
    {
       try
       {
@@ -1912,6 +2122,36 @@ public class UiApiToolbox
          rs.put(name, visible);
       }
       return (rs);
+   }
+
+
+
+   /*******************************************************************************
+    ** What a card may show of a record the person read, for another tool family
+    ** of this QBit (a process run over a set keeps a sample of its records as
+    ** they were): the values after the exposure rules of get_record, masked,
+    ** redacted and noted for the stored transcript like every value a tool
+    ** shows. It reads nothing: the record is one the caller got from the UI API
+    ** as the person.
+    **
+    ** @param fields the fields wanted; null for every field the assistant may
+    **               see the values of
+    *******************************************************************************/
+   public Map<String, Object> shownValues(Context context, QTableMetaData table, Map<String, Object> record, Set<String> fields, Set<String> redactions)
+   {
+      return (visibleValues(table, record, fields, context, redactions));
+   }
+
+
+
+   /*******************************************************************************
+    ** The name of a record the person read, as a card or an answer shows it:
+    ** its record label, redacted like every value, or its primary key when it
+    ** has none.
+    *******************************************************************************/
+   public String shownLabel(Context context, Map<String, Object> record, String id, Set<String> redactions)
+   {
+      return (sanitize(record.get("recordLabel") instanceof String label && StringUtils.hasContent(label) ? label : id, context, redactions));
    }
 
 

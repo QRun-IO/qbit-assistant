@@ -254,9 +254,14 @@ class TurnEngineTest extends BaseAssistantTest
       assertThat(refused.end()).containsEntry("status", "COMPLETE").containsEntry("stopReason", "refusal");
       assertThat(refused.events(TurnEvent.NOTICE).get(0)).containsEntry("level", "warning");
 
+      ///////////////////////////////////////////////////////////////////////
+      // a reply that stopped at the output ceiling goes on by itself (see  //
+      // OutputCeilingTest); when it may not, the answer is not COMPLETE     //
+      ///////////////////////////////////////////////////////////////////////
+      config.setMaxOutputContinuations(0);
       provider.thenRespond(r -> new ModelResponse().withParts(new ArrayList<>(List.of(ModelPart.text("long...")))).withStopReason(ModelResponse.STOP_MAX_TOKENS));
       TurnRunner.Outcome cut = runner.run(EDITOR, "write a novel");
-      assertThat(cut.end()).containsEntry("stopReason", "max_tokens");
+      assertThat(cut.end()).containsEntry("stopReason", "max_tokens").containsEntry("status", TurnEngine.STATUS_INCOMPLETE);
       assertThat(cut.events(TurnEvent.NOTICE)).hasSize(1);
 
       provider.thenError(ModelProviderException.Kind.OVERLOADED, "overloaded");

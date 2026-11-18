@@ -240,7 +240,7 @@ public final class ConnectionTest
       int seconds = (int) Math.max(1, Math.min(30, Duration.between(Instant.now(), deadline).toSeconds()));
       settings.withConnectTimeoutSeconds(Math.min(settings.getConnectTimeoutSeconds(), seconds))
          .withRequestTimeoutSeconds(Math.min(settings.getRequestTimeoutSeconds(), seconds));
-      var provider = new RegistryModelProvider(type.create(settings), model);
+      var provider = new RegistryModelProvider(type.create(settings), model, runtime.getConfig().getMinOutputTokensPerRequest());
       return (call(runtime, new ProviderService.Active(row, row.getProviderType(), model.getModelId(), provider),
          AssistantSecurity.userId(QContext.getQSession()), deadline, false));
    }
@@ -291,7 +291,7 @@ public final class ConnectionTest
          {
             AssistantProviderType type = runtime.getConfig().getProviderTypes().get(row.getProviderType());
             var settings = runtime.getProviderService().settings(row);
-            var provider = new RegistryModelProvider(type.create(settings), model);
+            var provider = new RegistryModelProvider(type.create(settings), model, runtime.getConfig().getMinOutputTokensPerRequest());
             result = call(runtime, new ProviderService.Active(row, row.getProviderType(), model.getModelId(), provider), userId);
          }
       }

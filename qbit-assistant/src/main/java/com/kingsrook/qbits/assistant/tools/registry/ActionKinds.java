@@ -17,10 +17,12 @@
 package com.kingsrook.qbits.assistant.tools.registry;
 
 
+import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import com.kingsrook.qqq.backend.core.actions.ai.output.AiLinkBuilder;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.tables.QTableMetaData;
 
@@ -112,6 +114,37 @@ public final class ActionKinds
          lines.add(line);
       });
       return (lines);
+   }
+
+
+
+   /*******************************************************************************
+    ** The records of a proposed run over a set as its card lists them: each
+    ** with its name and a link into the application. The card lists all of
+    ** them (it scrolls); its lines name only a few.
+    **
+    ** @param stored the records as the proposal kept them: a list of objects
+    **               with an id and a label
+    *******************************************************************************/
+   public static List<Map<String, Object>> recordLinks(String tableName, Object stored)
+   {
+      List<Map<String, Object>> links = new ArrayList<>();
+      for(Object item : stored instanceof List<?> list ? list : List.of())
+      {
+         if(!(item instanceof Map<?, ?> one))
+         {
+            continue;
+         }
+         Map<String, Object> link = new LinkedHashMap<>();
+         link.put("id", one.get("id"));
+         link.put("label", one.get("label") == null ? one.get("id") : one.get("label"));
+         if(tableName != null && one.get("id") instanceof Serializable id)
+         {
+            link.put("href", AiLinkBuilder.recordHref(tableName, id));
+         }
+         links.add(link);
+      }
+      return (links);
    }
 
 
