@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased - Compact answers; a reply cut off at the output ceiling drops no work and never ends COMPLETE
+
+Design: `docs/one-card-for-a-set.md`, section 5. **Nothing for a host to change.**
+
+- **A reply that stops at the output ceiling is read like any other.** Until now it was not read for tool calls: calls the model had completely formed never ran, and the answer still ended `COMPLETE`. Now its tool calls run, except those that cannot be known to be complete: the call that is the reply's last part (the model was writing it when it was stopped; a provider can hand it over looking complete, with an empty or a whole input) and any call whose input a provider could not read. Those are never run: each gets an error result that says it was cut off, so the model issues it again.
+- **The answer goes on by itself, a bounded number of times** (`maxOutputContinuations`, 2). A reply cut off in its text is given back to the model with an instruction to go on from where it stopped. Each continuation is a model call like any other: the spending limit, the kill switch and the answer's time limit apply.
+- **An answer that may not go on ends `INCOMPLETE`, never `COMPLETE`.** A notice says how many steps were done, how many were cut off and not run, and to say "continue". The unfinished answer stays in the conversation, so "continue" goes on from it. `INCOMPLETE` is a new status of a turn and of an assistant message; a scheduled run that ends so is recorded as failed.
+- **A row cannot hollow out the ceiling.** The ceiling of one reply is `models.mainMaxOutputTokens`, in code. A provider row's "max output tokens per request" still lowers it, but not below `minOutputTokensPerRequest` (4,096; never above the configured ceiling), and a fallback to a provider without a row gets the configured ceiling back. The model row's "Max output tokens" follows the same rule (it lowered the ceiling with no floor); a request for fewer tokens than the floor (the administrator's connection test) is not raised.
+- **Compact answers.** An answer shows a record once, and at most `maxRecordCardsPerTurn` (3) cards of single records and `maxRecordChipsPerTurn` (8) record links; further ones are left out, every step is still listed, a list of records stays one table, and a confirmation card is never left out. The model is told, once, when an answer is full.
+- **The model's instructions say the same** (system prompt, rules 16 to 19): one proposal for a set of records, through the table's bulk action; how many and at most five by name, never every record; no record ids unless asked; no `get_record` per record of a set; a refusal for lack of permission is told plainly; a call that was cut off is issued again by itself. The cached request prefix changes once.
+- Tests: `OutputCeilingTest` (a cut reply with a complete call and a call it was writing; a call whose input could not be read; a reply cut in its text; the bound and "continue"; no continuation; the spending limit; the floor of the ceiling), `CompactOutputTest` (the caps, each record once, a confirmation card is never left out, the instructions).
+
 ## Unreleased - One confirmation runs a set to its end; no card for a change the person may not make
 
 Design: `docs/one-card-for-a-set.md` (parts A and B). **A host changes nothing, unless its application hands runs of 500 records or fewer to a background job (see `UPGRADE.md`).**

@@ -461,13 +461,14 @@ class AssistantSettingsTest extends BaseAssistantTest
 
    /*******************************************************************************
     ** Every model call of a turn writes a usage row, priced from the price
-    ** table; the per-request output cap applies; the monthly cap stops turns.
+    ** table; the row's per-request output cap applies; the monthly cap stops
+    ** turns.
     *******************************************************************************/
    @Test
    void testTurnUsageAndLimits() throws Exception
    {
       asAdmin();
-      Integer id = insertProvider(Map.of("maxOutputTokensPerRequest", 500)).getRecords().get(0).getValueInteger("id");
+      Integer id = insertProvider(Map.of("maxOutputTokensPerRequest", 8000)).getRecords().get(0).getValueInteger("id");
       new InsertAction().execute(new InsertInput(AssistantModelPrice.TABLE_NAME).withRecord(new QRecord()
          .withValue("providerType", FAKE_TYPE).withValue("model", "fake-model-1")
          .withValue("inputUsdPerMTok", new BigDecimal("3")).withValue("outputUsdPerMTok", new BigDecimal("15")).withValue("cacheReadUsdPerMTok", new BigDecimal("0.3"))));
@@ -475,7 +476,8 @@ class AssistantSettingsTest extends BaseAssistantTest
       provider.thenToolUse("list_tables", Map.of()).thenText("There are some tables.");
       TurnRunner.Outcome outcome = runner.run(AssistantTestFixture.EDITOR, "what tables are there?");
       assertThat(outcome.errorCode()).isNull();
-      assertThat(provider.getRequests()).allMatch(r -> r.getMaxTokens() == 500 && "fake-model-1".equals(r.getModel()));
+      assertThat(provider.getRequests()).as("the row lowers the ceiling of one reply (not below the floor in code: see OutputCeilingTest)")
+         .allMatch(r -> r.getMaxTokens() == 8000 && "fake-model-1".equals(r.getModel()));
 
       asAdmin();
       List<QRecord> usage = new QueryAction().execute(new QueryInput(AssistantUsage.TABLE_NAME).withFilter(new QQueryFilter()

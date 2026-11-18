@@ -275,6 +275,10 @@ The nav lists the home and the main tables: **Providers**, **Conversations**, **
 | `models` | Sonnet 5.5 at effort `medium` | `mainModel`, `mainEffort`, `mainMaxOutputTokens` (16000). The escalation (Opus 5.5, `high`) and summary (Haiku 5.5) slots are reserved for phase 2. Model ids are the exact strings `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-haiku-5-5`. |
 | `defaultExposure` | `VALUES` | The kernel's default exposure. Use `METADATA_ONLY` for high-sensitivity apps. |
 | `maxToolCallsPerTurn` | 25 | Tool calls allowed in one answer. |
+| `maxRecordCardsPerTurn` | 3 | Cards of single records (what `get_record` shows) in one answer, each record once. Further ones are left out; the step is still listed. A card that asks for a confirmation is never left out. |
+| `maxRecordChipsPerTurn` | 8 | Record links in one answer, each record once. Further ones are left out. |
+| `maxOutputContinuations` | 2 | How many times in one answer the assistant goes on by itself after a reply stopped at the output ceiling. Each is a model call under the same limits as any other. After that the answer ends `INCOMPLETE` and the person says "continue". 0: never by itself. |
+| `minOutputTokensPerRequest` | 4096 | The floor under what a provider row's "max output tokens per request" may lower the output ceiling of one reply to (never above `models.mainMaxOutputTokens`). 0: no floor. |
 | `maxParallelToolCalls` | 4 | Independent read tools that run at the same time. |
 | `maxRowsToModel` / `maxCellChars` | 50 / 500 | Caps on what the model sees (the kernel applies them). |
 | `maxTurnSeconds` | 300 | Wall-clock limit for one answer. |
@@ -518,6 +522,8 @@ The stream sends these events, each with a `seq`:
 - `ping` every 15 seconds.
 
 The stream ends after `message.end`. Thinking is never streamed.
+
+`message.end` carries the answer's `status`: `COMPLETE`, `ERROR`, `CANCELLED`, or `INCOMPLETE` for an answer that stopped at the output ceiling of one reply and did not go on (`stopReason` is then `max_tokens`). An `INCOMPLETE` answer is not an error: the tool calls it had completely formed ran, the call it was still writing did not, a notice says what was done and what was not, and the conversation goes on from it when the person says "continue". A client that does not know the status shows the answer and its notice as they are.
 
 ### Confirmation cards (pending actions)
 
