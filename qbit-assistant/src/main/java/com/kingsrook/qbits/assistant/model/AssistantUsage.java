@@ -90,6 +90,9 @@ public class AssistantUsage extends QRecordEntity
    @QField(isEditable = false)
    private Instant createDate;
 
+   @QField(isEditable = false)
+   private Instant modifyDate;
+
 
 
    /*******************************************************************************
@@ -695,6 +698,37 @@ public class AssistantUsage extends QRecordEntity
    public AssistantUsage withCreateDate(Instant createDate)
    {
       this.createDate = createDate;
+      return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** Getter for modifyDate
+    *******************************************************************************/
+   public Instant getModifyDate()
+   {
+      return (this.modifyDate);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for modifyDate
+    *******************************************************************************/
+   public void setModifyDate(Instant modifyDate)
+   {
+      this.modifyDate = modifyDate;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for modifyDate
+    *******************************************************************************/
+   public AssistantUsage withModifyDate(Instant modifyDate)
+   {
+      this.modifyDate = modifyDate;
       return (this);
    }
 
