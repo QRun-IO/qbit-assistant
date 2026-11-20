@@ -72,6 +72,9 @@ public class AssistantDataAudit extends QRecordEntity
    @QField(isEditable = false)
    private Instant createDate;
 
+   @QField(isEditable = false)
+   private Instant modifyDate;
+
 
 
    /*******************************************************************************
@@ -476,5 +479,34 @@ public class AssistantDataAudit extends QRecordEntity
    }
 
 
+
+   /*******************************************************************************
+    ** Getter for modifyDate
+    *******************************************************************************/
+   public Instant getModifyDate()
+   {
+      return (this.modifyDate);
+   }
+
+
+
+   /*******************************************************************************
+    ** Setter for modifyDate
+    *******************************************************************************/
+   public void setModifyDate(Instant modifyDate)
+   {
+      this.modifyDate = modifyDate;
+   }
+
+
+
+   /*******************************************************************************
+    ** Fluent setter for modifyDate
+    *******************************************************************************/
+   public AssistantDataAudit withModifyDate(Instant modifyDate)
+   {
+      this.modifyDate = modifyDate;
+      return (this);
+   }
 
 }

@@ -1,5 +1,26 @@
 # Upgrading qbit-assistant
 
+## Every table has create and modify dates (Unreleased)
+
+Nine tables gain columns: `modify_date` on `assistant_turn_event`, `assistant_tool_call`,
+`assistant_feedback`, `assistant_usage`, `assistant_data_audit`, `assistant_budget_event`,
+`assistant_client_error` and `assistant_pending_action_claim`, and `create_date` and `modify_date` on
+`assistant_budget_usage` (the names an application gets when it derives snake_case backend names from
+field names; otherwise `modifyDate` and `createDate`). A host that writes its own migrations runs
+the block at the end of `docs/schema-postgres.sql` ("Table standard") **before** deploying this release:
+
+- It is safe while the previous release is still running against the same database: the columns are
+  nullable and default to `CURRENT_TIMESTAMP`, so rows the previous release inserts are given a value.
+  On PostgreSQL 11 and later adding a column with that (stable) default does not rewrite the table.
+- The `UPDATE` statements give existing rows the table's own creation time (`occurred_at` for
+  `assistant_budget_usage`). They touch every row: on a large table (`assistant_usage`,
+  `assistant_tool_call`, `assistant_turn_event`) run each in id ranges, and run them before the new
+  release starts writing, or they overwrite real `modify_date` values.
+- `assistant_pending_action_claim` and `assistant_budget_event` rows are written once: their `modifyDate` equals their `createDate` and never moves.
+
+Nothing else changes: no configuration, no code to change. A host whose database is made from
+the reference DDL, or whose own migrations run the block, needs no customizer.
+
 ## The assistant can read the files of records (Unreleased)
 
 **Nothing changes on upgrade: reading the content of files is off until a host turns it on in code.** Turned on, the assistant reads the content of a file a record holds, for a person who may open it. An answer keeps no address of the application that the application did not give. No schema change, no permission, no API change. Design: `docs/file-contents-and-links.md`.
