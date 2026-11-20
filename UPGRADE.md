@@ -16,7 +16,7 @@ the block at the end of `docs/schema-postgres.sql` ("Table standard") **before**
   `assistant_budget_usage`). They touch every row: on a large table (`assistant_usage`,
   `assistant_tool_call`, `assistant_turn_event`) run each in id ranges, and run them before the new
   release starts writing, or they overwrite real `modify_date` values.
-- A table that is only inserted has `modifyDate` equal to `createDate` and it never moves.
+- `assistant_pending_action_claim` and `assistant_budget_event` rows are written once: their `modifyDate` equals their `createDate` and never moves.
 
 Nothing else changes: no configuration, no code to change. A host whose database is made from
 the reference DDL, or whose own migrations run the block, needs no customizer.
