@@ -165,6 +165,11 @@ public class AssistantMetaDataBuilder
    {
       List<QTableMetaData> tables = new ArrayList<>();
 
+      //////////////////////////////////////////////////////////////////////////////////
+      // tables whose rows are written once and never change: modifyDate = createDate //
+      //////////////////////////////////////////////////////////////////////////////////
+      QCodeReference insertOnlyDates = new QCodeReference(AssistantInsertOnlyDatesCustomizer.class);
+
       QCodeReference conversationCustomizer = new QCodeReference(AssistantConversationCustomizer.class);
       tables.add(owned(base(AssistantConversation.TABLE_NAME, "Assistant Conversation", "forum", AssistantConversation.class), false)
          .withRecordLabelFormat("%s")
@@ -261,6 +266,7 @@ public class AssistantMetaDataBuilder
       ///////////////////////////////////////////////////////////////////////
       tables.add(readOnly(owned(base(AssistantPendingActionClaim.TABLE_NAME, "Assistant Pending Action Claim", "task_alt", AssistantPendingActionClaim.class), false))
          .withUniqueKey(new UniqueKey("pendingActionId"))
+         .withCustomizer(TableCustomizers.PRE_INSERT_RECORD, insertOnlyDates)
          .withRecordLabelFormat("%s #%s").withRecordLabelFields("decision", "pendingActionId"));
 
       tables.add(readOnly(owned(base(AssistantDataAudit.TABLE_NAME, "Assistant Data Audit", "shield", AssistantDataAudit.class), false))
@@ -301,6 +307,7 @@ public class AssistantMetaDataBuilder
          .withCustomizer(TableCustomizers.PRE_UPDATE_RECORD, budgetCustomizer));
       tables.add(readOnly(base(AssistantBudgetEvent.TABLE_NAME, "Budget Event", "notifications", AssistantBudgetEvent.class))
          .withoutCapabilities(Capability.TABLE_DELETE)
+         .withCustomizer(TableCustomizers.PRE_INSERT_RECORD, insertOnlyDates)
          .withUniqueKey(new UniqueKey("budgetId", "scopeKey", "periodStart", "state")));
       tables.forEach(AssistantRecordScreens::apply);
       return (tables);

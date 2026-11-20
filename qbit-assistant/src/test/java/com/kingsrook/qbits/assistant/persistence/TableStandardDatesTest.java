@@ -122,7 +122,11 @@ class TableStandardDatesTest extends BaseAssistantTest
 
 
    /*******************************************************************************
-    ** Each row of a table that is only inserted has both dates, equal.
+    ** Rows written once (a decision claim, a budget event) have modifyDate equal
+    ** to createDate, exactly: QQQ's two behaviors read the clock separately, so
+    ** the table's insert customizer makes them one instant. Rows of the tables
+    ** that are inserted and, only when a transcript is redacted, rewritten, have
+    ** both dates set, modifyDate not before createDate.
     *******************************************************************************/
    @Test
    void insertOnlyRowsHaveEqualDates() throws Exception
@@ -130,24 +134,38 @@ class TableStandardDatesTest extends BaseAssistantTest
       AssistantStore store = store();
       Instant        now   = Instant.parse("2026-02-03T04:05:06Z");
 
+      for(int i = 0; i < 20; i++)
+      {
+         AssistantBudgetEvent budgetEvent = store.insert(new AssistantBudgetEvent().withBudgetId(1).withScopeKey("k" + i).withPeriodStart(now).withState("WARN")
+            .withUsedValue(BigDecimal.ONE).withLimitValue(BigDecimal.TEN));
+         assertEqualDates(budgetEvent.getCreateDate(), budgetEvent.getModifyDate());
+
+         AssistantPendingActionClaim claim = store.insert(new AssistantPendingActionClaim().withPendingActionId(100 + i).withUserId(USER).withDecision("EXECUTED"));
+         assertEqualDates(claim.getCreateDate(), claim.getModifyDate());
+      }
+
       AssistantTurnEvent event = store.insert(new AssistantTurnEvent().withTurnId(1).withUserId(USER).withSeq(1).withEventType("text.delta").withDataJson("{}"));
-      assertEqualDates(event.getCreateDate(), event.getModifyDate());
+      assertBothSet(event.getCreateDate(), event.getModifyDate());
 
       AssistantFeedback feedback = store.insert(new AssistantFeedback().withUserId(USER).withRating(1));
-      assertEqualDates(feedback.getCreateDate(), feedback.getModifyDate());
+      assertBothSet(feedback.getCreateDate(), feedback.getModifyDate());
 
       AssistantClientError error = store.insert(new AssistantClientError().withUserId(USER).withScope("test").withMessage("m"));
-      assertEqualDates(error.getCreateDate(), error.getModifyDate());
+      assertBothSet(error.getCreateDate(), error.getModifyDate());
 
-      AssistantDataAudit audit = store.insert(new AssistantDataAudit().withUserId(USER).withDecision("ALLOWED").withCreateDate(now));
-      assertEqualDates(audit.getCreateDate(), audit.getModifyDate());
+      AssistantDataAudit audit = store.insert(new AssistantDataAudit().withUserId(USER).withDecision("ALLOWED"));
+      assertBothSet(audit.getCreateDate(), audit.getModifyDate());
+   }
 
-      AssistantBudgetEvent budgetEvent = store.insert(new AssistantBudgetEvent().withBudgetId(1).withScopeKey("k").withPeriodStart(now).withState("WARN")
-         .withUsedValue(BigDecimal.ONE).withLimitValue(BigDecimal.TEN).withCreateDate(now));
-      assertEqualDates(budgetEvent.getCreateDate(), budgetEvent.getModifyDate());
 
-      AssistantPendingActionClaim claim = store.insert(new AssistantPendingActionClaim().withPendingActionId(7).withUserId(USER).withDecision("EXECUTED").withCreateDate(now));
-      assertEqualDates(claim.getCreateDate(), claim.getModifyDate());
+
+   /*******************************************************************************
+    **
+    *******************************************************************************/
+   private static void assertBothSet(Instant createDate, Instant modifyDate)
+   {
+      assertThat(createDate).isNotNull();
+      assertThat(modifyDate).isNotNull().isAfterOrEqualTo(createDate);
    }
 
 
