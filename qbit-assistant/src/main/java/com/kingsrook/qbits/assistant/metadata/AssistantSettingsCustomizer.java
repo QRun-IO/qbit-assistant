@@ -107,7 +107,7 @@ public class AssistantSettingsCustomizer implements TableCustomizerInterface
                }
             }
          }
-         validateFallbacks(records, oldRecordList);
+         validateFallbacks(input, records, oldRecordList);
          return (records);
       }
       if(service == null || !AssistantProvider.TABLE_NAME.equals(tableName(input)))
@@ -115,7 +115,7 @@ public class AssistantSettingsCustomizer implements TableCustomizerInterface
          return (records);
       }
 
-      Optional<Map<Serializable, QRecord>> old = oldRecordListToMap("id", oldRecordList);
+      StoredRecords stored = StoredRecords.of(input, oldRecordList);
       for(QRecord record : records)
       {
          record.removeValue(ProviderService.KEY_STATUS_FIELD);
@@ -124,9 +124,7 @@ public class AssistantSettingsCustomizer implements TableCustomizerInterface
             continue;
          }
 
-         QRecord merged = new QRecord();
-         old.map(m -> m.get(record.getValue("id"))).ifPresent(o -> merged.setValues(new java.util.LinkedHashMap<>(o.getValues())));
-         record.getValues().forEach(merged::setValue);
+         QRecord merged = stored.merged(record);
 
          AssistantProvider provider = new AssistantProvider(merged);
          if(merged.getValue("kind") == null)
@@ -193,12 +191,12 @@ public class AssistantSettingsCustomizer implements TableCustomizerInterface
       }
       if(AssistantModel.TABLE_NAME.equals(tableName(input)) && oldRecordList.isPresent())
       {
-         Map<Serializable, QRecord> previous = oldRecordListToMap("id", oldRecordList).orElse(Map.of());
+         StoredRecords stored = StoredRecords.of(input, oldRecordList);
          for(QRecord record : records)
          {
-            QRecord before = previous.get(record.getValue("id"));
+            QRecord before = stored.of(record);
             if(before != null && List.of("providerId", "modelId", "modelKind", "embeddingDimensions").stream()
-               .anyMatch(name -> record.getValues().containsKey(name) && !java.util.Objects.equals(before.getValue(name), record.getValue(name))))
+               .anyMatch(name -> record.getValues().containsKey(name) && stored.differs(before, record, name)))
             {
                for(var source : runtime.getRagService().sources())
                {
@@ -290,7 +288,7 @@ public class AssistantSettingsCustomizer implements TableCustomizerInterface
    /*******************************************************************************
     ** Validate the resulting graph, including all changes in this save batch.
     *******************************************************************************/
-   private void validateFallbacks(List<QRecord> records, Optional<List<QRecord>> oldRecords) throws QException
+   private void validateFallbacks(AbstractActionInput input, List<QRecord> records, Optional<List<QRecord>> oldRecords) throws QException
    {
       AssistantRuntime runtime = AssistantRuntime.of(QContext.getQInstance());
       if(runtime == null)
@@ -302,13 +300,11 @@ public class AssistantSettingsCustomizer implements TableCustomizerInterface
       {
          models.put(model.getId(), model);
       }
-      Optional<Map<Serializable, QRecord>> old = oldRecordListToMap("id", oldRecords);
+      StoredRecords stored = StoredRecords.of(input, oldRecords);
       List<AssistantModel> proposed = new java.util.ArrayList<>();
       for(QRecord record : records)
       {
-         QRecord merged = new QRecord();
-         old.map(m -> m.get(record.getValue("id"))).ifPresent(o -> merged.setValues(new java.util.LinkedHashMap<>(o.getValues())));
-         record.getValues().forEach(merged::setValue);
+         QRecord merged = stored.merged(record);
          AssistantModel model = new AssistantModel(merged);
          proposed.add(model);
          if(model.getId() != null)

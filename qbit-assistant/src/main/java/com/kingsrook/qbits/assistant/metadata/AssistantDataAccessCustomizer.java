@@ -17,10 +17,7 @@
 package com.kingsrook.qbits.assistant.metadata;
 
 
-import java.io.Serializable;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.access.DataAccessMode;
@@ -53,13 +50,11 @@ public class AssistantDataAccessCustomizer implements TableCustomizerInterface
    @Override
    public List<QRecord> preInsertOrUpdate(AbstractActionInput input, List<QRecord> records, boolean isPreview, Optional<List<QRecord>> oldRecordList) throws QException
    {
-      QInstance                            qInstance = QContext.getQInstance();
-      Optional<Map<Serializable, QRecord>> old       = oldRecordListToMap("id", oldRecordList);
+      QInstance     qInstance = QContext.getQInstance();
+      StoredRecords stored    = StoredRecords.of(input, oldRecordList);
       for(QRecord record : records)
       {
-         QRecord merged = new QRecord();
-         old.map(m -> m.get(record.getValue("id"))).ifPresent(o -> merged.setValues(new LinkedHashMap<>(o.getValues())));
-         record.getValues().forEach(merged::setValue);
+         QRecord merged = stored.merged(record);
 
          String type = merged.getValueString("objectType");
          String name = merged.getValueString("objectName");
