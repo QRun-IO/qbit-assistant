@@ -116,6 +116,24 @@ class ArchitectureTest
 
 
    /*******************************************************************************
+    ** A customizer never pairs a record with its stored row itself. The map
+    ** QQQ offers for that is keyed by the stored key, and the key of a record
+    ** saved from a screen is text: a lookup by the record's own key misses
+    ** the row. StoredRecords does the pairing, for every customizer.
+    *******************************************************************************/
+   @Test
+   void customizersPairARecordWithItsStoredRowOnlyThroughStoredRecords()
+   {
+      ArchRule rule = noClasses().that().resideInAPackage(BASE)
+         .should().callMethodWhere(com.tngtech.archunit.core.domain.JavaCall.Predicates.target(
+            com.tngtech.archunit.core.domain.properties.HasName.Predicates.name("oldRecordListToMap")))
+         .because("a record saved from a screen carries its key as text: metadata.StoredRecords pairs it with its stored row");
+      rule.check(classes);
+   }
+
+
+
+   /*******************************************************************************
     **
     *******************************************************************************/
    @Test

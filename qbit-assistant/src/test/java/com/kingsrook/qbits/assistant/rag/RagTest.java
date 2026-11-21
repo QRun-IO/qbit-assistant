@@ -42,6 +42,7 @@ import com.kingsrook.qbits.assistant.spi.EmbeddingResponse;
 import com.kingsrook.qbits.assistant.spi.ModelPart;
 import com.kingsrook.qbits.assistant.spi.ModelResponse;
 import com.kingsrook.qbits.assistant.spi.ModelUsage;
+import com.kingsrook.qbits.assistant.metadata.RecordScreen;
 import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
 import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
 import com.kingsrook.qbits.assistant.testing.UiApiTestServer;
@@ -49,6 +50,7 @@ import com.kingsrook.qbits.assistant.tools.KnowledgeTool;
 import com.kingsrook.qbits.assistant.tools.Toolboxes;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
+import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.AiExposure;
 import com.kingsrook.qqq.backend.core.actions.ai.AiFieldMetaData;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
@@ -226,6 +228,43 @@ class RagTest extends BaseAssistantTest
       source = config.getRuntime().getStore().insert(new AssistantRagSource().withName("Blog knowledge").withTableName("blog_post")
          .withFieldNames("title,content").withTitleFieldName("title").withEmbeddingModelId(model.getId()));
       assertThat(source.getChunkChars()).isEqualTo(1500);
+   }
+
+
+
+   /*******************************************************************************
+    ** A knowledge source is edited on its record screen one field at a time: a
+    ** save of its name is held to the rules on the stored source, and keeps
+    ** its vectors; a save that changes what the vectors mean drops them.
+    *******************************************************************************/
+   @Test
+   void aSourceIsSavedOneFieldAtATimeFromItsScreen() throws Exception
+   {
+      RecordScreen screen = new RecordScreen(UiApiTestServer.serve(qInstance, config), AssistantTestFixture.ADMIN);
+      assertThat(config.getRuntime().getRagService().index(source).errors()).isZero();
+      var indexed = vectors.count(source.getId());
+      assertThat(indexed).isPositive();
+
+      Map<String, Object> expected = screen.read(AssistantRagSource.TABLE_NAME, source.getId());
+      UiApiResult         renamed  = screen.change(AssistantRagSource.TABLE_NAME, source.getId(), Map.of("name", "Blog posts"));
+      assertThat(renamed.status()).as(renamed.body()).isEqualTo(200);
+      Map<String, Object> after = screen.read(AssistantRagSource.TABLE_NAME, source.getId());
+      expected.put("name", "Blog posts");
+      expected.put("modifyDate", after.get("modifyDate"));
+      assertThat(after).as("only the name changed").isEqualTo(expected);
+      assertThat(vectors.count(source.getId())).as("a new name leaves the vectors").isEqualTo(indexed);
+
+      UiApiResult same = screen.change(AssistantRagSource.TABLE_NAME, source.getId(), Map.of("chunkChars", "1500"));
+      assertThat(same.status()).as(same.body()).isEqualTo(200);
+      assertThat(vectors.count(source.getId())).as("the chunk size it already has, sent as text, is no change").isEqualTo(indexed);
+
+      UiApiResult tooSmall = screen.change(AssistantRagSource.TABLE_NAME, source.getId(), Map.of("chunkChars", "50"));
+      assertThat(tooSmall.status()).isEqualTo(400);
+      assertThat(tooSmall.body()).contains("Chunk size must be 100 to 16000");
+
+      UiApiResult chunks = screen.change(AssistantRagSource.TABLE_NAME, source.getId(), Map.of("chunkChars", "800"));
+      assertThat(chunks.status()).as(chunks.body()).isEqualTo(200);
+      assertThat(vectors.count(source.getId())).as("another chunk size drops the vectors").isZero();
    }
 
 

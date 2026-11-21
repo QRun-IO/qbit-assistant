@@ -32,9 +32,7 @@ import com.kingsrook.qqq.backend.core.model.data.QRecord;
 import com.kingsrook.qqq.backend.core.model.statusmessages.BadInputStatusMessage;
 import java.io.Serializable;
 import java.math.BigDecimal;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 
 
@@ -52,12 +50,10 @@ public class AssistantBudgetCustomizer implements TableCustomizerInterface
    @Override
    public List<QRecord> preInsertOrUpdate(AbstractActionInput input, List<QRecord> records, boolean isPreview, Optional<List<QRecord>> oldRecordList) throws QException
    {
-      Optional<Map<Serializable, QRecord>> old = oldRecordListToMap("id", oldRecordList);
+      StoredRecords stored = StoredRecords.of(input, oldRecordList);
       for(QRecord record : records)
       {
-         QRecord merged = new QRecord();
-         old.map(m -> m.get(record.getValue("id"))).ifPresent(o -> merged.setValues(new LinkedHashMap<>(o.getValues())));
-         record.getValues().forEach(merged::setValue);
+         QRecord merged = stored.merged(record);
          if(merged.getValue("budgetId") != null)
          {
             checkOverride(record, merged, input instanceof InsertInput);

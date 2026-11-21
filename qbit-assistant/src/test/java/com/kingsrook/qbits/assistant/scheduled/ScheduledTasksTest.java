@@ -41,6 +41,7 @@ import com.kingsrook.qbits.assistant.RuntimeInternals;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.AssistantSecurity;
+import com.kingsrook.qbits.assistant.metadata.RecordScreen;
 import com.kingsrook.qbits.assistant.model.AssistantDataAccess;
 import com.kingsrook.qbits.assistant.model.AssistantPendingAction;
 import com.kingsrook.qbits.assistant.model.AssistantPolicy;
@@ -57,6 +58,7 @@ import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
 import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
 import com.kingsrook.qbits.assistant.testing.UiApiTestServer;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
+import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.DataClassification;
 import com.kingsrook.qqq.backend.core.actions.ai.AiFieldMetaData;
 import com.kingsrook.qqq.backend.core.actions.tables.QueryAction;
@@ -602,6 +604,55 @@ class ScheduledTasksTest extends BaseAssistantTest
       assertThat(budgetRun.getStatus()).isEqualTo("BLOCKED");
       assertThat(budgetRun.getError()).contains("BUDGET");
       assertThat(provider.getRequests()).isEmpty();
+   }
+
+
+
+   /*******************************************************************************
+    ** A scheduled task is edited on its record screen one field at a time: a
+    ** save of its name is held to the rules on the stored task, and leaves the
+    ** approval of its writes and its next run as they are; a save of its
+    ** prompt takes the approval away.
+    *******************************************************************************/
+   @Test
+   void aTaskIsSavedOneFieldAtATimeFromItsScreen() throws Exception
+   {
+      AssistantScheduledTask task = task();
+      secrets.put("SCHEDULED_TOKEN", AssistantTestFixture.ADMIN);
+      runtime.getStore().updateFields(AssistantScheduledTask.TABLE_NAME, new QRecord().withValue("id", task.getId()).withValue("runAsUserId", AssistantTestFixture.ADMIN).withValue("writeModeRequested", true));
+      runtime.getStore().scheduledUpdate(new QRecord().withValue("id", task.getId()).withValue("nextRunAt", NOW.minusSeconds(60)));
+      action(runtime.getStore().scheduledTask(task.getId()), "Approve");
+      AssistantScheduledTask approved = runtime.getStore().scheduledTask(task.getId());
+      assertThat(ScheduledTasks.writesApproved(approved)).isTrue();
+
+      RecordScreen screen  = new RecordScreen(UiApiTestServer.serve(qInstance, config), AssistantTestFixture.ADMIN);
+      UiApiResult  renamed = screen.change(AssistantScheduledTask.TABLE_NAME, task.getId(), Map.of("name", "Morning report, weekdays"));
+      assertThat(renamed.status()).as(renamed.body()).isEqualTo(200);
+      AssistantScheduledTask stored = runtime.getStore().scheduledTask(task.getId());
+      assertThat(stored.getName()).isEqualTo("Morning report, weekdays");
+      assertThat(stored.getPrompt()).isEqualTo(approved.getPrompt());
+      assertThat(stored.getCronExpression()).isEqualTo(approved.getCronExpression());
+      assertThat(stored.getTimezone()).isEqualTo(approved.getTimezone());
+      assertThat(stored.getEnabled()).isTrue();
+      assertThat(ScheduledTasks.writesApproved(stored)).as("a new name does not take the approval away").isTrue();
+      assertThat(stored.getWriteModeApprovedBy()).isEqualTo(approved.getWriteModeApprovedBy());
+      assertThat(stored.getNextRunAt()).as("a new name does not move the next run").isEqualTo(NOW.minusSeconds(60));
+
+      UiApiResult same = screen.change(AssistantScheduledTask.TABLE_NAME, task.getId(), Map.of("writeModeRequested", "true", "enabled", "true"));
+      assertThat(same.status()).as(same.body()).isEqualTo(200);
+      assertThat(ScheduledTasks.writesApproved(runtime.getStore().scheduledTask(task.getId()))).as("the values it already has, sent as text, are no change").isTrue();
+      assertThat(runtime.getStore().scheduledTask(task.getId()).getNextRunAt()).isEqualTo(NOW.minusSeconds(60));
+
+      UiApiResult blank = screen.change(AssistantScheduledTask.TABLE_NAME, task.getId(), Map.of("prompt", ""));
+      assertThat(blank.status()).as("a task is not left without a prompt").isEqualTo(400);
+      assertThat(ScheduledTasks.writesApproved(runtime.getStore().scheduledTask(task.getId()))).isTrue();
+
+      UiApiResult prompt = screen.change(AssistantScheduledTask.TABLE_NAME, task.getId(), Map.of("prompt", "Summarize and publish the posts of today"));
+      assertThat(prompt.status()).as(prompt.body()).isEqualTo(200);
+      assertThat(runtime.getStore().scheduledTask(task.getId()).getWriteModeApprovedAt()).as("a changed prompt was not approved").isNull();
+
+      UiApiResult approval = screen.change(AssistantScheduledTask.TABLE_NAME, task.getId(), Map.of("writeModeApprovedBy", "somebody", "writeModeApprovedAt", NOW.toString(), "name", "Mine"));
+      assertThat(runtime.getStore().scheduledTask(task.getId()).getWriteModeApprovedBy()).as("an approval is not something a save sets: " + approval.body()).isNull();
    }
 
 

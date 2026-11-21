@@ -17,10 +17,7 @@
 package com.kingsrook.qbits.assistant.metadata;
 
 
-import java.io.Serializable;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.engine.ProfileService;
@@ -57,13 +54,11 @@ public class AssistantProfileCustomizer implements TableCustomizerInterface
    @Override
    public List<QRecord> preInsertOrUpdate(AbstractActionInput input, List<QRecord> records, boolean isPreview, Optional<List<QRecord>> oldRecordList) throws QException
    {
-      String                               table = tableName(input);
-      Optional<Map<Serializable, QRecord>> old   = oldRecordListToMap("id", oldRecordList);
+      String        table  = tableName(input);
+      StoredRecords stored = StoredRecords.of(input, oldRecordList);
       for(QRecord record : records)
       {
-         QRecord merged = new QRecord();
-         old.map(m -> m.get(record.getValue("id"))).ifPresent(o -> merged.setValues(new LinkedHashMap<>(o.getValues())));
-         record.getValues().forEach(merged::setValue);
+         QRecord merged = stored.merged(record);
 
          if(AssistantProfile.TABLE_NAME.equals(table))
          {
@@ -139,7 +134,7 @@ public class AssistantProfileCustomizer implements TableCustomizerInterface
             if(Boolean.TRUE.equals(record.getValueBoolean("isDefault")) && record.getValue("id") != null && record.getErrors().isEmpty())
             {
                for(AssistantProfile other : runtime.getStore().query(AssistantProfile.TABLE_NAME,
-                  new QQueryFilter().withCriteria("isDefault", QCriteriaOperator.EQUALS, true).withCriteria("id", QCriteriaOperator.NOT_EQUALS, record.getValue("id")), AssistantProfile.class))
+                  new QQueryFilter().withCriteria("isDefault", QCriteriaOperator.EQUALS, true).withCriteria("id", QCriteriaOperator.NOT_EQUALS, record.getValueInteger("id")), AssistantProfile.class))
                {
                   runtime.getStore().updateFields(AssistantProfile.TABLE_NAME, new QRecord().withValue("id", other.getId()).withValue("isDefault", false));
                }
