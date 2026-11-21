@@ -254,6 +254,12 @@ class RagTest extends BaseAssistantTest
       assertThat(after).as("only the name changed").isEqualTo(expected);
       assertThat(vectors.count(source.getId())).as("a new name leaves the vectors").isEqualTo(indexed);
 
+      UiApiResult status = screen.saveJson(AssistantRagSource.TABLE_NAME, source.getId(), "{\"indexedChunkCount\":0,\"lastIndexStatus\":\"FAILED\",\"createDate\":\"2001-01-01T00:00:00Z\"}");
+      assertThat(status.status()).as(status.body()).isEqualTo(200);
+      Map<String, Object> afterStatus = screen.read(AssistantRagSource.TABLE_NAME, source.getId());
+      after.put("modifyDate", afterStatus.get("modifyDate"));
+      assertThat(afterStatus).as("what was indexed and when it was created are the server's").isEqualTo(after);
+
       UiApiResult same = screen.change(AssistantRagSource.TABLE_NAME, source.getId(), Map.of("chunkChars", "1500"));
       assertThat(same.status()).as(same.body()).isEqualTo(200);
       assertThat(vectors.count(source.getId())).as("the chunk size it already has, sent as text, is no change").isEqualTo(indexed);

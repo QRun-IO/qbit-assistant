@@ -50,7 +50,7 @@ public class AssistantBudgetCustomizer implements TableCustomizerInterface
    @Override
    public List<QRecord> preInsertOrUpdate(AbstractActionInput input, List<QRecord> records, boolean isPreview, Optional<List<QRecord>> oldRecordList) throws QException
    {
-      StoredRecords stored = StoredRecords.of(input, oldRecordList);
+      StoredRecords stored = StoredRecords.ofSave(input, records, oldRecordList);
       for(QRecord record : records)
       {
          QRecord merged = stored.merged(record);

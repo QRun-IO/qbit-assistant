@@ -50,7 +50,7 @@ public class AssistantScheduledTaskCustomizer implements TableCustomizerInterfac
    @Override
    public List<QRecord> preInsertOrUpdate(AbstractActionInput input, List<QRecord> records, boolean isPreview, Optional<List<QRecord>> oldRecordList) throws QException
    {
-      StoredRecords stored = StoredRecords.of(input, oldRecordList);
+      StoredRecords stored = StoredRecords.ofSave(input, records, oldRecordList);
       AssistantRuntime runtime = AssistantRuntime.of(QContext.getQInstance());
       for(QRecord record : records)
       {
