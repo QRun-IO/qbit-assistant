@@ -79,6 +79,7 @@ public class AssistantSettingsCustomizer implements TableCustomizerInterface
    public List<QRecord> preInsertOrUpdate(AbstractActionInput input, List<QRecord> records, boolean isPreview, Optional<List<QRecord>> oldRecordList) throws QException
    {
       ProviderService service = service();
+      StoredRecords   stored  = StoredRecords.ofSave(input, records, oldRecordList);
       if(AssistantModel.TABLE_NAME.equals(tableName(input)))
       {
          for(QRecord record : records)
@@ -115,7 +116,6 @@ public class AssistantSettingsCustomizer implements TableCustomizerInterface
          return (records);
       }
 
-      StoredRecords stored = StoredRecords.of(input, oldRecordList);
       for(QRecord record : records)
       {
          record.removeValue(ProviderService.KEY_STATUS_FIELD);

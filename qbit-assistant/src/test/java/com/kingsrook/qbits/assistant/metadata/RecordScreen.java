@@ -115,6 +115,48 @@ public final class RecordScreen
 
 
    /*******************************************************************************
+    ** Save with a JSON body, as a client other than the record screen may
+    ** ("{}" is an update that changes nothing).
+    *******************************************************************************/
+   public UiApiResult saveJson(String tableName, Object id, String json) throws Exception
+   {
+      return (send("PATCH", "/table/" + tableName + "/" + id, "application/json", json));
+   }
+
+
+
+   /*******************************************************************************
+    ** Create a record from a JSON body.
+    *******************************************************************************/
+   public UiApiResult createJson(String tableName, String json) throws Exception
+   {
+      return (send("POST", "/table/" + tableName, "application/json", json));
+   }
+
+
+
+   /*******************************************************************************
+    ** Delete a record.
+    *******************************************************************************/
+   public UiApiResult delete(String tableName, Object id) throws Exception
+   {
+      return (send("DELETE", "/table/" + tableName + "/" + id, null, null));
+   }
+
+
+
+   /*******************************************************************************
+    ** What the application tells a screen about a table: the capabilities are
+    ** what the screen offers buttons for.
+    *******************************************************************************/
+   public UiApiResult tableMetaData(String tableName) throws Exception
+   {
+      return (send("GET", "/metaData/table/" + tableName, null, null));
+   }
+
+
+
+   /*******************************************************************************
     **
     *******************************************************************************/
    private UiApiResult multipart(String method, String path, Map<String, String> fields) throws Exception

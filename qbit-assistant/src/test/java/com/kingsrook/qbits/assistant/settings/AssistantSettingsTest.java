@@ -680,6 +680,12 @@ class AssistantSettingsTest extends BaseAssistantTest
       expected.put("modifyDate", after.get("modifyDate"));
       assertThat(after).as("only the name changed").isEqualTo(expected);
 
+      UiApiResult status = screen.saveJson(AssistantProvider.TABLE_NAME, id, "{\"healthState\":\"DOWN\",\"lastTestStatus\":\"FAILED\",\"downUntil\":\"2099-01-01T00:00:00Z\",\"createDate\":\"2001-01-01T00:00:00Z\"}");
+      assertThat(status.status()).as(status.body()).isEqualTo(200);
+      Map<String, Object> afterStatus = screen.read(AssistantProvider.TABLE_NAME, id);
+      after.put("modifyDate", afterStatus.get("modifyDate"));
+      assertThat(afterStatus).as("its health, its test result and its dates are the server's").isEqualTo(after);
+
       UiApiResult unknownType = screen.change(AssistantProvider.TABLE_NAME, id, Map.of("providerType", "nope"));
       assertThat(unknownType.status()).isEqualTo(400);
       assertThat(unknownType.body()).contains("not installed");

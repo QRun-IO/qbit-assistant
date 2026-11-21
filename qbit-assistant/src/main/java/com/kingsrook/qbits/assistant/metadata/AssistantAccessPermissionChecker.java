@@ -46,6 +46,11 @@ public class AssistantAccessPermissionChecker implements CustomPermissionChecker
       {
          throw (new QPermissionDeniedException("Not authorized to use the assistant."));
       }
+
+      ///////////////////////////////////////////////////////////////////////////
+      // whoever asks: a table the assistant writes is not written by a person //
+      ///////////////////////////////////////////////////////////////////////////
+      AssistantTableWrites.refuseWhatAPersonMayNotWrite(actionInput, metaDataWithPermissionRules);
    }
 
 }

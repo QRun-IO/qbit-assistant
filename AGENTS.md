@@ -65,6 +65,7 @@ Always use the wrapper: Maven 3.10 cannot read the parent POM. The committed def
   - Parallel tool results go back in ONE user message, in call order.
   - Errors (DENIED, NOT_FOUND, INVALID_INPUT, ERROR) are `is_error` results.
   - Unknown tools and over-limit calls also get error results.
+- **Who writes a table:** every `assistant_*` table has a decision in `metadata/AssistantTableWrites` (a table without one is not built). A table the assistant writes (messages, turns, tool calls, usage and budget accounting, pending actions, scheduled runs and the like) has no insert, update or delete capability, and the permission checker of every table refuses a write a person may not make through a table route; only `AssistantStore` writes them. A person's save of a settings table sets no field that is not editable: every pre-save customizer starts with `StoredRecords.ofSave`, which takes such fields out of a `USER` save. Never pair a record with its stored row or compare a saved value with a stored one except through `StoredRecords`.
 - **Keys:** never stored in a table. `assistant_provider.apiKeyEnvName` holds only an allowed environment variable NAME; `apiKeyStatus` is computed on read (last 4 at most) and stripped on save.
 - **Logging:** never log message content, prompts, tool results or keys. Structured end-of-turn log only.
 - **Thinking:** thinking is never streamed or stored. The Anthropic adapter keeps the raw assistant message (with signatures) only in memory, as `providerState`, for the tool loop.
