@@ -163,6 +163,17 @@ public class AssistantStore
 
 
    /*******************************************************************************
+    ** Whether an action input is one this store made (it carries the store's
+    ** own reason). A request cannot make one: the reason is set in code, here.
+    *******************************************************************************/
+   public static boolean isOwnWrite(AbstractActionInput input)
+   {
+      return (input != null && TRUSTED_REASON.equals(input.getPermissionBypassReason()));
+   }
+
+
+
+   /*******************************************************************************
     ** The store only ever touches the QBit's own tables (assistant_*): the
     ** user's application data is reached only through the UI API.
     *******************************************************************************/

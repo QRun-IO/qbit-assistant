@@ -20,6 +20,7 @@ package com.kingsrook.qbits.assistant.metadata;
 import java.util.Map;
 import com.kingsrook.qbits.assistant.access.DataAccessMode;
 import com.kingsrook.qbits.assistant.model.AssistantDataAccess;
+import com.kingsrook.qbits.assistant.model.AssistantPolicy;
 import com.kingsrook.qbits.assistant.model.AssistantProfile;
 import com.kingsrook.qbits.assistant.model.AssistantSkill;
 import com.kingsrook.qbits.assistant.persistence.AssistantStore;
@@ -159,6 +160,66 @@ class RecordEditsOverHttpTest extends BaseAssistantTest
       UiApiResult name = screen.change(AssistantDataAccess.TABLE_NAME, row.getId(), Map.of("objectName", "page"));
       assertThat(name.status()).as("a table's name on a row of a process").isEqualTo(400);
       assertThat(screen.read(AssistantDataAccess.TABLE_NAME, row.getId())).as("nothing stored").isEqualTo(after);
+   }
+
+
+
+   /*******************************************************************************
+    ** The date a row was created is the server's on every settings table: a
+    ** save that carries one, with nothing else or with a real change, leaves it
+    ** as it is. A policy has no rules of its own, and is held to this like the
+    ** others.
+    *******************************************************************************/
+   @Test
+   void aSaveSetsNoFieldTheServerDecides() throws Exception
+   {
+      AssistantPolicy     policy  = store().insert(new AssistantPolicy().withName("default").withKillSwitch(false));
+      AssistantProfile    profile = store().insert(new AssistantProfile().withName("analyst").withDisplayName("Analyst").withEnabled(true).withIsDefault(false));
+      AssistantSkill      skill   = store().insert(new AssistantSkill().withName("summaries").withInstructions("Summarize in three lines.").withEnabled(true));
+      AssistantDataAccess access  = store().insert(new AssistantDataAccess().withObjectType(AssistantDataAccess.TYPE_TABLE).withObjectName("page").withMode(DataAccessMode.READ.name()));
+
+      Map<String, Object> rows = new java.util.LinkedHashMap<>();
+      rows.put(AssistantPolicy.TABLE_NAME, policy.getId());
+      rows.put(AssistantProfile.TABLE_NAME, profile.getId());
+      rows.put(AssistantSkill.TABLE_NAME, skill.getId());
+      rows.put(AssistantDataAccess.TABLE_NAME, access.getId());
+      for(Map.Entry<String, Object> row : rows.entrySet())
+      {
+         Map<String, Object> before = screen.read(row.getKey(), row.getValue());
+
+         UiApiResult alone = screen.saveJson(row.getKey(), row.getValue(), "{\"createDate\":\"2001-01-01T00:00:00Z\",\"id\":987654}");
+         assertThat(alone.status()).as(row.getKey() + ": " + alone.body()).isEqualTo(200);
+         assertThat(screen.read(row.getKey(), row.getValue()).get("createDate")).as(row.getKey() + ": the create date is the server's").isEqualTo(before.get("createDate"));
+
+         UiApiResult withAChange = screen.change(row.getKey(), row.getValue(), Map.of("createDate", "2001-01-01T00:00:00Z", textField(row.getKey()), "changed"));
+         assertThat(withAChange.status()).as(row.getKey() + ": " + withAChange.body()).isEqualTo(200);
+         Map<String, Object> after = screen.read(row.getKey(), row.getValue());
+         assertThat(after.get(textField(row.getKey()))).as(row.getKey() + ": the change is stored").isEqualTo("changed");
+         assertThat(after.get("createDate")).as(row.getKey()).isEqualTo(before.get("createDate"));
+         assertThat(after.get("id")).isEqualTo(before.get("id"));
+      }
+
+      UiApiResult created = screen.createJson(AssistantPolicy.TABLE_NAME, "{\"name\":\"second\",\"id\":987654,\"createDate\":\"2001-01-01T00:00:00Z\"}");
+      assertThat(created.status()).as(created.body()).isEqualTo(200);
+      AssistantPolicy second = store().query(AssistantPolicy.TABLE_NAME, new QQueryFilter().withCriteria("name", QCriteriaOperator.EQUALS, "second"), AssistantPolicy.class).get(0);
+      assertThat(second.getId()).as("a new row gets its id from the server").isNotEqualTo(987654);
+      assertThat(second.getCreateDate()).isAfter(java.time.Instant.parse("2020-01-01T00:00:00Z"));
+   }
+
+
+
+   /*******************************************************************************
+    ** A text field of a settings table that a person edits freely.
+    *******************************************************************************/
+   private static String textField(String tableName)
+   {
+      return (switch(tableName)
+      {
+         case AssistantDataAccess.TABLE_NAME -> "notes";
+         case AssistantProfile.TABLE_NAME -> "greeting";
+         case AssistantSkill.TABLE_NAME -> "description";
+         default -> "killSwitchReason";
+      });
    }
 
 

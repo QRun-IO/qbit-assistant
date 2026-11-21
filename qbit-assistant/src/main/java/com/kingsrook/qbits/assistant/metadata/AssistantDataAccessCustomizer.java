@@ -51,7 +51,7 @@ public class AssistantDataAccessCustomizer implements TableCustomizerInterface
    public List<QRecord> preInsertOrUpdate(AbstractActionInput input, List<QRecord> records, boolean isPreview, Optional<List<QRecord>> oldRecordList) throws QException
    {
       QInstance     qInstance = QContext.getQInstance();
-      StoredRecords stored    = StoredRecords.of(input, oldRecordList);
+      StoredRecords stored    = StoredRecords.ofSave(input, records, oldRecordList);
       for(QRecord record : records)
       {
          QRecord merged = stored.merged(record);
