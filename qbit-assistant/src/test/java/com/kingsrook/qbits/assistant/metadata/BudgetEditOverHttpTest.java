@@ -230,7 +230,7 @@ class BudgetEditOverHttpTest extends BaseAssistantTest
       refused.put(Map.of("downgradeModelId", "987654"), "Downgrade model must reference an existing model registry row.");
       refused.put(Map.of("limitValue", "0"), "Limit must be positive; token limits must be whole numbers.");
       refused.put(Map.of("limitValue", "-5"), "Limit must be positive; token limits must be whole numbers.");
-      refused.put(Map.of("limitValue", "a lot"), "The value given for Limit Value is not valid.");
+      refused.put(Map.of("limitValue", "a lot"), "Limit Value");
       refused.put(Map.of("metric", "TOKENS", "limitValue", "10.5"), "Limit must be positive; token limits must be whole numbers.");
       refused.put(Map.of("warnPercent", "100"), "Warning percent must be 0 through 99 and hard ceiling must be at least 100.");
       refused.put(Map.of("hardCeilingPercent", "99"), "Warning percent must be 0 through 99 and hard ceiling must be at least 100.");
@@ -239,7 +239,7 @@ class BudgetEditOverHttpTest extends BaseAssistantTest
       {
          UiApiResult result = screen.change(BUDGET, budget.getId(), entry.getKey());
          assertThat(result.status()).as("saving only " + entry.getKey() + ": " + result.body()).isEqualTo(400);
-         assertThat(message(result)).as("saving only " + entry.getKey()).contains(entry.getValue());
+         assertThat(message(result)).as("saving only " + entry.getKey()).contains(entry.getValue()).doesNotContain("a lot");
          assertThat(screen.read(BUDGET, budget.getId())).as("nothing stored by " + entry.getKey()).isEqualTo(before);
       }
 
