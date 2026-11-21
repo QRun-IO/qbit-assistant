@@ -18,10 +18,8 @@ package com.kingsrook.qbits.assistant.metadata;
 
 
 import java.io.Serializable;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.model.AssistantRagSource;
@@ -50,7 +48,7 @@ public class AssistantRagSourceCustomizer implements TableCustomizerInterface
    @Override
    public List<QRecord> preInsertOrUpdate(AbstractActionInput input, List<QRecord> records, boolean isPreview, Optional<List<QRecord>> oldRecordList) throws QException
    {
-      Optional<Map<Serializable, QRecord>> old = oldRecordListToMap("id", oldRecordList);
+      StoredRecords stored = StoredRecords.of(input, oldRecordList);
       AssistantRuntime runtime = AssistantRuntime.of(QContext.getQInstance());
       for(QRecord record : records)
       {
@@ -58,9 +56,7 @@ public class AssistantRagSourceCustomizer implements TableCustomizerInterface
          {
             continue;
          }
-         QRecord merged = new QRecord();
-         old.map(m -> m.get(record.getValue("id"))).ifPresent(o -> merged.setValues(new LinkedHashMap<>(o.getValues())));
-         record.getValues().forEach(merged::setValue);
+         QRecord merged = stored.merged(record);
          for(var entry : Map.<String, Serializable>of("enabled", true, "chunkChars", 1500, "chunkOverlapChars", 200).entrySet())
          {
             if(merged.getValue(entry.getKey()) == null)
@@ -88,14 +84,14 @@ public class AssistantRagSourceCustomizer implements TableCustomizerInterface
    @Override
    public List<QRecord> postInsertOrUpdate(AbstractActionInput input, List<QRecord> records, Optional<List<QRecord>> oldRecordList) throws QException
    {
-      Optional<Map<Serializable, QRecord>> old = oldRecordListToMap("id", oldRecordList);
+      StoredRecords stored = StoredRecords.of(input, oldRecordList);
       AssistantRuntime runtime = AssistantRuntime.of(QContext.getQInstance());
-      if(runtime != null && old.isPresent())
+      if(runtime != null && oldRecordList.isPresent())
       {
          for(QRecord record : records)
          {
-            QRecord previous = old.get().get(record.getValue("id"));
-            if(previous != null && SEMANTIC_FIELDS.stream().anyMatch(name -> record.getValues().containsKey(name) && !Objects.equals(previous.getValue(name), record.getValue(name))))
+            QRecord previous = stored.of(record);
+            if(previous != null && SEMANTIC_FIELDS.stream().anyMatch(name -> record.getValues().containsKey(name) && stored.differs(previous, record, name)))
             {
                runtime.getRagService().clear(new AssistantRagSource(previous));
             }
