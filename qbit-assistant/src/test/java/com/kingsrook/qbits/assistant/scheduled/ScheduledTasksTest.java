@@ -651,8 +651,13 @@ class ScheduledTasksTest extends BaseAssistantTest
       assertThat(prompt.status()).as(prompt.body()).isEqualTo(200);
       assertThat(runtime.getStore().scheduledTask(task.getId()).getWriteModeApprovedAt()).as("a changed prompt was not approved").isNull();
 
-      UiApiResult approval = screen.change(AssistantScheduledTask.TABLE_NAME, task.getId(), Map.of("writeModeApprovedBy", "somebody", "writeModeApprovedAt", NOW.toString(), "name", "Mine"));
-      assertThat(runtime.getStore().scheduledTask(task.getId()).getWriteModeApprovedBy()).as("an approval is not something a save sets: " + approval.body()).isNull();
+      Instant     created  = runtime.getStore().scheduledTask(task.getId()).getCreateDate();
+      UiApiResult approval = screen.change(AssistantScheduledTask.TABLE_NAME, task.getId(), Map.of("writeModeApprovedBy", "somebody", "writeModeApprovedAt", NOW.toString(), "name", "Mine",
+         "lastRunStatus", "OK", "createDate", "2001-01-01T00:00:00Z"));
+      AssistantScheduledTask afterwards = runtime.getStore().scheduledTask(task.getId());
+      assertThat(afterwards.getWriteModeApprovedBy()).as("an approval is not something a save sets: " + approval.body()).isNull();
+      assertThat(afterwards.getLastRunStatus()).as("nor how its last run ended").isNull();
+      assertThat(afterwards.getCreateDate()).as("nor when it was created").isEqualTo(created);
    }
 
 

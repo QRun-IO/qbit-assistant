@@ -275,8 +275,9 @@ class BudgetEditOverHttpTest extends BaseAssistantTest
 
    /*******************************************************************************
     ** What the server decides stays the server's: a save cannot name another
-    ** record in its body, set the version it is saved as, or say who granted
-    ** an override.
+    ** record in its body, set the date a budget was created or the version it
+    ** is saved as, or say who granted an override. A field that is not editable
+    ** is taken out of a person's save, whatever QQQ does with it.
     *******************************************************************************/
    @Test
    void aSaveSetsNothingTheServerDecides() throws Exception
@@ -288,6 +289,7 @@ class BudgetEditOverHttpTest extends BaseAssistantTest
 
       Map<String, String> changed = new LinkedHashMap<>();
       changed.put("id", String.valueOf(other.getId()));
+      changed.put("createDate", "2001-01-01T00:00:00Z");
       changed.put("modifyDate", "2001-01-01T00:00:00Z");
       changed.put("notes", "Mine.");
       UiApiResult saved = screen.change(BUDGET, budget.getId(), changed);
@@ -295,7 +297,7 @@ class BudgetEditOverHttpTest extends BaseAssistantTest
 
       Map<String, Object> after = screen.read(BUDGET, budget.getId());
       assertThat(after.get("notes")).isEqualTo("Mine.");
-      assertThat(after.get("createDate")).isEqualTo(before.get("createDate"));
+      assertThat(after.get("createDate")).as("the create date is the server's").isEqualTo(before.get("createDate"));
       assertThat(Instant.parse(String.valueOf(after.get("modifyDate")))).as("the modify date is the server's").isAfterOrEqualTo(Instant.parse(String.valueOf(before.get("modifyDate"))));
       assertThat(store().budget(other.getId()).getNotes()).as("the record of the path is the one saved").isNull();
 
@@ -305,6 +307,13 @@ class BudgetEditOverHttpTest extends BaseAssistantTest
       assertThat(granted.status()).as(granted.body()).isEqualTo(200);
       AssistantBudgetOverride override = store().query(OVERRIDE, new QQueryFilter(), AssistantBudgetOverride.class).get(0);
       assertThat(override.getGrantedBy()).as("who granted it is the session's").isEqualTo(ADMIN);
+
+      UiApiResult created = screen.create(BUDGET, Map.of("id", "987654", "createDate", "2001-01-01T00:00:00Z", "name", "New", "scopeType", "USER", "scopeValue", "someone",
+         "period", "DAY", "metric", "COST_USD", "limitValue", "5"));
+      assertThat(created.status()).as(created.body()).isEqualTo(200);
+      AssistantBudget fresh = store().query(BUDGET, new QQueryFilter().withCriteria("name", QCriteriaOperator.EQUALS, "New"), AssistantBudget.class).get(0);
+      assertThat(fresh.getId()).as("a new budget gets its id from the server").isNotEqualTo(987654);
+      assertThat(fresh.getCreateDate()).isAfter(Instant.parse("2020-01-01T00:00:00Z"));
 
       UiApiResult edited = screen.change(OVERRIDE, override.getId(), Map.of("reason", "Quarter end, extended", "grantedBy", "somebody-else"));
       assertThat(edited.status()).as(edited.body()).isEqualTo(200);

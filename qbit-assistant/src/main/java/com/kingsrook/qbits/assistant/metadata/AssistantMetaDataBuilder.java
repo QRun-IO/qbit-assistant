@@ -198,8 +198,11 @@ public class AssistantMetaDataBuilder
       tables.add(text(readOnly(owned(base(AssistantClientError.TABLE_NAME, "Assistant Client Error", "bug_report", AssistantClientError.class), false)), "message", "stack", "componentStack")
          .withRecordLabelFormat("%s #%s").withRecordLabelFields("scope", "id"));
 
+      QCodeReference personSave = new QCodeReference(AssistantPersonSaveCustomizer.class);
       tables.add(base(AssistantPolicy.TABLE_NAME, "Assistant Policy", "policy", AssistantPolicy.class)
-         .withRecordLabelFormat("%s").withRecordLabelFields("name"));
+         .withRecordLabelFormat("%s").withRecordLabelFields("name")
+         .withCustomizer(TableCustomizers.PRE_INSERT_RECORD, personSave)
+         .withCustomizer(TableCustomizers.PRE_UPDATE_RECORD, personSave));
 
       tables.add(readOnly(owned(base(AssistantUsageDaily.TABLE_NAME, "Assistant Usage (Daily)", "query_stats", AssistantUsageDaily.class), true))
          .withUniqueKey(new UniqueKey("scope", "userId", "usageDate"))
@@ -216,7 +219,8 @@ public class AssistantMetaDataBuilder
          .withCustomizer(TableCustomizers.POST_QUERY_RECORD, scheduledCustomizer));
       tables.add(readOnly(owned(base(AssistantScheduledRun.TABLE_NAME, "Scheduled runs", "history", AssistantScheduledRun.class), false))
          .withoutCapabilities(Capability.TABLE_DELETE)
-         .withPermissionRules(new QPermissionRules().withLevel(PermissionLevel.NOT_PROTECTED))
+         .withPermissionRules(new QPermissionRules().withLevel(PermissionLevel.NOT_PROTECTED)
+            .withCustomPermissionChecker(new QCodeReference(AssistantWrittenByTheAssistantPermissionChecker.class)))
          .withUniqueKey(new UniqueKey("taskId", "scheduledFor"))
          .withRecordLabelFormat("Run #%s").withRecordLabelFields("id"));
 
@@ -310,6 +314,15 @@ public class AssistantMetaDataBuilder
          .withCustomizer(TableCustomizers.PRE_INSERT_RECORD, insertOnlyDates)
          .withUniqueKey(new UniqueKey("budgetId", "scopeKey", "periodStart", "state")));
       tables.forEach(AssistantRecordScreens::apply);
+
+      /////////////////////////////////////////////////////////////////////////////////
+      // who writes each table: a table the assistant writes offers a person no     //
+      // insert, update or delete (and a table nobody decided about is not built)   //
+      /////////////////////////////////////////////////////////////////////////////////
+      for(QTableMetaData table : tables)
+      {
+         AssistantTableWrites.apply(table);
+      }
       return (tables);
    }
 
@@ -498,7 +511,8 @@ public class AssistantMetaDataBuilder
 
 
    /*******************************************************************************
-    ** Only the qbit writes these (admins may still delete rows).
+    ** Only the qbit writes these. AssistantTableWrites is where that is decided
+    ** for every table, and enforced (it also takes the delete capability away).
     *******************************************************************************/
    private static QTableMetaData readOnly(QTableMetaData table)
    {

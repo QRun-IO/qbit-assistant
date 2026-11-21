@@ -1,5 +1,24 @@
 # Upgrading qbit-assistant
 
+## The tables the assistant writes are written by nobody else (Unreleased)
+
+No schema change and no configuration change. Check three things:
+
+- **Code of the host that writes a row of a table the assistant writes** (`assistant_message`, `assistant_turn`, `assistant_turn_event`,
+  `assistant_tool_call`, `assistant_pending_action`, `assistant_pending_action_claim`, `assistant_feedback`, `assistant_client_error`,
+  `assistant_data_audit`, `assistant_scheduled_run`, `assistant_usage`, `assistant_usage_daily`, `assistant_budget_usage`,
+  `assistant_budget_event`) **through a table route or the application API, as a person:** it is answered with 403 now. Nothing of the
+  assistant does this. A seed or a migration that writes these tables in code, as the system, is not affected.
+- **An administrator's habit of deleting single rows of history on a record screen:** the Delete button is gone from those tables. Use
+  the retention process, or delete the conversation.
+- **A host that replaces the permission rules of the assistant's tables** (through `withTableMetaDataCustomizer`): the refusal is made by
+  the assistant's permission checkers (`AssistantAdminPermissionChecker`, `AssistantAccessPermissionChecker`,
+  `AssistantWrittenByTheAssistantPermissionChecker`). Keep them, or call them from the host's own checker.
+
+A person's save of a settings table no longer sets a field that is not editable (the id, `createDate`, `grantedBy`, test and health
+results, index counters, a scheduled task's approval and run fields). A client that sent such a field gets no error; the value is not
+stored.
+
 ## Every table has create and modify dates (Unreleased)
 
 Nine tables gain columns: `modify_date` on `assistant_turn_event`, `assistant_tool_call`,

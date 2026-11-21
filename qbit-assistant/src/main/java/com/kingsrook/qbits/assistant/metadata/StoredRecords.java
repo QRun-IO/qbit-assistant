@@ -19,7 +19,10 @@ package com.kingsrook.qbits.assistant.metadata;
 
 import com.kingsrook.qqq.backend.core.model.actions.AbstractActionInput;
 import com.kingsrook.qqq.backend.core.model.actions.AbstractTableActionInput;
+import com.kingsrook.qqq.backend.core.model.actions.tables.QInputSource;
+import com.kingsrook.qqq.backend.core.model.actions.tables.update.UpdateInput;
 import com.kingsrook.qqq.backend.core.model.data.QRecord;
+import com.kingsrook.qqq.backend.core.model.metadata.fields.DynamicDefaultValueBehavior;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.tables.QTableMetaData;
 import com.kingsrook.qqq.backend.core.model.statusmessages.BadInputStatusMessage;
@@ -83,6 +86,62 @@ final class StoredRecords
    {
       QTableMetaData table = input instanceof AbstractTableActionInput tableInput ? tableInput.getTable() : null;
       return (new StoredRecords(table, oldRecordList.orElse(List.of())));
+   }
+
+
+
+   /*******************************************************************************
+    ** The stored rows of a save that is about to be made, after taking out of
+    ** a person's records what a person does not decide.
+    **
+    ** A field that is not editable is the server's: an id, a date, who granted
+    ** an override, a test result, a counter. QQQ's record screens do not offer
+    ** such a field, but a request can carry any field, and QQQ stores what a
+    ** request carries. So for a save made by a person (its input source is
+    ** USER, which every table route sets) every value of a field that is not
+    ** editable is taken out of the record before a rule sees it or it is
+    ** stored: the stored value stays. A client that sends a whole record back
+    ** keeps working, and what it sent for such a field changes nothing.
+    **
+    ** Left in: the primary key of an update (it names the row; the route takes
+    ** it from the path), and the dates QQQ itself has just set on this save
+    ** (the modify date; on an insert the create date too). The assistant's own
+    ** saves are not touched: they set these fields.
+    *******************************************************************************/
+   static StoredRecords ofSave(AbstractActionInput input, List<QRecord> records, Optional<List<QRecord>> oldRecordList)
+   {
+      StoredRecords stored = of(input, oldRecordList);
+      if(stored.table != null && input instanceof AbstractTableActionInput tableInput && tableInput.getInputSource() == QInputSource.USER)
+      {
+         boolean update = input instanceof UpdateInput;
+         for(QRecord record : records)
+         {
+            for(String fieldName : new ArrayList<>(record.getValues().keySet()))
+            {
+               if(stored.isTheServers(fieldName, update))
+               {
+                  record.removeValue(fieldName);
+               }
+            }
+         }
+      }
+      return (stored);
+   }
+
+
+
+   /*******************************************************************************
+    ** Whether a person's save may not set this field.
+    *******************************************************************************/
+   private boolean isTheServers(String fieldName, boolean update)
+   {
+      QFieldMetaData field = table.getFields().get(fieldName);
+      if(field == null || field.getIsEditable() || (update && fieldName.equals(keyField)))
+      {
+         return (false);
+      }
+      DynamicDefaultValueBehavior setByQqq = field.getBehaviorOnlyIfSet(DynamicDefaultValueBehavior.class);
+      return (!(setByQqq == DynamicDefaultValueBehavior.MODIFY_DATE || (!update && setByQqq == DynamicDefaultValueBehavior.CREATE_DATE)));
    }
 
 
