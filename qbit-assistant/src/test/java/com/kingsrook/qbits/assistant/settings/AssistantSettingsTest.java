@@ -35,6 +35,7 @@ import com.kingsrook.qbits.assistant.home.AssistantHome;
 import com.kingsrook.qbits.assistant.home.AssistantHomeData;
 import com.kingsrook.qbits.assistant.home.AssistantHomeView;
 import com.kingsrook.qbits.assistant.metadata.AssistantRecordScreens;
+import com.kingsrook.qbits.assistant.metadata.RecordScreen;
 import com.kingsrook.qbits.assistant.model.AssistantModel;
 import com.kingsrook.qbits.assistant.model.AssistantModelPrice;
 import com.kingsrook.qbits.assistant.model.AssistantProvider;
@@ -51,6 +52,7 @@ import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
 import com.kingsrook.qbits.assistant.testing.UiApiTestServer;
 import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
 import com.kingsrook.qbits.assistant.testing.TurnRunner;
+import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.AiExposure;
 import com.kingsrook.qqq.backend.core.actions.ai.AiTableMetaData;
 import com.kingsrook.qqq.backend.core.actions.customizers.QCodeLoader;
@@ -653,6 +655,45 @@ class AssistantSettingsTest extends BaseAssistantTest
       assertThat(new SearchPossibleValueSourceAction().execute(new SearchPossibleValueSourceInput()
          .withPossibleValueSourceName(AssistantRecordScreens.MODEL_PVS_NAME).withOtherValues(Map.of("providerType", FAKE_TYPE)).withSearchTerm("fake-model-2")).getResults())
          .extracting(value -> String.valueOf(value.getId())).containsExactly("fake-model-2");
+   }
+
+
+
+   /*******************************************************************************
+    ** A provider and a registered model are edited on their record screens one
+    ** field at a time: a save of one field is held to the rules on the stored
+    ** row, and leaves every other field as it is.
+    *******************************************************************************/
+   @Test
+   void aProviderAndAModelAreSavedOneFieldAtATimeFromTheirScreens() throws Exception
+   {
+      asAdmin();
+      Integer        id     = providerId();
+      AssistantModel model  = new AssistantStore().insert(new AssistantModel().withProviderId(id).withModelId("registered-chat").withEnabled(true).withModelKind("CHAT"));
+      RecordScreen   screen = new RecordScreen(UiApiTestServer.serve(qInstance, config), AssistantTestFixture.ADMIN);
+
+      Map<String, Object> expected = screen.read(AssistantProvider.TABLE_NAME, id);
+      UiApiResult         renamed  = screen.change(AssistantProvider.TABLE_NAME, id, Map.of("name", "Renamed"));
+      assertThat(renamed.status()).as(renamed.body()).isEqualTo(200);
+      Map<String, Object> after = screen.read(AssistantProvider.TABLE_NAME, id);
+      expected.put("name", "Renamed");
+      expected.put("modifyDate", after.get("modifyDate"));
+      assertThat(after).as("only the name changed").isEqualTo(expected);
+
+      UiApiResult unknownType = screen.change(AssistantProvider.TABLE_NAME, id, Map.of("providerType", "nope"));
+      assertThat(unknownType.status()).isEqualTo(400);
+      assertThat(unknownType.body()).contains("not installed");
+      UiApiResult cap = screen.change(AssistantProvider.TABLE_NAME, id, Map.of("monthlyCostCapUsd", "-1"));
+      assertThat(cap.status()).as("a rule of the whole row holds for a save of one field").isEqualTo(400);
+      assertThat(screen.read(AssistantProvider.TABLE_NAME, id)).as("nothing stored").isEqualTo(after);
+
+      Map<String, Object> expectedModel = screen.read(AssistantModel.TABLE_NAME, model.getId());
+      UiApiResult         disabled      = screen.change(AssistantModel.TABLE_NAME, model.getId(), Map.of("enabled", "false"));
+      assertThat(disabled.status()).as(disabled.body()).isEqualTo(200);
+      Map<String, Object> afterModel = screen.read(AssistantModel.TABLE_NAME, model.getId());
+      expectedModel.put("enabled", false);
+      expectedModel.put("modifyDate", afterModel.get("modifyDate"));
+      assertThat(afterModel).as("only the switch changed").isEqualTo(expectedModel);
    }
 
 

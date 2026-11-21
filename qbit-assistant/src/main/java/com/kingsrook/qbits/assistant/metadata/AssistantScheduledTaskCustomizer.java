@@ -22,10 +22,8 @@ package com.kingsrook.qbits.assistant.metadata;
 
 
 import java.io.Serializable;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.model.AssistantScheduledTask;
@@ -52,7 +50,7 @@ public class AssistantScheduledTaskCustomizer implements TableCustomizerInterfac
    @Override
    public List<QRecord> preInsertOrUpdate(AbstractActionInput input, List<QRecord> records, boolean isPreview, Optional<List<QRecord>> oldRecordList) throws QException
    {
-      Optional<Map<Serializable, QRecord>> old = oldRecordListToMap("id", oldRecordList);
+      StoredRecords stored = StoredRecords.of(input, oldRecordList);
       AssistantRuntime runtime = AssistantRuntime.of(QContext.getQInstance());
       for(QRecord record : records)
       {
@@ -62,14 +60,12 @@ public class AssistantScheduledTaskCustomizer implements TableCustomizerInterfac
          {
             continue;
          }
-         QRecord previous = old.map(rows -> rows.get(record.getValue("id"))).orElse(null);
+         QRecord previous = stored.of(record);
          for(String field : List.of("writeModeApprovedBy", "writeModeApprovedAt", "writeModeApprovalHash", "nextRunAt", "lastRunAt", "lastRunStatus", "lastRunError"))
          {
             record.getValues().remove(field);
          }
-         QRecord merged = new QRecord();
-         merged.setValues(previous == null ? new LinkedHashMap<>() : new LinkedHashMap<>(previous.getValues()));
-         record.getValues().forEach(merged::setValue);
+         QRecord merged = stored.merged(record);
          for(var entry : Map.<String, Serializable>of("enabled", false, "timezone", "UTC", "outputMode", "RECORD", "writeModeRequested", false).entrySet())
          {
             if(merged.getValue(entry.getKey()) == null)
@@ -78,7 +74,7 @@ public class AssistantScheduledTaskCustomizer implements TableCustomizerInterfac
                record.setValue(entry.getKey(), entry.getValue());
             }
          }
-         if(previous == null || ScheduledTasks.APPROVAL_FIELDS.stream().anyMatch(field -> !Objects.equals(previous.getValue(field), merged.getValue(field))))
+         if(previous == null || ScheduledTasks.APPROVAL_FIELDS.stream().anyMatch(field -> stored.differs(previous, merged, field)))
          {
             record.setValue("writeModeApprovedBy", null);
             record.setValue("writeModeApprovedAt", null);
@@ -101,7 +97,7 @@ public class AssistantScheduledTaskCustomizer implements TableCustomizerInterfac
                throw (new QException("The per-run cost cap cannot be negative."));
             }
             var next = ScheduledTasks.next(task, runtime.getClock().instant());
-            if(previous == null || List.of("enabled", "cronExpression", "timezone").stream().anyMatch(field -> !Objects.equals(previous.getValue(field), merged.getValue(field))))
+            if(previous == null || List.of("enabled", "cronExpression", "timezone").stream().anyMatch(field -> stored.differs(previous, merged, field)))
             {
                record.setValue("nextRunAt", Boolean.TRUE.equals(task.getEnabled()) ? next : null);
             }
