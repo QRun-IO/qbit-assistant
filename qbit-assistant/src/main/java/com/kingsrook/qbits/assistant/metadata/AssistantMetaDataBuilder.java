@@ -62,6 +62,7 @@ import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldType;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.ValueTooLongBehavior;
 import com.kingsrook.qqq.backend.core.model.metadata.layout.QAppMetaData;
+import com.kingsrook.qqq.backend.core.model.metadata.layout.QAppSection;
 import com.kingsrook.qqq.backend.core.model.metadata.layout.QIcon;
 import com.kingsrook.qqq.backend.core.model.metadata.permissions.DenyBehavior;
 import com.kingsrook.qqq.backend.core.model.metadata.permissions.PermissionLevel;
@@ -120,7 +121,18 @@ public class AssistantMetaDataBuilder
     ** calls on a conversation; model calls on a provider) or reached from the
     ** home. Processes are table and record actions, never nav entries.
     *******************************************************************************/
-   public static final List<String> NAV_TABLES = List.of(AssistantScheduledTask.TABLE_NAME, AssistantRagSource.TABLE_NAME, AssistantBudget.TABLE_NAME, AssistantProvider.TABLE_NAME, AssistantProfile.TABLE_NAME, AssistantSkill.TABLE_NAME, AssistantDataAccess.TABLE_NAME, AssistantConversation.TABLE_NAME, AssistantClientError.TABLE_NAME, AssistantModelPrice.TABLE_NAME, AssistantPolicy.TABLE_NAME);
+   public static final List<String> PRIMARY_NAV_TABLES = List.of(AssistantConversation.TABLE_NAME, AssistantScheduledTask.TABLE_NAME, AssistantRagSource.TABLE_NAME,
+      AssistantClientError.TABLE_NAME);
+
+   /** The nav's Setup section: who and what the assistant can use. */
+   public static final List<String> SETUP_NAV_TABLES = List.of(AssistantProvider.TABLE_NAME, AssistantProfile.TABLE_NAME, AssistantSkill.TABLE_NAME, AssistantDataAccess.TABLE_NAME,
+      AssistantBudget.TABLE_NAME);
+
+   /** The nav's Settings section. */
+   public static final List<String> SETTINGS_NAV_TABLES = List.of(AssistantModelPrice.TABLE_NAME, AssistantPolicy.TABLE_NAME);
+
+   /** Every table in the nav, in nav order (Conversations first). */
+   public static final List<String> NAV_TABLES = java.util.stream.Stream.of(PRIMARY_NAV_TABLES, SETUP_NAV_TABLES, SETTINGS_NAV_TABLES).flatMap(List::stream).toList();
 
    private final AssistantQBitConfig config;
 
@@ -171,7 +183,7 @@ public class AssistantMetaDataBuilder
       QCodeReference insertOnlyDates = new QCodeReference(AssistantInsertOnlyDatesCustomizer.class);
 
       QCodeReference conversationCustomizer = new QCodeReference(AssistantConversationCustomizer.class);
-      tables.add(owned(base(AssistantConversation.TABLE_NAME, "Assistant Conversation", "forum", AssistantConversation.class), false)
+      tables.add(owned(base(AssistantConversation.TABLE_NAME, "Conversations", "forum", AssistantConversation.class), false)
          .withRecordLabelFormat("%s")
          .withRecordLabelFields("title")
          .withoutCapabilities(Capability.TABLE_INSERT)
@@ -181,34 +193,34 @@ public class AssistantMetaDataBuilder
          .withCustomizer(TableCustomizers.POST_DELETE_RECORD, conversationCustomizer));
       text(tables.get(0), "contextJson");
 
-      tables.add(text(readOnly(owned(base(AssistantMessage.TABLE_NAME, "Assistant Message", "chat", AssistantMessage.class), false)), "partsJson")
+      tables.add(text(readOnly(owned(base(AssistantMessage.TABLE_NAME, "Messages", "chat", AssistantMessage.class), false)), "partsJson")
          .withRecordLabelFormat("%s #%s").withRecordLabelFields("role", "id"));
 
-      tables.add(text(readOnly(owned(base(AssistantTurn.TABLE_NAME, "Assistant Turn", "sync_alt", AssistantTurn.class), false)), "providerRequestIds")
+      tables.add(text(readOnly(owned(base(AssistantTurn.TABLE_NAME, "Turns", "sync_alt", AssistantTurn.class), false)), "providerRequestIds")
          .withRecordLabelFormat("Turn #%s").withRecordLabelFields("id"));
 
-      tables.add(text(readOnly(owned(base(AssistantTurnEvent.TABLE_NAME, "Assistant Turn Event", "stream", AssistantTurnEvent.class), false)), "dataJson")
+      tables.add(text(readOnly(owned(base(AssistantTurnEvent.TABLE_NAME, "Turn Events", "stream", AssistantTurnEvent.class), false)), "dataJson")
          .withRecordLabelFormat("%s #%s").withRecordLabelFields("eventType", "seq"));
 
-      tables.add(text(readOnly(owned(base(AssistantToolCall.TABLE_NAME, "Assistant Tool Call", "build", AssistantToolCall.class), false)), "inputJson", "resultJson", "redactionsJson")
+      tables.add(text(readOnly(owned(base(AssistantToolCall.TABLE_NAME, "Tool Calls", "build", AssistantToolCall.class), false)), "inputJson", "resultJson", "redactionsJson")
          .withRecordLabelFormat("%s #%s").withRecordLabelFields("toolName", "id"));
 
-      tables.add(text(readOnly(owned(base(AssistantFeedback.TABLE_NAME, "Assistant Feedback", "thumbs_up_down", AssistantFeedback.class), false)), "comment"));
+      tables.add(text(readOnly(owned(base(AssistantFeedback.TABLE_NAME, "Feedback", "thumbs_up_down", AssistantFeedback.class), false)), "comment"));
 
-      tables.add(text(readOnly(owned(base(AssistantClientError.TABLE_NAME, "Assistant Client Error", "bug_report", AssistantClientError.class), false)), "message", "stack", "componentStack")
+      tables.add(text(readOnly(owned(base(AssistantClientError.TABLE_NAME, "Client Errors", "bug_report", AssistantClientError.class), false)), "message", "stack", "componentStack")
          .withRecordLabelFormat("%s #%s").withRecordLabelFields("scope", "id"));
 
       QCodeReference personSave = new QCodeReference(AssistantPersonSaveCustomizer.class);
-      tables.add(base(AssistantPolicy.TABLE_NAME, "Assistant Policy", "policy", AssistantPolicy.class)
+      tables.add(base(AssistantPolicy.TABLE_NAME, "Policies", "policy", AssistantPolicy.class)
          .withRecordLabelFormat("%s").withRecordLabelFields("name")
          .withCustomizer(TableCustomizers.PRE_INSERT_RECORD, personSave)
          .withCustomizer(TableCustomizers.PRE_UPDATE_RECORD, personSave));
 
-      tables.add(readOnly(owned(base(AssistantUsageDaily.TABLE_NAME, "Assistant Usage (Daily)", "query_stats", AssistantUsageDaily.class), true))
+      tables.add(readOnly(owned(base(AssistantUsageDaily.TABLE_NAME, "Daily Usage", "query_stats", AssistantUsageDaily.class), true))
          .withUniqueKey(new UniqueKey("scope", "userId", "usageDate"))
          .withRecordLabelFormat("%s %s").withRecordLabelFields("scope", "usageDate"));
 
-      tables.add(settings(base(AssistantProvider.TABLE_NAME, "Assistant Provider", "settings_input_component", AssistantProvider.class))
+      tables.add(settings(base(AssistantProvider.TABLE_NAME, "Providers", "settings_input_component", AssistantProvider.class))
          .withUniqueKey(new UniqueKey("name"))
          .withRecordLabelFormat("%s").withRecordLabelFields("name"));
 
@@ -231,36 +243,36 @@ public class AssistantMetaDataBuilder
          .withCustomizer(TableCustomizers.POST_INSERT_RECORD, ragCustomizer).withCustomizer(TableCustomizers.POST_UPDATE_RECORD, ragCustomizer)
          .withCustomizer(TableCustomizers.POST_DELETE_RECORD, ragCustomizer));
 
-      tables.add(settings(base(AssistantModel.TABLE_NAME, "Assistant Model", "memory", AssistantModel.class))
+      tables.add(settings(base(AssistantModel.TABLE_NAME, "Models", "memory", AssistantModel.class))
          .withUniqueKey(new UniqueKey("providerId", "modelId"))
          .withRecordLabelFormat("%s").withRecordLabelFields("modelId"));
 
-      tables.add(settings(base(AssistantModelPrice.TABLE_NAME, "Assistant Model Price", "sell", AssistantModelPrice.class))
+      tables.add(settings(base(AssistantModelPrice.TABLE_NAME, "Model Prices", "sell", AssistantModelPrice.class))
          .withUniqueKey(new UniqueKey("providerType", "model"))
          .withRecordLabelFormat("%s").withRecordLabelFields("model"));
 
-      tables.add(readOnly(owned(base(AssistantUsage.TABLE_NAME, "Assistant Model Call", "receipt_long", AssistantUsage.class), false))
+      tables.add(readOnly(owned(base(AssistantUsage.TABLE_NAME, "Model Calls", "receipt_long", AssistantUsage.class), false))
          .withRecordLabelFormat("%s #%s").withRecordLabelFields("purpose", "id"));
 
-      tables.add(dataAccess(base(AssistantDataAccess.TABLE_NAME, "Assistant Data Access", "admin_panel_settings", AssistantDataAccess.class))
+      tables.add(dataAccess(base(AssistantDataAccess.TABLE_NAME, "Data Access", "admin_panel_settings", AssistantDataAccess.class))
          .withUniqueKey(new UniqueKey("objectType", "objectName"))
          .withRecordLabelFormat("%s %s").withRecordLabelFields("objectType", "objectName"));
 
-      tables.add(profiles(base(AssistantProfile.TABLE_NAME, "Assistant Profile", "face", AssistantProfile.class))
+      tables.add(profiles(base(AssistantProfile.TABLE_NAME, "Profiles", "face", AssistantProfile.class))
          .withUniqueKey(new UniqueKey("name"))
          .withRecordLabelFormat("%s").withRecordLabelFields("displayName"));
       text(tables.get(tables.size() - 1), "personality", "starterPrompts");
 
-      tables.add(profiles(base(AssistantSkill.TABLE_NAME, "Assistant Skill", "school", AssistantSkill.class))
+      tables.add(profiles(base(AssistantSkill.TABLE_NAME, "Skills", "school", AssistantSkill.class))
          .withUniqueKey(new UniqueKey("name"))
          .withRecordLabelFormat("%s").withRecordLabelFields("name"));
       text(tables.get(tables.size() - 1), "instructions");
 
-      tables.add(profiles(base(AssistantProfileSkill.TABLE_NAME, "Assistant Profile Skill", "link", AssistantProfileSkill.class))
+      tables.add(profiles(base(AssistantProfileSkill.TABLE_NAME, "Profile Skills", "link", AssistantProfileSkill.class))
          .withUniqueKey(new UniqueKey("profileId", "skillId"))
          .withRecordLabelFormat("%s · %s").withRecordLabelFields("profileId", "skillId"));
 
-      tables.add(readOnly(owned(base(AssistantPendingAction.TABLE_NAME, "Assistant Pending Action", "pending_actions", AssistantPendingAction.class), false))
+      tables.add(readOnly(owned(base(AssistantPendingAction.TABLE_NAME, "Pending Actions", "pending_actions", AssistantPendingAction.class), false))
          .withRecordLabelFormat("%s #%s").withRecordLabelFields("toolName", "id"));
       text(tables.get(tables.size() - 1), "paramsJson", "beforeJson");
 
@@ -268,12 +280,12 @@ public class AssistantMetaDataBuilder
       // the one decision of a pending action: its unique key is what lets //
       // exactly one request confirm or cancel an action                   //
       ///////////////////////////////////////////////////////////////////////
-      tables.add(readOnly(owned(base(AssistantPendingActionClaim.TABLE_NAME, "Assistant Pending Action Claim", "task_alt", AssistantPendingActionClaim.class), false))
+      tables.add(readOnly(owned(base(AssistantPendingActionClaim.TABLE_NAME, "Pending Action Claims", "task_alt", AssistantPendingActionClaim.class), false))
          .withUniqueKey(new UniqueKey("pendingActionId"))
          .withCustomizer(TableCustomizers.PRE_INSERT_RECORD, insertOnlyDates)
          .withRecordLabelFormat("%s #%s").withRecordLabelFields("decision", "pendingActionId"));
 
-      tables.add(readOnly(owned(base(AssistantDataAudit.TABLE_NAME, "Assistant Data Audit", "shield", AssistantDataAudit.class), false))
+      tables.add(readOnly(owned(base(AssistantDataAudit.TABLE_NAME, "Data Audit", "shield", AssistantDataAudit.class), false))
          .withoutCapabilities(Capability.TABLE_DELETE)
          .withRecordLabelFormat("%s #%s").withRecordLabelFields("decision", "id"));
       for(QTableMetaData table : tables)
@@ -431,6 +443,9 @@ public class AssistantMetaDataBuilder
       {
          tables.stream().filter(t -> t.getName().equals(name)).findFirst().ifPresent(app::withChild);
       }
+      app.withSection(new QAppSection().withName("assistant").withLabel("Assistant").withIcon(new QIcon("smart_toy")).withTables(new ArrayList<>(PRIMARY_NAV_TABLES)))
+         .withSection(new QAppSection().withName("setup").withLabel("Setup").withIcon(new QIcon("tune")).withTables(new ArrayList<>(SETUP_NAV_TABLES)))
+         .withSection(new QAppSection().withName("settings").withLabel("Settings").withIcon(new QIcon("settings")).withTables(new ArrayList<>(SETTINGS_NAV_TABLES)));
       return (app);
    }
 
