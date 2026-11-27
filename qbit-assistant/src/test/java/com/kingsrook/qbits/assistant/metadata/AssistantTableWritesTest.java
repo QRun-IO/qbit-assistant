@@ -115,7 +115,7 @@ class AssistantTableWritesTest extends BaseAssistantTest
          new ReplaceInput(), new ConditionalUpdateInput(toolCalls.getName())))
       {
          assertThatThrownBy(() -> new AssistantAdminPermissionChecker().checkPermissionsThrowing(input, toolCalls)).as(input.getClass().getSimpleName())
-            .isInstanceOf(QPermissionDeniedException.class).hasMessageContaining("Rows of Assistant Tool Call are written by the assistant; they cannot be");
+            .isInstanceOf(QPermissionDeniedException.class).hasMessageContaining("Rows of Tool Calls are written by the assistant; they cannot be");
          assertThatThrownBy(() -> new AssistantWrittenByTheAssistantPermissionChecker().checkPermissionsThrowing(input, toolCalls)).isInstanceOf(QPermissionDeniedException.class);
       }
       new AssistantAdminPermissionChecker().checkPermissionsThrowing(new QueryInput(toolCalls.getName()), toolCalls);
@@ -124,7 +124,7 @@ class AssistantTableWritesTest extends BaseAssistantTest
       new AssistantAccessPermissionChecker().checkPermissionsThrowing(new UpdateInput(conversations.getName()), conversations);
       new AssistantAccessPermissionChecker().checkPermissionsThrowing(new DeleteInput(conversations.getName()), conversations);
       assertThatThrownBy(() -> new AssistantAccessPermissionChecker().checkPermissionsThrowing(new InsertInput(conversations.getName()), conversations))
-         .hasMessage("Rows of Assistant Conversation are written by the assistant; they cannot be added.");
+         .hasMessage("Rows of Conversations are written by the assistant; they cannot be added.");
       assertThatThrownBy(() -> new AssistantAccessPermissionChecker().checkPermissionsThrowing(new ReplaceInput(), conversations))
          .hasMessageContaining("cannot be added");
 

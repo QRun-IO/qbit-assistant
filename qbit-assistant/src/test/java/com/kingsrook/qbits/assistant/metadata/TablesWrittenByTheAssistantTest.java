@@ -174,7 +174,7 @@ class TablesWrittenByTheAssistantTest extends BaseAssistantTest
 
       UiApiResult added = screen.create(AssistantConversation.TABLE_NAME, Map.of("title", "Mine", "userId", EDITOR));
       assertThat(added.status()).as(added.body()).isEqualTo(403);
-      assertThat(added.body()).contains("Rows of Assistant Conversation are written by the assistant; they cannot be added.");
+      assertThat(added.body()).contains("Rows of Conversations are written by the assistant; they cannot be added.");
       assertThat(store().query(AssistantConversation.TABLE_NAME, new QQueryFilter(), AssistantConversation.class)).hasSize(1);
 
       AssistantConversation asked   = store().query(AssistantConversation.TABLE_NAME, new QQueryFilter(), AssistantConversation.class).get(0);

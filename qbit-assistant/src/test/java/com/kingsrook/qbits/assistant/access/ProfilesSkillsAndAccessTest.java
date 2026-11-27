@@ -188,9 +188,15 @@ class ProfilesSkillsAndAccessTest extends BaseAssistantTest
       QContext.init(qInstance, AssistantTestFixture.sessionFor(AssistantTestFixture.ADMIN));
       Map<String, Object> adminPage = only(new AssistantApi(config.getRuntime(), QContext.getQSession()).access("page", null));
       assertThat(verdict(adminPage, "create_record")).containsEntry("allowed", true);
-      String html = AssistantAccessWidget.render(config.getRuntime().getAccessExplainer().explain(RuntimeInternals.gateway(config.getRuntime()), AssistantTestFixture.ADMIN,
+      var summary = AssistantAccessWidget.render(config.getRuntime().getAccessExplainer().explain(RuntimeInternals.gateway(config.getRuntime()), AssistantTestFixture.ADMIN,
          config.getRuntime().getPolicyService().current(false).tools(), null, null), "Admin", "/app");
-      assertThat(html).contains("Page").contains("create_record").contains("Read and write").doesNotContain("<table");
+      assertThat(summary.getStatisticsGroupData()).extracting(group -> group.getHeader()).contains("Computed for Admin", "Read and write", "Read", "None");
+      assertThat(summary.getStatisticsGroupData()).as("a fixed-size summary, not a block per table").hasSize(4);
+      var readWrite = summary.getStatisticsGroupData().stream().filter(group -> "Read and write".equals(group.getHeader())).findFirst().orElseThrow();
+      assertThat(readWrite.getStatisticList()).extracting(statistic -> statistic.getLabel()).containsExactly("Tables", "Tools allowed", "Tools denied");
+      assertThat(readWrite.getStatisticList().get(0).getValue()).isPositive();
+      assertThat(readWrite.getStatisticList().get(0).getUrl()).isEqualTo("/app/assistant_data_access");
+      assertThat(AssistantAccessWidget.widget().getType()).isEqualTo(com.kingsrook.qqq.backend.core.model.dashboard.widgets.WidgetType.MULTI_STATISTICS.getType());
       QContext.clear();
    }
 
