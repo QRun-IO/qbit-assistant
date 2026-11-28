@@ -55,7 +55,6 @@ import com.kingsrook.qqq.backend.core.actions.ai.AiExposure;
 import com.kingsrook.qqq.backend.core.actions.ai.AiFieldMetaData;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolResult;
-import com.kingsrook.qqq.backend.core.actions.ai.DataClassification;
 import com.kingsrook.qqq.backend.core.actions.tables.QueryAction;
 import com.kingsrook.qqq.backend.core.actions.tables.UpdateAction;
 import com.kingsrook.qqq.backend.core.context.QContext;
@@ -65,6 +64,7 @@ import com.kingsrook.qqq.backend.core.model.actions.tables.query.QQueryFilter;
 import com.kingsrook.qqq.backend.core.model.actions.tables.query.QueryInput;
 import com.kingsrook.qqq.backend.core.model.actions.tables.update.UpdateInput;
 import com.kingsrook.qqq.backend.core.model.data.QRecord;
+import com.kingsrook.qqq.backend.core.model.metadata.security.DataClassification;
 import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
 import org.junit.jupiter.api.BeforeEach;
@@ -255,7 +255,8 @@ class RagTest extends BaseAssistantTest
       assertThat(vectors.count(source.getId())).as("a new name leaves the vectors").isEqualTo(indexed);
 
       UiApiResult status = screen.saveJson(AssistantRagSource.TABLE_NAME, source.getId(), "{\"indexedChunkCount\":0,\"lastIndexStatus\":\"FAILED\",\"createDate\":\"2001-01-01T00:00:00Z\"}");
-      assertThat(status.status()).as(status.body()).isEqualTo(200);
+      assertThat(status.status()).as("QQQ refuses a save of what the server decides: " + status.body()).isEqualTo(400);
+      assertThat(status.body()).contains("Last Index Status cannot be changed.");
       Map<String, Object> afterStatus = screen.read(AssistantRagSource.TABLE_NAME, source.getId());
       after.put("modifyDate", afterStatus.get("modifyDate"));
       assertThat(afterStatus).as("what was indexed and when it was created are the server's").isEqualTo(after);
