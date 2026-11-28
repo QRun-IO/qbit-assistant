@@ -17,7 +17,7 @@
 package com.kingsrook.qbits.assistant.classification;
 
 
-import com.kingsrook.qqq.backend.core.actions.ai.DataClassification;
+import com.kingsrook.qqq.backend.core.model.metadata.security.DataClassification;
 
 
 /*******************************************************************************

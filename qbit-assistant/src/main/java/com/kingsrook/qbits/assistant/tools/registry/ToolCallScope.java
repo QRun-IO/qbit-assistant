@@ -18,7 +18,7 @@ package com.kingsrook.qbits.assistant.tools.registry;
 
 
 import java.util.function.Supplier;
-import com.kingsrook.qqq.backend.core.actions.ai.DataClassification;
+import com.kingsrook.qqq.backend.core.model.metadata.security.DataClassification;
 
 
 /*******************************************************************************

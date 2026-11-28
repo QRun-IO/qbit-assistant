@@ -166,19 +166,28 @@ class ConversationManagementTest extends BaseAssistantTest
       UpdateOutput giveAway = new UpdateAction().execute(new UpdateInput(AssistantConversation.TABLE_NAME).withInputSource(QInputSource.USER)
          .withRecord(new QRecord().withValue("id", mine).withValue("userId", OTHER_EDITOR)));
       assertThat(giveAway.getRecords().get(0).getErrors()).as("the owner lock refuses moving a row to another user").isNotEmpty();
-      new UpdateAction().execute(new UpdateInput(AssistantConversation.TABLE_NAME).withInputSource(QInputSource.USER)
+      String statusBefore = store().getConversation(EDITOR, mine).getStatus();
+      UpdateOutput serverDecided = new UpdateAction().execute(new UpdateInput(AssistantConversation.TABLE_NAME).withInputSource(QInputSource.USER)
          .withRecord(new QRecord().withValue("id", mine).withValue("title", "Renamed").withValue("status", "ARCHIVED")
             .withValue("unreadCount", 99).withValue("maxClassification", "NONE")));
+      assertThat(serverDecided.getRecords().get(0).getErrors()).as("QQQ refuses a person's save of a field the server decides").isNotEmpty();
+      assertThat(store().getConversation(EDITOR, mine).getTitle()).as("a refused save writes nothing").isNotEqualTo("Renamed");
+      UpdateOutput statusRefused = new UpdateAction().execute(new UpdateInput(AssistantConversation.TABLE_NAME).withInputSource(QInputSource.USER)
+         .withRecord(new QRecord().withValue("id", mine).withValue("status", "ARCHIVED")));
+      assertThat(statusRefused.getRecords().get(0).getErrors()).as("the record screen shows the status read-only, so QQQ refuses a table route that sets it").isNotEmpty();
+      UpdateOutput renamed = new UpdateAction().execute(new UpdateInput(AssistantConversation.TABLE_NAME).withInputSource(QInputSource.USER)
+         .withRecord(new QRecord().withValue("id", mine).withValue("title", "Renamed").withValue("pinned", true)));
+      assertThat(renamed.getRecords().get(0).getErrors()).as("the owner may change title and pinned").isEmpty();
       AssistantConversation updated = store().getConversation(EDITOR, mine);
       assertThat(updated.getTitle()).isEqualTo("Renamed");
-      assertThat(updated.getStatus()).isEqualTo("ARCHIVED");
+      assertThat(updated.getStatus()).isEqualTo(statusBefore);
       assertThat(updated.getUnreadCount()).isNotEqualTo(99);
       assertThat(updated.getUserId()).isEqualTo(EDITOR);
 
       UpdateOutput bad = new UpdateAction().execute(new UpdateInput(AssistantConversation.TABLE_NAME).withInputSource(QInputSource.USER)
          .withRecord(new QRecord().withValue("id", mine).withValue("status", "DELETED")));
       assertThat(bad.getRecords().get(0).getErrors()).isNotEmpty();
-      assertThat(store().getConversation(EDITOR, mine).getStatus()).isEqualTo("ARCHIVED");
+      assertThat(store().getConversation(EDITOR, mine).getStatus()).isEqualTo(statusBefore);
    }
 
 

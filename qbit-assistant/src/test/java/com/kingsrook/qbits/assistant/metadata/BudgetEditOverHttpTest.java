@@ -276,8 +276,9 @@ class BudgetEditOverHttpTest extends BaseAssistantTest
    /*******************************************************************************
     ** What the server decides stays the server's: a save cannot name another
     ** record in its body, set the date a budget was created or the version it
-    ** is saved as, or say who granted an override. A field that is not editable
-    ** is taken out of a person's save, whatever QQQ does with it.
+    ** is saved as, or say who granted an override. A person's save of a field that
+    ** is not editable (with a value other than the stored one) is refused by QQQ
+    ** and writes nothing.
     *******************************************************************************/
    @Test
    void aSaveSetsNothingTheServerDecides() throws Exception
@@ -292,6 +293,11 @@ class BudgetEditOverHttpTest extends BaseAssistantTest
       changed.put("createDate", "2001-01-01T00:00:00Z");
       changed.put("modifyDate", "2001-01-01T00:00:00Z");
       changed.put("notes", "Mine.");
+      UiApiResult refused = screen.change(BUDGET, budget.getId(), changed);
+      assertThat(refused.status()).as(refused.body()).isEqualTo(400);
+      assertThat(refused.body()).contains("Create Date cannot be changed.");
+      assertThat(screen.read(BUDGET, budget.getId()).get("notes")).as("a refused save writes nothing").isNotEqualTo("Mine.");
+      changed.remove("createDate");
       UiApiResult saved = screen.change(BUDGET, budget.getId(), changed);
       assertThat(saved.status()).as(saved.body()).isEqualTo(200);
 
@@ -315,7 +321,10 @@ class BudgetEditOverHttpTest extends BaseAssistantTest
       assertThat(fresh.getId()).as("a new budget gets its id from the server").isNotEqualTo(987654);
       assertThat(fresh.getCreateDate()).isAfter(Instant.parse("2020-01-01T00:00:00Z"));
 
-      UiApiResult edited = screen.change(OVERRIDE, override.getId(), Map.of("reason", "Quarter end, extended", "grantedBy", "somebody-else"));
+      UiApiResult refusedEdit = screen.change(OVERRIDE, override.getId(), Map.of("reason", "Quarter end, extended", "grantedBy", "somebody-else"));
+      assertThat(refusedEdit.status()).as(refusedEdit.body()).isEqualTo(400);
+      assertThat(refusedEdit.body()).contains("Granted By cannot be changed.");
+      UiApiResult edited = screen.change(OVERRIDE, override.getId(), Map.of("reason", "Quarter end, extended"));
       assertThat(edited.status()).as(edited.body()).isEqualTo(200);
       AssistantBudgetOverride stored = store().query(OVERRIDE, new QQueryFilter(), AssistantBudgetOverride.class).get(0);
       assertThat(stored.getGrantedBy()).isEqualTo(ADMIN);
