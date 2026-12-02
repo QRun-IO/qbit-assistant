@@ -17,6 +17,7 @@
 package com.kingsrook.qbits.assistant.home;
 
 
+import java.util.ArrayList;
 import java.util.List;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
 import com.kingsrook.qbits.assistant.access.AccessExplainer;
@@ -28,7 +29,7 @@ import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.exceptions.QException;
 import com.kingsrook.qqq.backend.core.model.actions.widgets.RenderWidgetInput;
 import com.kingsrook.qqq.backend.core.model.actions.widgets.RenderWidgetOutput;
-import com.kingsrook.qqq.backend.core.model.dashboard.widgets.RawHTML;
+import com.kingsrook.qqq.backend.core.model.dashboard.widgets.MultiStatisticsData;
 import com.kingsrook.qqq.backend.core.model.dashboard.widgets.WidgetType;
 import com.kingsrook.qqq.backend.core.model.metadata.code.QCodeReference;
 import com.kingsrook.qqq.backend.core.model.metadata.dashboard.QWidgetMetaData;
@@ -36,22 +37,18 @@ import com.kingsrook.qqq.backend.core.utils.StringUtils;
 
 
 /*******************************************************************************
- ** "Explain access" on the Assistant home: for the viewing user, each table's
- ** assistant data access, the user's own UI permissions (from GET
- ** /qqq/v1/metaData made with their session) and which tool operations the
- ** assistant could call or would be denied, with the reason. Optional widget
- ** inputs `table` and `prompt` narrow it. Flow layout only (no tables, no
- ** inner scroll), inherited colors for light and dark.
+ ** "Explain access" on the Assistant home: for the viewing user, a summary of
+ ** the assistant's data access, with one group per access level (how many
+ ** tables are at that level, and how many of their tool operations the
+ ** assistant could call or would be denied, given the user's own UI permissions
+ ** from GET /qqq/v1/metaData made with their session). The summary has a fixed
+ ** size however many tables the instance has, and links to the Data Access table,
+ ** where each table's setting is edited. Optional widget inputs `table` and
+ ** `prompt` narrow it.
  *******************************************************************************/
 public final class AssistantAccessWidget
 {
    public static final String WIDGET_NAME = "assistantAccess";
-
-   private static final String ROOT  = "display:grid;gap:.75rem;min-width:0;";
-   private static final String CARD  = "border:1px solid rgba(127,127,127,.3);border-radius:8px;padding:.75rem 1rem;min-width:0;overflow-wrap:anywhere;";
-   private static final String CHIPS = "display:flex;flex-wrap:wrap;gap:.35rem;margin:.5rem 0 0;padding:0;list-style:none;";
-   private static final String CHIP  = "display:inline-flex;align-items:center;gap:.35rem;padding:.05rem .6rem;border-radius:999px;border:1px solid rgba(127,127,127,.4);font-size:.8rem;";
-   private static final String MUTED = "opacity:.75;font-size:.85rem;";
 
 
 
@@ -72,7 +69,7 @@ public final class AssistantAccessWidget
       return (new QWidgetMetaData()
          .withName(WIDGET_NAME)
          .withLabel("Data access: what the assistant can do for you")
-         .withType(WidgetType.HTML.getType())
+         .withType(WidgetType.MULTI_STATISTICS.getType())
          .withCodeReference(new QCodeReference(Renderer.class))
          .withGridColumns(12)
          .withIsCard(true)
@@ -82,61 +79,54 @@ public final class AssistantAccessWidget
 
 
    /*******************************************************************************
-    ** HTML for an explanation.
+    ** The summary of an explanation: counts per access level, never a block per
+    ** table. Tables that are not visible to the user and have no assistant access
+    ** are not counted.
     *******************************************************************************/
-   public static String render(List<AccessExplainer.TableAccess> tables, String userLabel, String prefix)
+   public static MultiStatisticsData render(List<AccessExplainer.TableAccess> tables, String userLabel, String prefix)
    {
-      StringBuilder html = new StringBuilder("<div style=\"").append(ROOT).append("\">");
-      html.append("<p style=\"").append(MUTED).append("margin:0;\">Computed for ").append(AssistantHomeView.esc(userLabel))
-         .append(" from the UI API (GET /qqq/v1/metaData with your session) and the assistant's data access settings. Every call is still checked by the UI API itself.</p>");
-      if(tables.isEmpty())
+      String                                        dataAccessUrl = prefix + "/" + AssistantDataAccess.TABLE_NAME;
+      List<MultiStatisticsData.StatisticsGroupData> groups        = new ArrayList<>();
+      List<AccessExplainer.TableAccess>             counted       = tables.stream().filter(table -> table.uiVisible() || table.mode() != DataAccessMode.NONE).toList();
+
+      groups.add(new MultiStatisticsData.StatisticsGroupData().withIcon("admin_panel_settings").withHeader("Computed for " + userLabel)
+         .withSubheader(counted.isEmpty() ? "No table matches."
+            : "From the UI API (GET /qqq/v1/metaData with your session) and the assistant's data access settings. Every call is still checked by the UI API itself.")
+         .withStatisticList(List.of(new MultiStatisticsData.StatisticsGroupData.Statistic("Tables (change the data access)", counted.size(), dataAccessUrl))));
+
+      for(DataAccessMode mode : List.of(DataAccessMode.READ_WRITE, DataAccessMode.READ, DataAccessMode.NONE))
       {
-         html.append("<p style=\"").append(MUTED).append("\">No table matches.</p>");
+         List<AccessExplainer.TableAccess> atLevel = counted.stream().filter(table -> table.mode() == mode).toList();
+         int allowed = 0;
+         int denied  = 0;
+         for(AccessExplainer.TableAccess table : atLevel)
+         {
+            long ok = table.operations().stream().filter(AccessExplainer.OperationCheck::allowed).count();
+            allowed += (int) ok;
+            denied += table.operations().size() - (int) ok;
+         }
+         groups.add(new MultiStatisticsData.StatisticsGroupData()
+            .withIcon(mode == DataAccessMode.NONE ? "block" : mode == DataAccessMode.READ ? "visibility" : "edit")
+            .withHeader(mode.getLabel())
+            .withSubheader("Assistant access: " + mode.getLabel().toLowerCase())
+            .withStatisticList(List.of(
+               new MultiStatisticsData.StatisticsGroupData.Statistic("Tables", atLevel.size(), dataAccessUrl),
+               new MultiStatisticsData.StatisticsGroupData.Statistic("Tools allowed", allowed, null),
+               new MultiStatisticsData.StatisticsGroupData.Statistic("Tools denied", denied, null))));
       }
-      for(AccessExplainer.TableAccess table : tables)
-      {
-         long allowed = table.operations().stream().filter(AccessExplainer.OperationCheck::allowed).count();
-         if(!table.uiVisible() && table.mode() == DataAccessMode.NONE)
-         {
-            continue;
-         }
-         html.append("<section style=\"").append(CARD).append("\">");
-         html.append("<div style=\"display:flex;flex-wrap:wrap;justify-content:space-between;gap:.25rem 1rem;\"><strong>").append(AssistantHomeView.esc(table.label()))
-            .append(" <span style=\"").append(MUTED).append("\">").append(AssistantHomeView.esc(table.table())).append("</span></strong>")
-            .append("<span>Assistant access: <strong>").append(table.mode().getLabel()).append("</strong> <span style=\"").append(MUTED).append("\">(")
-            .append(AssistantHomeView.esc(table.modeSource())).append(")</span></span></div>");
-         html.append("<p style=\"").append(MUTED).append("margin:.35rem 0 0;\">Your UI permissions: ")
-            .append(table.uiVisible() ? (yes(table.uiRead(), "read") + ", " + yes(table.uiInsert(), "create") + ", " + yes(table.uiEdit(), "edit") + ", " + yes(table.uiDelete(), "delete")) : "not visible to you")
-            .append(". ").append(allowed).append(" of ").append(table.operations().size()).append(" tools allowed.</p>");
-         html.append("<ul style=\"").append(CHIPS).append("\">");
-         for(AccessExplainer.OperationCheck check : table.operations())
-         {
-            html.append("<li style=\"").append(CHIP).append("\" title=\"").append(AssistantHomeView.esc(check.operation() + " · " + check.reason())).append("\">")
-               .append("<span aria-hidden=\"true\" style=\"color:").append(check.allowed() ? "#2e9d5b" : "#d0453a").append(";\">").append(check.allowed() ? "&#10003;" : "&#10005;").append("</span>")
-               .append(AssistantHomeView.esc(check.tool())).append("<span class=\"sr-only\" style=\"position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);\">: ")
-               .append(AssistantHomeView.esc(check.reason())).append("</span></li>");
-         }
-         html.append("</ul>");
-         String denied = table.operations().stream().filter(c -> !c.allowed()).map(AccessExplainer.OperationCheck::reason).distinct().findFirst().orElse(null);
-         if(denied != null)
-         {
-            html.append("<p style=\"").append(MUTED).append("margin:.4rem 0 0;\">Why not: ").append(AssistantHomeView.esc(denied)).append("</p>");
-         }
-         html.append("</section>");
-      }
-      html.append("<p style=\"").append(MUTED).append("margin:0;\"><a style=\"color:inherit;text-decoration:underline;\" href=\"").append(AssistantHomeView.esc(prefix + "/" + AssistantDataAccess.TABLE_NAME))
-         .append("\">Change the assistant's data access</a></p>");
-      return (html.append("</div>").toString());
+      return (new MultiStatisticsData().withStatisticsGroupData(groups));
    }
 
 
 
    /*******************************************************************************
-    **
+    ** A statistics widget that only says something (the assistant is not running,
+    ** or access cannot be computed).
     *******************************************************************************/
-   private static String yes(boolean value, String word)
+   private static MultiStatisticsData message(String header, String subheader)
    {
-      return ((value ? "" : "no ") + word);
+      return (new MultiStatisticsData().withStatisticsGroupData(List.of(new MultiStatisticsData.StatisticsGroupData().withIcon("info")
+         .withHeader(header).withSubheader(subheader).withStatisticList(List.of()))));
    }
 
 
@@ -155,7 +145,7 @@ public final class AssistantAccessWidget
          AssistantRuntime runtime = AssistantRuntime.of(QContext.getQInstance());
          if(runtime == null)
          {
-            return (new RenderWidgetOutput(new RawHTML(null, "<p>The assistant is not running on this server.</p>")));
+            return (new RenderWidgetOutput(message("The assistant is not running on this server.", "")));
          }
          String table  = input.getQueryParams() == null ? null : input.getQueryParams().get("table");
          String prompt = input.getQueryParams() == null ? null : input.getQueryParams().get("prompt");
@@ -170,12 +160,12 @@ public final class AssistantAccessWidget
             // the UI API is not reachable (no assistant request has told the  //
             // server its port yet, or the call failed): say so, don't guess  //
             ////////////////////////////////////////////////////////////////////
-            return (new RenderWidgetOutput(new RawHTML(null, "<p style=\"opacity:.75;font-size:.9rem;margin:0;\">Access could not be computed from the UI API right now ("
-               + AssistantHomeView.esc(e.getMessage()) + "). Open the assistant panel once, or set uiApiBaseUrl, then refresh.</p>")));
+            return (new RenderWidgetOutput(message("Access could not be computed from the UI API right now",
+               e.getMessage() + ". Open the assistant panel once, or set uiApiBaseUrl, then refresh.")));
          }
          String user = QContext.getQSession().getUser() == null ? "you" : StringUtils.hasContent(QContext.getQSession().getUser().getFullName())
             ? QContext.getQSession().getUser().getFullName() : QContext.getQSession().getUser().getIdReference();
-         return (new RenderWidgetOutput(new RawHTML(null, AssistantAccessWidget.render(tables, user, runtime.getConfig().getTablePathPrefix()))));
+         return (new RenderWidgetOutput(AssistantAccessWidget.render(tables, user, runtime.getConfig().getTablePathPrefix())));
       }
    }
 

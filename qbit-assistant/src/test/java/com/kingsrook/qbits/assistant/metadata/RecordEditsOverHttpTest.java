@@ -188,10 +188,15 @@ class RecordEditsOverHttpTest extends BaseAssistantTest
          Map<String, Object> before = screen.read(row.getKey(), row.getValue());
 
          UiApiResult alone = screen.saveJson(row.getKey(), row.getValue(), "{\"createDate\":\"2001-01-01T00:00:00Z\",\"id\":987654}");
-         assertThat(alone.status()).as(row.getKey() + ": " + alone.body()).isEqualTo(200);
+         assertThat(alone.status()).as(row.getKey() + ": " + alone.body()).isEqualTo(400);
+         assertThat(alone.body()).contains("Create Date cannot be changed.");
          assertThat(screen.read(row.getKey(), row.getValue()).get("createDate")).as(row.getKey() + ": the create date is the server's").isEqualTo(before.get("createDate"));
 
-         UiApiResult withAChange = screen.change(row.getKey(), row.getValue(), Map.of("createDate", "2001-01-01T00:00:00Z", textField(row.getKey()), "changed"));
+         UiApiResult refused = screen.change(row.getKey(), row.getValue(), Map.of("createDate", "2001-01-01T00:00:00Z", textField(row.getKey()), "changed"));
+         assertThat(refused.status()).as(row.getKey() + ": " + refused.body()).isEqualTo(400);
+         assertThat(screen.read(row.getKey(), row.getValue()).get(textField(row.getKey()))).as(row.getKey() + ": a refused save writes nothing").isNotEqualTo("changed");
+
+         UiApiResult withAChange = screen.change(row.getKey(), row.getValue(), Map.of(textField(row.getKey()), "changed"));
          assertThat(withAChange.status()).as(row.getKey() + ": " + withAChange.body()).isEqualTo(200);
          Map<String, Object> after = screen.read(row.getKey(), row.getValue());
          assertThat(after.get(textField(row.getKey()))).as(row.getKey() + ": the change is stored").isEqualTo("changed");

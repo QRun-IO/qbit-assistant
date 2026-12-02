@@ -681,7 +681,8 @@ class AssistantSettingsTest extends BaseAssistantTest
       assertThat(after).as("only the name changed").isEqualTo(expected);
 
       UiApiResult status = screen.saveJson(AssistantProvider.TABLE_NAME, id, "{\"healthState\":\"DOWN\",\"lastTestStatus\":\"FAILED\",\"downUntil\":\"2099-01-01T00:00:00Z\",\"createDate\":\"2001-01-01T00:00:00Z\"}");
-      assertThat(status.status()).as(status.body()).isEqualTo(200);
+      assertThat(status.status()).as("QQQ refuses a save of what the server decides: " + status.body()).isEqualTo(400);
+      assertThat(status.body()).contains("Health State cannot be changed.");
       Map<String, Object> afterStatus = screen.read(AssistantProvider.TABLE_NAME, id);
       after.put("modifyDate", afterStatus.get("modifyDate"));
       assertThat(afterStatus).as("its health, its test result and its dates are the server's").isEqualTo(after);

@@ -331,7 +331,7 @@ entries:
 - key: table:assistant_tool_call;field:permissionCheck
   summary: A short note of the permission check made for the lookup on the asking user's behalf.
 - key: table:assistant_tool_call;field:rowCount
-  summary: How many rows the lookup returned to the model, capped by the row limit in Assistant Policy.
+  summary: How many rows the lookup returned to the model, capped by the row limit in Policies.
 - key: table:assistant_tool_call;field:widgetName
   summary: The dashboard widget the lookup rendered, when it was about showing a widget.
 - key: table:assistant_feedback;slot:help

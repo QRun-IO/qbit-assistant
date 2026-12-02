@@ -174,11 +174,15 @@ class TablesWrittenByTheAssistantTest extends BaseAssistantTest
 
       UiApiResult added = screen.create(AssistantConversation.TABLE_NAME, Map.of("title", "Mine", "userId", EDITOR));
       assertThat(added.status()).as(added.body()).isEqualTo(403);
-      assertThat(added.body()).contains("Rows of Assistant Conversation are written by the assistant; they cannot be added.");
+      assertThat(added.body()).contains("Rows of Conversations are written by the assistant; they cannot be added.");
       assertThat(store().query(AssistantConversation.TABLE_NAME, new QQueryFilter(), AssistantConversation.class)).hasSize(1);
 
       AssistantConversation asked   = store().query(AssistantConversation.TABLE_NAME, new QQueryFilter(), AssistantConversation.class).get(0);
-      UiApiResult           renamed = screen.saveJson(AssistantConversation.TABLE_NAME, outcome.conversationId(), "{\"title\":\"Published posts\",\"totalCostMicros\":0,\"unreadCount\":99}");
+      UiApiResult           refused = screen.saveJson(AssistantConversation.TABLE_NAME, outcome.conversationId(), "{\"title\":\"Published posts\",\"totalCostMicros\":0,\"unreadCount\":99}");
+      assertThat(refused.status()).as("QQQ refuses a save of what the server decides: " + refused.body()).isEqualTo(400);
+      assertThat(refused.body()).contains("Unread Count cannot be changed.");
+      assertThat(store().query(AssistantConversation.TABLE_NAME, new QQueryFilter(), AssistantConversation.class).get(0).getTitle()).as("and writes nothing").isNotEqualTo("Published posts");
+      UiApiResult           renamed = screen.saveJson(AssistantConversation.TABLE_NAME, outcome.conversationId(), "{\"title\":\"Published posts\"}");
       assertThat(renamed.status()).as(renamed.body()).isEqualTo(200);
       AssistantConversation conversation = store().query(AssistantConversation.TABLE_NAME, new QQueryFilter(), AssistantConversation.class).get(0);
       assertThat(conversation.getTitle()).isEqualTo("Published posts");
