@@ -1866,13 +1866,13 @@ public class TurnEngine implements Runnable
          if(!alreadyTerminal)
          {
             safely(this::persistPendingEvents);
-            safely(() -> transcript.flush(store));
+            safely(() -> transcript.flush(store, runtime.getPendingActionPayloads(), now));
          }
          safely(() -> emit(TurnEvent.MESSAGE_END, map("messageId", assistantMessage.getId(), "status", finalStatus, "stopReason", finalStopReason)));
          if(!alreadyTerminal)
          {
             safely(this::persistPendingEvents);
-            safely(() -> transcript.flush(store));
+            safely(() -> transcript.flush(store, runtime.getPendingActionPayloads(), now));
             // Accounting failures cannot skip the terminal row or local cleanup.
             safely(() ->
             {

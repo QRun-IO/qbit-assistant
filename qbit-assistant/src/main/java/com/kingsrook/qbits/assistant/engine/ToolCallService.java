@@ -41,6 +41,7 @@ import com.kingsrook.qbits.assistant.model.AssistantScheduledTask;
 import com.kingsrook.qbits.assistant.model.AssistantToolCall;
 import com.kingsrook.qbits.assistant.model.AssistantTurn;
 import com.kingsrook.qbits.assistant.persistence.AssistantStore;
+import com.kingsrook.qbits.assistant.persistence.TranscriptRedactor;
 import com.kingsrook.qbits.assistant.scheduled.ScheduledTurn;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.tools.registry.AssistantTool;
@@ -1128,8 +1129,39 @@ public class ToolCallService
          // from here on the action is this request's: whatever goes wrong    //
          // ends in FAILED with a row, never in an action left RUNNING        //
          ///////////////////////////////////////////////////////////////////////
-         UiApiToolbox.Outcome outcome = marked ? runClaimed(person, action, policy) : failedOutcome(action, "The change could not be started; nothing changed. Ask for it again.");
-         boolean              ok      = finishClaimed(action, userId, outcome);
+         String               ephemeralParams = marked ? runtime.getPendingActionPayloads().take(action.getId(), userId, now) : null;
+         UiApiToolbox.Outcome outcome;
+         boolean              ok;
+         if(!marked)
+         {
+            runtime.getPendingActionPayloads().remove(action.getId());
+            outcome = failedOutcome(action, "The change could not be started; nothing changed. Ask for it again.");
+            ok = finishClaimed(action, userId, outcome);
+         }
+         else if(ephemeralParams == null && TranscriptRedactor.containsRedactionToken(action.getParamsJson()))
+         {
+            outcome = failedOutcome(action, "Classified values were removed. Make this change in the application.");
+            ok = finishClaimed(action, userId, outcome);
+         }
+         else
+         {
+            String             effectiveParams  = ephemeralParams != null ? ephemeralParams : action.getParamsJson();
+            TranscriptRedactor previousRedactor = TranscriptRedactor.current();
+            try(TranscriptRedactor redactor = new TranscriptRedactor(runtime.getQInstance(), runtime.getConfig().getClassificationSource()))
+            {
+               redactor.attach();
+               outcome = runClaimed(person, action, policy, effectiveParams, redactor);
+               ok = finishClaimed(action, userId, outcome);
+               redactor.flush(store);
+            }
+            finally
+            {
+               if(previousRedactor != null)
+               {
+                  previousRedactor.attach();
+               }
+            }
+         }
          try
          {
             AssistantPendingAction decided = store.getPendingAction(userId, action.getId());
@@ -1194,6 +1226,7 @@ public class ToolCallService
             {
                throw (new ConfirmationRefused(ConfirmationRefused.Reason.ALREADY_HANDLED, "This action is already being handled."));
             }
+            runtime.getPendingActionPayloads().remove(action.getId());
          }
          catch(AssistantStore.DecidedButNotMarked e)
          {
@@ -1226,32 +1259,63 @@ public class ToolCallService
    public AssistantPendingAction expiredIfDue(String userId, AssistantPendingAction action) throws QException
    {
       Instant now = runtime.getClock().instant();
-      if(action == null || !AssistantPendingAction.STATUS_PENDING.equals(action.getStatus()) || action.getExpiresAt() == null || !action.getExpiresAt().isBefore(now))
+      if(action == null || !AssistantPendingAction.STATUS_PENDING.equals(action.getStatus()))
+      {
+         return (action);
+      }
+      boolean expired = action.getExpiresAt() != null && action.getExpiresAt().isBefore(now);
+      boolean missingPayload = !expired
+         && TranscriptRedactor.containsRedactionToken(action.getParamsJson())
+         && !runtime.getPendingActionPayloads().has(action.getId(), userId, now);
+      if(!expired && !missingPayload)
       {
          return (action);
       }
       AssistantPendingAction stored = store.getPendingAction(userId, action.getId());
-      if(stored == null || !AssistantPendingAction.STATUS_PENDING.equals(stored.getStatus()) || stored.getExpiresAt() == null || !stored.getExpiresAt().isBefore(now))
+      if(stored == null || !AssistantPendingAction.STATUS_PENDING.equals(stored.getStatus()))
       {
          return (stored);
       }
-      try
+      if(stored.getExpiresAt() != null && stored.getExpiresAt().isBefore(now))
       {
-         store.expirePendingAction(userId, action.getId(), now);
+         runtime.getPendingActionPayloads().remove(action.getId());
+         try
+         {
+            store.expirePendingAction(userId, action.getId(), now);
+         }
+         catch(AssistantStore.DecidedButNotMarked e)
+         {
+            ///////////////////////////////////////////////////////////////////
+            // the claim is in, so it can never be confirmed; only its status //
+            // could not be written. It is reported as what it is: expired    //
+            ///////////////////////////////////////////////////////////////////
+            LOG.warn("A lapsed pending assistant action was claimed as expired but could not be marked EXPIRED; it can no longer be confirmed", logPair("pendingActionId", action.getId()));
+            action.setStatus(AssistantPendingAction.STATUS_EXPIRED);
+            action.setResultSummary(AssistantStore.EXPIRED_SUMMARY);
+            return (action);
+         }
+         AssistantPendingAction current = store.getPendingAction(userId, action.getId());
+         return (current == null ? action : current);
       }
-      catch(AssistantStore.DecidedButNotMarked e)
+      if(TranscriptRedactor.containsRedactionToken(stored.getParamsJson())
+         && !runtime.getPendingActionPayloads().has(action.getId(), userId, now))
       {
-         ///////////////////////////////////////////////////////////////////
-         // the claim is in, so it can never be confirmed; only its status //
-         // could not be written. It is reported as what it is: expired    //
-         ///////////////////////////////////////////////////////////////////
-         LOG.warn("A lapsed pending assistant action was claimed as expired but could not be marked EXPIRED; it can no longer be confirmed", logPair("pendingActionId", action.getId()));
-         action.setStatus(AssistantPendingAction.STATUS_EXPIRED);
-         action.setResultSummary(AssistantStore.EXPIRED_SUMMARY);
-         return (action);
+         String reason = "Classified values were removed. Make this change in the application.";
+         try
+         {
+            store.decidePendingAction(userId, action.getId(), AssistantPendingAction.STATUS_REJECTED, reason, now);
+         }
+         catch(AssistantStore.DecidedButNotMarked e)
+         {
+            LOG.warn("A redacted pending assistant action without an in-memory payload could not be marked REJECTED; it can no longer be confirmed", logPair("pendingActionId", action.getId()));
+            action.setStatus(AssistantPendingAction.STATUS_REJECTED);
+            action.setResultSummary(reason);
+            return (action);
+         }
+         AssistantPendingAction current = store.getPendingAction(userId, action.getId());
+         return (current == null ? action : current);
       }
-      AssistantPendingAction current = store.getPendingAction(userId, action.getId());
-      return (current == null ? action : current);
+      return (stored);
    }
 
 
@@ -1323,11 +1387,15 @@ public class ToolCallService
     ** tool that throws, or stored values that cannot be read, is a fixed ERROR
     ** outcome (what went wrong is only in the log).
     *******************************************************************************/
-   private UiApiToolbox.Outcome runClaimed(SignedInPerson person, AssistantPendingAction action, PolicyService.ToolPolicy policy)
+   private UiApiToolbox.Outcome runClaimed(SignedInPerson person, AssistantPendingAction action, PolicyService.ToolPolicy policy, String effectiveParams, TranscriptRedactor redactor)
    {
       try
       {
-         Map<String, Object> values = action.getParamsJson() == null ? Map.of() : JsonUtils.toObject(action.getParamsJson(), new TypeReference<Map<String, Object>>() {});
+         Map<String, Object> values = effectiveParams == null ? Map.of() : JsonUtils.toObject(effectiveParams, new TypeReference<Map<String, Object>>() {});
+         if(redactor != null && action.getTableName() != null)
+         {
+            redactor.input(Map.of("table", action.getTableName(), "values", values));
+         }
          QSession             session = person.session();
          UiApiToolbox.Context context = UiApiToolbox.Context.of(PERMIT, session.getUuid(), session.getValue(QSession.VALUE_KEY_USER_TIMEZONE), gateway, policy, null,
             person.credentials(), action.getTurnId() == null ? null : String.valueOf(action.getTurnId()));
