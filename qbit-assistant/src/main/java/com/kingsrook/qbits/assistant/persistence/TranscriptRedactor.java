@@ -24,6 +24,7 @@ package com.kingsrook.qbits.assistant.persistence;
 import java.io.Serializable;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -55,6 +56,7 @@ public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
    public static final String STATUS_PREPARING = "PREPARING";
 
    private static final ThreadLocal<TranscriptRedactor> CURRENT = new ThreadLocal<>();
+   private static final Pattern TOKEN_PATTERN = Pattern.compile("(?:hmac|shred):v1:[A-Za-z0-9._-]+:[A-Za-z0-9_-]+|changed:v1");
    private static final Set<String> PAYLOAD_FIELDS = Set.of("partsJson", "inputJson", "resultJson", "redactionsJson", "dataJson", "paramsJson", "beforeJson",
       "summary", "resultSummary", "reason", "title", "contextJson", "errorMessage", "errorText", "error", "requestId", "comment", "providerRequestId", "providerRequestIds", "auditHref", "toolCallId", "stopReason");
    private final ClassificationSource classifications;
@@ -62,10 +64,22 @@ public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
    private final Map<String, String> replacements = new LinkedHashMap<>();
    private final Map<List<String>, String> recordTokens = new LinkedHashMap<>();
    private final Map<List<String>, QRecord> pending = new LinkedHashMap<>();
+   private final Map<Integer, PendingActionMeta> pendingActionMeta = new LinkedHashMap<>();
    private Boolean flushing = false;
    private volatile Boolean closed = false;
    private volatile Boolean released = false;
    private Integer workers = 0;
+
+   private record PendingActionMeta(String userId, Instant expiresAt) {}
+
+   /*******************************************************************************
+    ** Whether text contains a redaction token that must never be written to an
+    ** application record field.
+    *******************************************************************************/
+   public static boolean containsRedactionToken(String text)
+   {
+      return (text != null && TOKEN_PATTERN.matcher(text).find());
+   }
 
 
 
@@ -118,7 +132,8 @@ public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
    public void observe(String tableName, String fieldName, Serializable primaryKey, Object value, Object displayed)
    {
       QTableMetaData table = instance.getTable(tableName);
-      if(released || value == null || table == null || table.getField(fieldName) == null
+      var field = table == null || table.getFields() == null || fieldName == null ? null : table.getFields().get(fieldName);
+      if(released || value == null || field == null
          || !classifications.ofField(tableName, fieldName).isAtLeast(DataClassification.PII))
       {
          return;
@@ -126,7 +141,7 @@ public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
       Serializable original = value instanceof Serializable serializable ? serializable : String.valueOf(value);
       String token = primaryKey == null
          ? ClassifiedValueTokens.forContext(List.of("assistant", tableName, fieldName), original)
-         : ClassifiedValueTokens.forRecordField(table, table.getField(fieldName), primaryKey, original);
+         : ClassifiedValueTokens.forRecordField(table, field, primaryKey, original);
       synchronized(this)
       {
          if(released)
@@ -403,6 +418,16 @@ public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
             content.setValue(field, original.getValue(field));
          }
       }
+      if(AssistantPendingAction.TABLE_NAME.equals(table) && id instanceof Integer actionId)
+      {
+         String owner = original.getValueString("userId");
+         Object exp = original.getValue("expiresAt");
+         Instant expiresAt = exp instanceof Instant instant ? instant : null;
+         if(owner != null)
+         {
+            pendingActionMeta.put(actionId, new PendingActionMeta(owner, expiresAt));
+         }
+      }
    }
 
 
@@ -419,6 +444,10 @@ public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
          content.getValues().remove("paramsJson");
          content.getValues().remove("beforeJson");
       }
+      if(AssistantPendingAction.TABLE_NAME.equals(table) && id instanceof Integer actionId)
+      {
+         pendingActionMeta.remove(actionId);
+      }
    }
 
 
@@ -428,6 +457,20 @@ public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
     ** Redacted proposals cannot later submit token strings to an application field.
     *******************************************************************************/
    public void flush(AssistantStore store) throws QException
+   {
+      flush(store, null, null);
+   }
+
+
+
+   /*******************************************************************************
+    ** Flush only redacted copies to storage. When a complete turn proposed a write
+    ** touching classified fields and an ephemeral payload store is supplied, keep
+    ** the unredacted parameters in memory (until confirmation, rejection, expiry,
+    ** or shutdown) so the user can confirm while storage still holds only redacted
+    ** tokens.
+    *******************************************************************************/
+   public void flush(AssistantStore store, PendingActionPayloads payloads, Instant now) throws QException
    {
       Map<List<String>, QRecord> writes;
       Boolean complete;
@@ -444,9 +487,25 @@ public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
          String table = entry.getKey().getFirst();
          if(AssistantPendingAction.TABLE_NAME.equals(table) && record.getValueString("paramsJson") != null)
          {
-            Boolean changed = !complete || !record.getValueString("paramsJson").equals(payload(record.getValueString("paramsJson")));
-            record.setValue("status", changed ? AssistantPendingAction.STATUS_REJECTED : AssistantPendingAction.STATUS_PENDING);
-            if(changed)
+            String rawParams = record.getValueString("paramsJson");
+            boolean changed = !complete || !rawParams.equals(payload(rawParams));
+            boolean retained = false;
+            if(complete && changed && payloads != null && record.getValue("id") instanceof Integer actionId)
+            {
+               PendingActionMeta meta;
+               synchronized(this)
+               {
+                  meta = pendingActionMeta.remove(actionId);
+               }
+               if(meta != null && meta.userId() != null)
+               {
+                  payloads.put(actionId, meta.userId(), meta.expiresAt(), rawParams, now == null ? Instant.now() : now);
+                  retained = true;
+               }
+            }
+            boolean reject = !complete || (changed && !retained);
+            record.setValue("status", reject ? AssistantPendingAction.STATUS_REJECTED : AssistantPendingAction.STATUS_PENDING);
+            if(reject)
             {
                record.setValue("resultSummary", "Classified values were removed. Make this change in the application.");
             }
@@ -507,6 +566,7 @@ public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
    {
       closed = true;
       pending.clear();
+      pendingActionMeta.clear();
       releaseIfDone();
       detach();
    }

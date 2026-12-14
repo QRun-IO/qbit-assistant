@@ -46,6 +46,7 @@ import com.kingsrook.qbits.assistant.engine.RunningTurn;
 import com.kingsrook.qbits.assistant.engine.ToolCallService;
 import com.kingsrook.qbits.assistant.metadata.AssistantChannelWall;
 import com.kingsrook.qbits.assistant.persistence.AssistantStore;
+import com.kingsrook.qbits.assistant.persistence.PendingActionPayloads;
 import com.kingsrook.qbits.assistant.rag.InMemoryVectorStore;
 import com.kingsrook.qbits.assistant.rag.RagService;
 import com.kingsrook.qbits.assistant.rag.VectorStore;
@@ -118,8 +119,9 @@ public class AssistantRuntime
    private final UiApiToolbox                     toolbox;
    private final UiApiGateway                     uiApiGateway;
    private volatile String                        localBaseUrl;
-   private final ExecutorService                  executor     = Executors.newVirtualThreadPerTaskExecutor();
-   private final Map<Integer, RunningTurn>        runningTurns = new ConcurrentHashMap<>();
+   private final ExecutorService                  executor              = Executors.newVirtualThreadPerTaskExecutor();
+   private final Map<Integer, RunningTurn>        runningTurns          = new ConcurrentHashMap<>();
+   private final PendingActionPayloads            pendingActionPayloads = new PendingActionPayloads();
 
 
 
@@ -698,6 +700,7 @@ public class AssistantRuntime
             LOG.warn("Assistant shutdown finalization failed");
          }
       });
+      pendingActionPayloads.clear();
       executor.shutdownNow();
       if(shutdownHook != null && Thread.currentThread() != shutdownHook)
       {
@@ -710,6 +713,16 @@ public class AssistantRuntime
             // The JVM is already shutting down.
          }
       }
+   }
+
+
+
+   /*******************************************************************************
+    ** Ephemeral in-memory store for unredacted pending-action payloads.
+    *******************************************************************************/
+   public PendingActionPayloads getPendingActionPayloads()
+   {
+      return (pendingActionPayloads);
    }
 
 

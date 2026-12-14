@@ -221,10 +221,29 @@ class TranscriptRedactionTest extends BaseAssistantTest
          assertThat(proposals).singleElement().satisfies(action ->
          {
             assertThat(action.getParamsJson()).contains("changed:v1");
-            assertThat(action.getStatus()).isEqualTo(AssistantPendingAction.STATUS_REJECTED);
+            assertThat(action.getStatus()).isEqualTo(AssistantPendingAction.STATUS_PENDING);
          });
-         assertThatThrownBy(() -> new AssistantApi(config.getRuntime(), QContext.getQSession()).confirmAction(proposals.getFirst().getId()))
+         // Confirming while the ephemeral payload is in memory succeeds with the real values, while keeping storage and logs free of canaries.
+         var confirmed = new AssistantApi(config.getRuntime(), QContext.getQSession()).confirmAction(proposals.getFirst().getId());
+         assertThat(confirmed.get("status")).isEqualTo(AssistantPendingAction.STATUS_EXECUTED);
+         var updatedPatient = new QueryAction().execute(new QueryInput("patient")
+            .withFilter(new QQueryFilter().withCriteria("id", com.kingsrook.qqq.backend.core.model.actions.tables.query.QCriteriaOperator.EQUALS, 1))).getRecords().getFirst();
+         assertThat(updatedPatient.getValueString("diagnosis")).isEqualTo(phi);
+         assertThat(updatedPatient.getValueString("email")).isEqualTo(pii);
+         scanStorage();
+
+         // If a server restart / eviction clears the ephemeral payload, a redacted proposal fails closed and never submits changed:v1.
+         provider.thenToolUse("update_record", Map.of("table", "patient", "id", "1", "values", Map.of("diagnosis", phi, "email", pii)))
+            .thenText("Proposed second update.");
+         assertThat(runner.run(AssistantTestFixture.ADMIN, "Update again").errorCode()).isNull();
+         admin();
+         var secondProposal = store.query(AssistantPendingAction.TABLE_NAME, new QQueryFilter(), AssistantPendingAction.class).stream()
+            .filter(a -> AssistantPendingAction.STATUS_PENDING.equals(a.getStatus())).findFirst().orElseThrow();
+         config.getRuntime().getPendingActionPayloads().clear();
+         assertThatThrownBy(() -> new AssistantApi(config.getRuntime(), QContext.getQSession()).confirmAction(secondProposal.getId()))
             .hasMessageContaining("rejected");
+         assertThat(store.getPendingAction(AssistantTestFixture.ADMIN, secondProposal.getId()).getStatus()).isEqualTo(AssistantPendingAction.STATUS_REJECTED);
+
          var events = store.query(AssistantTurnEvent.TABLE_NAME, new QQueryFilter(), AssistantTurnEvent.class);
          assertThat(events).isNotEmpty();
          assertThat(events.stream().map(AssistantTurnEvent::getDataJson).reduce("", String::concat)).contains("changed:v1");
