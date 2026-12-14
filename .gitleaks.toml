@@ -1,0 +1,16 @@
+# KofTwentyTwo gitleaks configuration (K22-CI-20, K22-REPO-04).
+# Extends gitleaks default ruleset with narrowly scoped, verified allowlists only.
+
+title = "qbit-assistant gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Deliberately fake credentials used as standard test fixtures"
+paths = [
+  '''(^|/)(test|tests|__tests__|testdata|fixtures)/.*\.(json|ya?ml|txt|env\.example)$''',
+  '''^qbit\-assistant/src/test/java/com/kingsrook/qbits/assistant/SignedInPersonTest\.java$''',
+  '''^qbit\-assistant/src/test/java/com/kingsrook/qbits/assistant/engine/ClarifyingRulesTest\.java$''',
+  '''^qbit\-assistant/src/test/java/com/kingsrook/qbits/assistant/health/AssistantHealthChecksTest\.java$''',
+]
