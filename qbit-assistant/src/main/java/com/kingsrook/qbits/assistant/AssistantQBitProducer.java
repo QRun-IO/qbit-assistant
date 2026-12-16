@@ -280,7 +280,16 @@ public class AssistantQBitProducer implements QBitMetaDataProducer<AssistantQBit
          previous.close();
       }
       qBitConfig.setRuntime(new AssistantRuntime(qInstance, qBitConfig));
+      registerMetadata(qInstance);
+   }
 
+
+
+   /*******************************************************************************
+    ** Install the public surfaces when building another graph of a live instance.
+    *******************************************************************************/
+   protected void registerMetadata(QInstance qInstance) throws QException
+   {
       boolean routes = false;
       if(Boolean.TRUE.equals(qBitConfig.getRegisterRoutes()) && isJavalinAvailable())
       {

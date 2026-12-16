@@ -8,6 +8,7 @@ Design spec: `QRun-IO/qqq` `docs/specs/2026-10-11-qqq-assistant-qbit-design.md`.
 
 | Artifact | What it is |
 |---|---|
+| `com.kingsrook.qbits:qbit-assistant-extension-api` | Application tool declarations, calls, pending reviews and lifecycle. Depends on QQQ core. |
 | `com.kingsrook.qbits:qbit-assistant-provider-api` | Provider SPI, connection settings, messages, usage and pricing types; only Jackson annotations at runtime. |
 | `com.kingsrook.qbits:qbit-assistant` | The QBit: conversation tables, turn engine, `/qqq/v1/assistant` routes (JSON + Server-Sent Events), budgets, kill switch, the provider registry, and a scripted provider for tests and demos. |
 | `com.kingsrook.qbits:qbit-assistant-provider-anthropic` | The Claude provider (`com.anthropic:anthropic-java`). Add it to use Claude. The core QBit has no LLM SDK dependency. |
@@ -15,6 +16,12 @@ Design spec: `QRun-IO/qqq` `docs/specs/2026-10-11-qqq-assistant-qbit-design.md`.
 | `com.kingsrook.qbits:qbit-assistant-provider-bedrock` | Claude through AWS Bedrock. |
 | `com.kingsrook.qbits:qbit-assistant-provider-vertex` | Claude and Gemini through Google Vertex AI. |
 | `com.kingsrook.qbits:qbit-assistant-rag-pgvector` | JDBC vector store; retains the runtime dependency for `VectorStore` and `ChunkVector`. |
+
+### Application tools on a dynamic QQQ instance
+
+A QBit can depend on `qbit-assistant-extension-api` and implement `ExtensionHost.Family`. The application supplies `new AssistantExtensions(config)` at startup and passes it to that QBit. Register the family before the first metadata build. Call `contribute` on every new graph for the same live instance. Keep one configuration and one binding per instance. Close it when the application stops serving.
+
+Return the available tool schema for the signed-in person or null to withhold it. Check operation permissions again when executing. Route calls through the scoped `Call.invoke` gateway. Never retain the call or share its state across turns. Write tools call `propose` only after validating their input. Apply changes only after `confirmed()` is true, using the checked arguments. Recheck the target, current permissions and version before writing. The Assistant owns the approval, audit, expiry and user identity. Display proposed values only to an authorized reviewer and keep them out of logs.
 
 ### Implementing a provider outside qbit-assistant
 

@@ -22,6 +22,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.kingsrook.qbits.assistant.AssistantQBitConfig;
+import com.kingsrook.qbits.assistant.tools.registry.ExtensionToolFamily;
 import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 import com.kingsrook.qqq.backend.core.utils.StringUtils;
 
@@ -107,6 +109,38 @@ public class MessageParts
       part.put("source", toolName);
       parts.add(part);
       return (this);
+   }
+
+
+
+   /*******************************************************************************
+    ** The API records a confirmation receipt separately from the answer that
+    ** proposed it. Keep that text for the person. A model receives the earlier
+    ** extension decision once, as context on its next request.
+    *******************************************************************************/
+   public static MessageParts decisionReceipt(com.kingsrook.qbits.assistant.AssistantQBitConfig config, String toolName, String text)
+   {
+      MessageParts receipt = new MessageParts();
+      if(ExtensionHistory.owns(config, toolName))
+      {
+         receipt.addToolText(toolName, text);
+         if(!receipt.parts.isEmpty())
+         {
+            receipt.parts.getFirst().put("extensionReceipt", true);
+         }
+         return (receipt);
+      }
+      return (ToolLabels.summaryIsData(toolName) ? receipt.addToolText(toolName, text) : receipt.addText(text));
+   }
+
+
+
+   /*******************************************************************************
+    ** The marker is attached by the API, never inferred from model or user text.
+    *******************************************************************************/
+   synchronized boolean isExtensionReceipt()
+   {
+      return (!parts.isEmpty() && Boolean.TRUE.equals(parts.getFirst().get("extensionReceipt")));
    }
 
 
@@ -228,6 +262,10 @@ public class MessageParts
     *******************************************************************************/
    public synchronized String modelText()
    {
+      if(isExtensionReceipt())
+      {
+         return ("");
+      }
       StringBuilder builder = new StringBuilder();
       for(Map<String, Object> part : parts)
       {
@@ -253,12 +291,29 @@ public class MessageParts
     *******************************************************************************/
    public synchronized String toolSummaries()
    {
+      return (toolSummaries(null));
+   }
+
+
+
+   /*******************************************************************************
+    ** Extension proposals can contain builder-defined labels. Keep those summaries
+    ** in the data envelope when rendering the history of an earlier tool call.
+    *******************************************************************************/
+   synchronized String toolSummaries(com.kingsrook.qbits.assistant.AssistantQBitConfig config)
+   {
       StringBuilder builder = new StringBuilder();
       for(Map<String, Object> part : parts)
       {
          if("tool".equals(part.get("type")))
          {
-            Object summary = part.get("summary") == null ? null : ToolLabels.forModel(String.valueOf(part.get("name")), String.valueOf(part.get("summary")));
+            String name = String.valueOf(part.get("name"));
+            if(ExtensionHistory.owns(config, name))
+            {
+               builder.append("[earlier step ").append(name).append(" (").append(part.get("outcome")).append(")]\n");
+               continue;
+            }
+            Object summary = part.get("summary") == null ? null : ToolLabels.forModel(name, String.valueOf(part.get("summary")));
             builder.append("[earlier step ").append(part.get("name")).append(": ").append(summary).append(" (").append(part.get("outcome")).append(")]\n");
          }
       }
@@ -278,6 +333,29 @@ public class MessageParts
          copy.add(new LinkedHashMap<>(part));
       }
       return (copy);
+   }
+
+
+
+   /*******************************************************************************
+    ** Reopen a conversation without replaying protected previews stored by earlier
+    ** versions. Preserve the action ID for a fresh, authorized review or rejection.
+    *******************************************************************************/
+   public List<Map<String, Object>> forDisplay(AssistantQBitConfig config)
+   {
+      var displayed = list();
+      for(var part : displayed)
+      {
+         if("tool".equals(part.get("type")) && part.get("name") instanceof String name
+            && part.get("render") instanceof Map<?, ?> render && "pending_action".equals(render.get("type"))
+            && config.getToolFamilies().stream().anyMatch(family -> family instanceof ExtensionToolFamily extension && extension.requiresLiveReview(name)))
+         {
+            var safe = new LinkedHashMap<Object, Object>(render);
+            safe.put("changes", List.of());
+            part.put("render", safe);
+         }
+      }
+      return (displayed);
    }
 
 

@@ -53,6 +53,7 @@
 
    <modules>
       <module>qbit-assistant-provider-api</module>
+      <module>qbit-assistant-extension-api</module>
       <module>qbit-assistant</module>
       <module>qbit-assistant-provider-anthropic</module>
       <module>qbit-assistant-provider-openai</module>

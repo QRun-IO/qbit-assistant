@@ -46,7 +46,6 @@ import com.kingsrook.qbits.assistant.engine.ProfileService;
 import com.kingsrook.qbits.assistant.engine.ProviderService;
 import com.kingsrook.qbits.assistant.engine.RunningTurn;
 import com.kingsrook.qbits.assistant.engine.ToolCallService;
-import com.kingsrook.qbits.assistant.engine.ToolLabels;
 import com.kingsrook.qbits.assistant.engine.TurnEngine;
 import com.kingsrook.qbits.assistant.engine.TurnEvent;
 import com.kingsrook.qbits.assistant.model.AssistantClientError;
@@ -61,6 +60,7 @@ import com.kingsrook.qbits.assistant.persistence.TranscriptRedactor;
 import com.kingsrook.qbits.assistant.spi.ModelCapabilities;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.tools.registry.ActionKinds;
+import com.kingsrook.qbits.assistant.tools.registry.ExtensionToolFamily;
 import com.kingsrook.qqq.backend.core.actions.ai.AiRecordRef;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolResult;
@@ -1069,12 +1069,54 @@ public class AssistantApi
 
 
    /*******************************************************************************
-    ** GET /actions/{id}: one of the user's pending actions.
+    ** The user's action state. Also used by extensions to recheck a proposal
+    ** during a review. This path must never invoke a review callback.
     *******************************************************************************/
    public Map<String, Object> getAction(Integer id) throws QException, AssistantApiException
    {
       requireAccess();
       return (describe(expireIfDue(requireAction(id))));
+   }
+
+
+
+   /*******************************************************************************
+    ** On-demand detail for a single action. Lists, decision receipts and
+    ** model context never receive the extension's additional review text.
+    *******************************************************************************/
+   public Map<String, Object> actionCard(Integer id) throws QException, AssistantApiException
+   {
+      Map<String, Object> card = getAction(id);
+      if(!"PENDING".equals(card.get("status")) || !(card.get("toolName") instanceof String tool)
+         || !tool.equals(card.get("actionKind")) || session != QContext.getQSession())
+      {
+         return (card);
+      }
+      for(var family : config.getToolFamilies())
+      {
+         if(family instanceof ExtensionToolFamily extension && extension.ownsWrite(tool))
+         {
+            try
+            {
+               var policy = runtime.getPolicyService().current(true);
+               if(!policy.killSwitch() && policy.tools().allows(tool))
+               {
+                  String review = extension.review(tool, id);
+                  if(StringUtils.hasContent(review))
+                  {
+                     card.put("changes", List.of(Map.of("field", "Review", "label", "Review", "value", review)));
+                  }
+               }
+            }
+            catch(QException | RuntimeException unavailable)
+            {
+               // A stale or inaccessible proposal can still be rejected by its owner.
+               // Do not expose the exception or proposal data in the card or logs.
+            }
+            break;
+         }
+      }
+      return (card);
    }
 
 
@@ -1195,7 +1237,7 @@ public class AssistantApi
          // application said (a process run) is text for the person and data  //
          // for a model that reads the thread later                           //
          ///////////////////////////////////////////////////////////////////////
-         MessageParts parts = ToolLabels.summaryIsData(action.getToolName()) ? new MessageParts().addToolText(action.getToolName(), truncate(text, 2000)) : new MessageParts().addText(truncate(text, 2000));
+         MessageParts parts = MessageParts.decisionReceipt(config, action.getToolName(), truncate(text, 2000));
          if(!refs.isEmpty())
          {
             parts.addRecordRefs(refs);
@@ -1591,7 +1633,7 @@ public class AssistantApi
    /*******************************************************************************
     ** Message JSON (contract type Message).
     *******************************************************************************/
-   static Map<String, Object> toJson(AssistantMessage message)
+   private Map<String, Object> toJson(AssistantMessage message)
    {
       Map<String, Object> map = new LinkedHashMap<>();
       map.put("id", message.getId());
@@ -1599,7 +1641,7 @@ public class AssistantApi
       map.put("status", message.getStatus());
       map.put("turnId", message.getTurnId());
       map.put("createDate", message.getCreateDate() == null ? null : message.getCreateDate().toString());
-      map.put("parts", MessageParts.fromJson(message.getPartsJson()).list());
+      map.put("parts", MessageParts.fromJson(message.getPartsJson()).forDisplay(config));
       return (map);
    }
 
