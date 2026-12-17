@@ -1074,7 +1074,17 @@ public class AssistantApi
    public Map<String, Object> getAction(Integer id) throws QException, AssistantApiException
    {
       requireAccess();
-      return (describe(expireIfDue(requireAction(id))));
+      AssistantPendingAction action = expireIfDue(requireAction(id));
+      var card = describe(action);
+      if(AssistantPendingAction.STATUS_PENDING.equals(action.getStatus()))
+      {
+         var changes = runtime.getToolCalls().review(person(), id, action.getToolName());
+         if(changes != null)
+         {
+            card.put("changes", changes);
+         }
+      }
+      return (card);
    }
 
 
