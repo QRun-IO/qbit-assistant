@@ -22,6 +22,8 @@ import java.util.Map;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolResult;
+import com.kingsrook.qqq.backend.core.exceptions.QException;
+import com.kingsrook.qqq.backend.core.model.session.QSession;
 
 
 /*******************************************************************************
@@ -34,6 +36,20 @@ import com.kingsrook.qqq.backend.core.actions.ai.AiToolResult;
  *******************************************************************************/
 public interface AssistantTool
 {
+   /*******************************************************************************
+    ** Optional read-only reconstruction of a proposal's labelled changes. A
+    ** review has no pending-action sink or confirmation permit. Implementations
+    ** must revalidate access and revision before returning display text.
+    *******************************************************************************/
+   interface Reviewable extends AssistantTool
+   {
+      /*******************************************************************************
+       ** Rebuild the review from the owner's stored proposal under current access.
+       *******************************************************************************/
+      List<Map<String, Object>> review(UiApiToolbox.Context context, QSession session, Map<String, Object> values) throws QException;
+   }
+
+
    /*******************************************************************************
     ** The name the model calls the tool by; unique in the registry.
     *******************************************************************************/
