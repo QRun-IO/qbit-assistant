@@ -31,10 +31,12 @@ import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
 import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCall;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCallOutcome;
+import com.kingsrook.qbits.assistant.tools.registry.ToolOffer;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
 import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
+import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldType;
 import com.kingsrook.qqq.backend.core.model.metadata.processes.QBackendStepMetaData;
@@ -183,6 +185,25 @@ class DashboardToolTest extends BaseAssistantTest implements UiApiGateway
       assertThat(run(DashboardTool.INSPECT, Map.of("id", "one")).result().getModelContent()).contains("widget", "Open orders").doesNotContain("PRIVATE");
       assertThat(run(DashboardTool.SOURCE, Map.of("table", "blog_post")).result().getModelContent()).contains("status").doesNotContain("apiSecret");
       assertThat(run(DashboardTool.SOURCE, Map.of("table", "page")).result().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
+   }
+
+
+   /*******************************************************************************
+    ** A model must be able to submit catalog IDs without a conflicting table.
+    *******************************************************************************/
+   @Test
+   void widgetSchemaAcceptsCatalogSourcesWithoutTable()
+   {
+      AssistantTestFixture.grant(USER, "dashboards.read");
+      AssistantTestFixture.grant(USER, "dashboards.create");
+      var session = AssistantTestFixture.ownerSession(USER, config);
+      QContext.init(qInstance, session);
+      var tool = new DashboardTool(config.getRuntime(), Set.of("api:exceptions", "report:dispatch:summary"), DashboardTool.SAVE);
+      var schema = tool.definition(new ToolOffer(null, session, null)).getInputSchema();
+      var changes = UiApiToolbox.asMap(UiApiToolbox.asMap(schema.get("properties")).get("changes"));
+      var widget = UiApiToolbox.asMap(changes.get("items"));
+      assertThat(UiApiToolbox.asMap(widget.get("properties"))).containsKeys("source", "table");
+      assertThat(widget.get("required")).isEqualTo(List.of("action"));
    }
 
 

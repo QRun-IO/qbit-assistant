@@ -167,6 +167,7 @@ final class DashboardTool implements AssistantTool
             .withInputSchema(object(properties("source", string("Exact source ID from list_dashboard_sources."), "table", string("QQQ table name.")), List.of()));
          default -> result.withDescription("Propose one private My Dashboards draft or edit one revision. Confirm in the panel. "
             + "Use list_dashboard_sources and describe_dashboard_source first. For this week use period week on each relevant widget and the user's time zone. "
+            + "Set source to the exact catalog ID on every change, including report and API widgets. Omit table when using source. "
             + "Ask which date or exception rule to use if ambiguous. Use the application's real fields and confirmed filter values. "
             + "Omitted widgets and settings stay unchanged. Never publishes, shares or deletes a dashboard.")
             .withInputSchema(object(properties("id", id, "revision", integer("Required with id, from inspect_dashboard."),
@@ -185,7 +186,7 @@ final class DashboardTool implements AssistantTool
       return (object(properties(
          "action", enumOf(List.of("add", "edit", "remove"), "Change one widget."),
          "source", string("Exact ID from list_dashboard_sources. Use source or table, never both."),
-         "table", string("Alternative for a table source only. Use the bare table name."),
+         "table", string("Optional shorthand for a table source only. Use the bare name instead of source. Omit for reports and APIs."),
          "id", string("Existing widget ID for edit or remove only. Remove takes only action, source and id."),
          "title", string("Required when adding."), "display", string("Required when adding, e.g. kpi, bar, line, table, pivot, donut, summary."),
          "operation", enumOf(List.of("COUNT", "COUNT_DISTINCT", "SUM", "AVG", "MIN", "MAX"), "Defaults to COUNT."),
@@ -198,7 +199,7 @@ final class DashboardTool implements AssistantTool
          "bindings", array(object(properties("slot", integer("Dashboard filter 1 to 100."), "field", string("Field, or empty to clear.")),
             List.of("slot", "field")), "Connect shared dashboard filters by slot."),
          "width", integer("Grid columns: 3, 4, 6, 8 or 12."), "position", integer("Optional one-based position.")),
-         List.of("action", "table")));
+         List.of("action")));
    }
 
 
