@@ -372,10 +372,13 @@ To keep the assistant read-only, or to open only some tables, say so in code (`w
 
 ### My Dashboards
 
-Install QBit Dashboards with the draft composition actions on the same QInstance. Register its table projections before producing Assistant. Opt in to each table you want the assistant to use in a dashboard.
+Install QBit Dashboards with the draft composition actions on the same QInstance. Register the dashboard sources before producing Assistant. Opt in to each table, report view, saved report and registered API the assistant may use. You can omit any source type. For a reports-only application, use an empty table set.
 
 ```java
-assistantConfig.withToolFamily(new DashboardToolFamily(Set.of("orders")));
+assistantConfig.withToolFamily(new DashboardToolFamily(Set.of("orders"))
+   .withReport("dispatch", "byStatus")
+   .withSavedReport(7)
+   .withApi("exceptions"));
 ```
 
 Import `com.kingsrook.qbits.assistant.tools.DashboardToolFamily`. The host application supplies both QBits. The tool family calls the registered dashboard workspace using the person's own UI API credentials. Omitting the family leaves these tools out of the registry.
@@ -383,13 +386,14 @@ Import `com.kingsrook.qbits.assistant.tools.DashboardToolFamily`. The host appli
 | Tool | What the person can do |
 |---|---|
 | `list_dashboards` | Find owned and shared dashboards. Use a name search to narrow a long list. |
-| `inspect_dashboard` | See the accessible revision, supported table widgets and editable widget IDs. |
+| `inspect_dashboard` | See the accessible revision, supported widgets and editable widget IDs. |
+| `list_dashboard_sources` | Find authorized registered sources by name or ID. Continue with the returned offset. |
 | `describe_dashboard_source` | Check which registered fields and types can be used. |
-| `save_dashboard` | Review one proposed draft. Create, rename, add, edit, reorder or remove table widgets in a single revision. |
+| `save_dashboard` | Review one proposed draft. Create, rename, add, edit, reorder or remove widgets in a single revision. |
 
-For example, ask “Create a dashboard for orders placed this week. Show total orders, counts by status, and the orders flagged as exceptions.” Use an application with a registered order date, status and exception indicator. The assistant should ask for clarification when the application has multiple dates or no clear exception rule. A week runs from local Monday midnight to the next Monday midnight. The saved period moves as the calendar changes.
+For example, ask “Create a dashboard for orders placed this week. Show the orders table, use the Dispatch report for counts by status, and list exceptions from the registered Exceptions API.” Approve the exact source IDs registered in the dashboard gallery. Named report inputs and the API operation, permissions and output projection belong to the host application. For weekly filters use a typed date or timestamp on each source. The assistant should ask for clarification when the application has multiple dates or no clear exception rule. A week runs from local Monday midnight to the next Monday midnight. The saved period moves as the calendar changes.
 
-The caller needs `dashboards.read`, access to the registered table and its fields, and `dashboards.create` for a new draft or editing rights for the existing dashboard. Assistant policy must allow the tools, the `myDashboard` table and the applicable dashboard processes. A source table needs read access. The assistant does not write order records. The family returns design metadata without raw results, saved queries, grants or tokens. A confirmed edit checks the current policy, permissions and revision again. Reinspect after a conflict. A new dashboard is private. Editors can see a shared draft, and viewers keep seeing the previous publication. Use My Dashboards for publication, sharing, dashboard deletion and sources other than registered tables.
+The caller needs `dashboards.read`, access to the registered sources and their fields, and `dashboards.create` for a new draft or editing rights for the existing dashboard. Assistant policy must allow the tools, the `myDashboard` table and the applicable dashboard processes. A table or saved report needs read access to its underlying table. Named report views need report execution access and registered APIs require the host's approved read permission. The family cannot supply report inputs, a URL, credentials or headers. The assistant does not write order records. The family returns design metadata without raw results, saved queries, grants or tokens. A confirmed edit checks the current policy, permissions and revision again. Reinspect after a conflict. A new dashboard is private. Editors can see a shared draft, and viewers keep seeing the previous publication. Use My Dashboards for publication, sharing, dashboard deletion and other gallery providers.
 
 ### What the assistant may do with a process
 

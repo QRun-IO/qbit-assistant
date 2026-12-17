@@ -17,6 +17,7 @@
 package com.kingsrook.qbits.assistant.tools;
 
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import com.kingsrook.qbits.assistant.AssistantRuntime;
@@ -25,12 +26,12 @@ import com.kingsrook.qbits.assistant.tools.registry.ToolFamily;
 
 
 /*******************************************************************************
- ** Optional My Dashboards integration. Hosts opt in to table sources by name.
+ ** Optional My Dashboards integration. Hosts opt in to individual registered sources.
  ** The Dashboards QBit is discovered through its registered UI API operation.
  *******************************************************************************/
 public final class DashboardToolFamily implements ToolFamily
 {
-   private final Set<String> tables;
+   private final Set<String> sources = new LinkedHashSet<>();
 
 
    /*******************************************************************************
@@ -38,7 +39,48 @@ public final class DashboardToolFamily implements ToolFamily
     *******************************************************************************/
    public DashboardToolFamily(Set<String> tables)
    {
-      this.tables = Set.copyOf(tables);
+      tables.forEach(table -> register("table:" + table));
+   }
+
+
+   /*******************************************************************************
+    ** An approved view of a named QQQ report. The host owns all inputs.
+    *******************************************************************************/
+   public DashboardToolFamily withReport(String report, String view)
+   {
+      return (register("report:" + report + ":" + view));
+   }
+
+
+   /*******************************************************************************
+    ** A saved report is also subject to its underlying table's access policy.
+    *******************************************************************************/
+   public DashboardToolFamily withSavedReport(int id)
+   {
+      return (register("report:" + id));
+   }
+
+
+   /*******************************************************************************
+    ** A dashboard API key identifies a fixed, registered read operation.
+    *******************************************************************************/
+   public DashboardToolFamily withApi(String key)
+   {
+      return (register("api:" + key));
+   }
+
+
+   /*******************************************************************************
+    ** Only gallery identifiers belong in tool configuration.
+    *******************************************************************************/
+   private DashboardToolFamily register(String key)
+   {
+      if(key.length() > 151 || !key.matches("[a-z]+:[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)*"))
+      {
+         throw (new IllegalArgumentException("Expected a registered dashboard source ID."));
+      }
+      sources.add(key);
+      return (this);
    }
 
 
@@ -48,9 +90,11 @@ public final class DashboardToolFamily implements ToolFamily
    @Override
    public List<AssistantTool> tools(AssistantRuntime runtime)
    {
-      return (List.of(new DashboardTool(runtime, tables, DashboardTool.LIST),
-         new DashboardTool(runtime, tables, DashboardTool.INSPECT),
-         new DashboardTool(runtime, tables, DashboardTool.SOURCE),
-         new DashboardTool(runtime, tables, DashboardTool.SAVE)));
+      var approved = Set.copyOf(sources);
+      return (List.of(new DashboardTool(runtime, approved, DashboardTool.LIST),
+         new DashboardTool(runtime, approved, DashboardTool.INSPECT),
+         new DashboardTool(runtime, approved, DashboardTool.CATALOG),
+         new DashboardTool(runtime, approved, DashboardTool.SOURCE),
+         new DashboardTool(runtime, approved, DashboardTool.SAVE)));
    }
 }

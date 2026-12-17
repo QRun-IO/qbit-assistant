@@ -54,6 +54,7 @@ final class DashboardTool implements AssistantTool
 {
    static final String LIST    = "list_dashboards";
    static final String INSPECT = "inspect_dashboard";
+   static final String CATALOG = "list_dashboard_sources";
    static final String SOURCE  = "describe_dashboard_source";
    static final String SAVE    = "save_dashboard";
    private static final String LIBRARY = "myDashboard";
@@ -61,17 +62,17 @@ final class DashboardTool implements AssistantTool
    private static final String OPERATION = "POST " + PATH;
    private static final Set<String> FIELDS = Set.of("category", "series", "measure", "dateField", "filter");
    private final AssistantRuntime runtime;
-   private final Set<String> tables;
+   private final Set<String> sources;
    private final String name;
 
 
    /*******************************************************************************
     ** The runtime is still being constructed here.
     *******************************************************************************/
-   DashboardTool(AssistantRuntime runtime, Set<String> tables, String name)
+   DashboardTool(AssistantRuntime runtime, Set<String> sources, String name)
    {
       this.runtime = runtime;
-      this.tables = tables;
+      this.sources = sources;
       this.name = name;
    }
 
@@ -158,12 +159,14 @@ final class DashboardTool implements AssistantTool
       {
          case LIST -> result.withDescription("Find my own or shared My Dashboards by name.")
             .withInputSchema(object(properties("query", string("Optional dashboard name search.")), List.of()));
-         case INSPECT -> result.withDescription("Inspect a dashboard's current revision and supported table widgets before editing. No result rows.")
+         case INSPECT -> result.withDescription("Inspect a dashboard's current revision and supported widgets before editing. No result rows.")
             .withInputSchema(object(properties("id", id), List.of("id")));
-         case SOURCE -> result.withDescription("Check a table's authorized dashboard fields before designing widgets. Use list_tables to find the table.")
-            .withInputSchema(object(properties("table", string("QQQ table name.")), List.of("table")));
+         case CATALOG -> result.withDescription("Find authorized dashboard sources by label or source ID. Includes tables, registered report views, saved reports and APIs.")
+            .withInputSchema(object(properties("query", string("Optional search text."), "offset", integer("Continue with nextOffset from a previous result.")), List.of()));
+         case SOURCE -> result.withDescription("Check a registered source's authorized output fields before designing widgets. Supply exactly one of source or table.")
+            .withInputSchema(object(properties("source", string("Exact source ID from list_dashboard_sources."), "table", string("QQQ table name.")), List.of()));
          default -> result.withDescription("Propose one private My Dashboards draft or edit one revision. Confirm in the panel. "
-            + "Use describe_dashboard_source first. For this week use period week on each relevant widget and the user's time zone. "
+            + "Use list_dashboard_sources and describe_dashboard_source first. For this week use period week on each relevant widget and the user's time zone. "
             + "Ask which date or exception rule to use if ambiguous. Use the application's real fields and confirmed filter values. "
             + "Omitted widgets and settings stay unchanged. Never publishes, shares or deletes a dashboard.")
             .withInputSchema(object(properties("id", id, "revision", integer("Required with id, from inspect_dashboard."),
@@ -181,8 +184,9 @@ final class DashboardTool implements AssistantTool
    {
       return (object(properties(
          "action", enumOf(List.of("add", "edit", "remove"), "Change one widget."),
-         "table", string("Authorized table from describe_dashboard_source."),
-         "id", string("Existing widget ID for edit or remove only. Remove takes only action, table and id."),
+         "source", string("Exact ID from list_dashboard_sources. Use source or table, never both."),
+         "table", string("Alternative for a table source only. Use the bare table name."),
+         "id", string("Existing widget ID for edit or remove only. Remove takes only action, source and id."),
          "title", string("Required when adding."), "display", string("Required when adding, e.g. kpi, bar, line, table, pivot, donut, summary."),
          "operation", enumOf(List.of("COUNT", "COUNT_DISTINCT", "SUM", "AVG", "MIN", "MAX"), "Defaults to COUNT."),
          "category", string("Group by this field."), "series", string("Second dimension, e.g. pivot columns."),
@@ -301,7 +305,7 @@ final class DashboardTool implements AssistantTool
       }
       String message = switch(status)
       {
-         case 400 -> "Check the table, widget settings and required fields. Use describe_dashboard_source before proposing changes.";
+         case 400 -> "Check the source, widget settings and required fields. Use describe_dashboard_source before proposing changes.";
          case 409 -> "The dashboard changed. Inspect the current revision before proposing another change.";
          default -> "The dashboard operation is unavailable. Check My Dashboards before retrying.";
       };
@@ -345,11 +349,81 @@ final class DashboardTool implements AssistantTool
 
 
    /*******************************************************************************
-    ** The host, assistant policy and the table's AI metadata must all allow a source.
+    ** The old table shorthand and the gallery source ID are mutually exclusive.
     *******************************************************************************/
-   private boolean readable(String table)
+   private String sourceId(Map<String, Object> input)
    {
-      return (tables.contains(table) && runtime.getDataAccessService().forTable(table).mode().allowsRead());
+      check(input.containsKey("source") != input.containsKey("table"));
+      String source = input.containsKey("source") ? text(input, "source") : "table:" + text(input, "table");
+      if(!sources.contains(source))
+      {
+         throw (new Rejected(403));
+      }
+      return (source);
+   }
+
+
+   /*******************************************************************************
+    ** A saved report has a table behind it. Only trust the workspace for its name.
+    *******************************************************************************/
+   private static boolean savedReport(String source)
+   {
+      return (source.startsWith("report:") && source.indexOf(':', 7) < 0);
+   }
+
+
+   /*******************************************************************************
+    ** Only table-backed projections have a QTableMetaData to check. Named reports
+    ** and registered APIs expose the output projection explicitly approved by the host.
+    *******************************************************************************/
+   private boolean readable(String source, String table)
+   {
+      if(!sources.contains(source))
+      {
+         return (false);
+      }
+      if(source.startsWith("table:"))
+      {
+         table = source.substring(6);
+      }
+      else if(!savedReport(source))
+      {
+         return (true);
+      }
+      return (table != null && !table.isBlank() && runtime.getDataAccessService().forTable(table).mode().allowsRead());
+   }
+
+
+   /*******************************************************************************
+    ** Page through the caller's gallery. Apply the host allowlist before returning
+    ** identifiers or labels to the model, including on partially visible pages.
+    *******************************************************************************/
+   private Map<String, Object> catalog(UiApiToolbox.Context context, Map<String, Object> input) throws QException
+   {
+      check(Set.of("query", "offset").containsAll(input.keySet()));
+      long offset = Long.parseLong(integerValue(input.getOrDefault("offset", 0)));
+      check(offset >= 0 && offset <= 1_000_000);
+      var query = input.containsKey("query") ? Map.of("query", text(input, "query")) : Map.<String, String>of();
+      var response = invoke(context, "sourceCatalog", Map.of("page", String.valueOf(offset)), query);
+      int limit = context.policy() == null ? 20 : context.policy().maxRowsPerCall();
+      var items = new ArrayList<Map<String, Object>>();
+      boolean more = !UiApiToolbox.asList(response.get("actions")).isEmpty();
+      for(Object item : UiApiToolbox.asList(response.get("fields")))
+      {
+         if(items.size() >= limit)
+         {
+            more = true;
+            break;
+         }
+         offset++;
+         var field = UiApiToolbox.asMap(item);
+         String source = text(field, "key");
+         if(readable(source, (String) field.get("value")))
+         {
+            items.add(Map.of("source", source, "label", text(field, "label")));
+         }
+      }
+      return (more ? Map.of("sources", items, "nextOffset", offset) : Map.of("sources", items));
    }
 
 
@@ -359,25 +433,39 @@ final class DashboardTool implements AssistantTool
    private Map<String, Object> read(UiApiToolbox.Context context, Map<String, Object> input) throws QException, IOException
    {
       List<Map<String, Object>> items = new ArrayList<>();
+      if(CATALOG.equals(name))
+      {
+         return (catalog(context, input));
+      }
       if(SOURCE.equals(name))
       {
          check(input.size() == 1);
-         String table = text(input, "table");
-         if(!readable(table))
+         String source = sourceId(input);
+         boolean direct = source.startsWith("table:");
+         String table = direct ? source.substring(6) : "";
+         if(direct && !readable(source, table))
          {
             throw (new Rejected(403));
          }
-         var response = invoke(context, "sourceFields:" + table, Map.of(), Map.of());
+         var response = invoke(context, direct ? "sourceFields:" + table : "describeSource:" + source, Map.of(), Map.of());
+         if(savedReport(source))
+         {
+            table = text(response, "subtitle");
+            if(!readable(source, table))
+            {
+               throw (new Rejected(403));
+            }
+         }
          for(Object item : UiApiToolbox.asList(response.get("fields")))
          {
             var field = UiApiToolbox.asMap(item);
             String key = text(field, "key");
-            if(visible(table, key))
+            if(table.isEmpty() || visible(table, key))
             {
                items.add(Map.of("name", key, "type", text(field, "fieldType"), "label", field.getOrDefault("label", key)));
             }
          }
-         return (Map.of("table", table, "fields", items));
+         return (direct ? Map.of("source", source, "table", table, "fields", items) : Map.of("source", source, "fields", items));
       }
       if(LIST.equals(name))
       {
@@ -407,18 +495,28 @@ final class DashboardTool implements AssistantTool
       check(input.size() == 1);
       String id = text(input, "id");
       var outline = invoke(context, "outline:" + id, Map.of(), Map.of());
+      var backingTables = new LinkedHashMap<String, String>();
+      for(Object item : UiApiToolbox.asList(outline.get("fields")))
+      {
+         var field = UiApiToolbox.asMap(item);
+         backingTables.put(text(field, "key"), (String) field.get("value"));
+      }
       for(Object item : UiApiToolbox.asList(outline.get("cards")))
       {
          var card = UiApiToolbox.asMap(item);
          String source = text(card, "subtitle");
-         if(!source.startsWith("table:") || !readable(source.substring(6)))
+         if(!readable(source, backingTables.get(source)))
          {
             continue;
          }
          var widget = new LinkedHashMap<String, Object>();
          widget.put("title", text(card, "title"));
          widget.put("display", text(card, "kind"));
-         widget.put("table", source.substring(6));
+         widget.put("source", source);
+         if(source.startsWith("table:"))
+         {
+            widget.put("table", source.substring(6));
+         }
          for(Object command : UiApiToolbox.asList(card.get("actions")))
          {
             String edit = text(UiApiToolbox.asMap(command), "id");
@@ -439,11 +537,17 @@ final class DashboardTool implements AssistantTool
     ** Convert a declared change to a dashboard form. The server revalidates
     ** every field against the current gallery and user's permissions.
     *******************************************************************************/
-   private Map<String, String> widget(Map<String, Object> change, String timezone)
+   private Map<String, String> widget(Map<String, Object> change, UiApiToolbox.Context context, Map<String, String> backingTables) throws QException
    {
-      String table = text(change, "table");
+      String source = sourceId(change);
       String action = text(change, "action");
-      if(!readable(table))
+      if(savedReport(source) && !backingTables.containsKey(source))
+      {
+         var info = invoke(context, "describeSource:" + source, Map.of(), Map.of());
+         backingTables.put(source, text(info, "subtitle"));
+      }
+      String table = source.startsWith("table:") ? source.substring(6) : backingTables.get(source);
+      if(!readable(source, table))
       {
          throw (new Rejected(403));
       }
@@ -479,13 +583,14 @@ final class DashboardTool implements AssistantTool
       for(var field : fields.entrySet())
       {
          if((FIELDS.contains(field.getKey()) || field.getKey().startsWith("binding"))
-            && !field.getValue().isEmpty() && !visible(table, field.getValue()))
+            && !field.getValue().isEmpty() && table != null && !visible(table, field.getValue()))
          {
             throw (new Rejected(403));
          }
       }
       if("add".equals(action) && fields.containsKey("period") && !"all".equals(fields.get("period")))
       {
+         String timezone = context.userTimezone();
          fields.putIfAbsent("zone", timezone == null || timezone.isBlank() ? "UTC" : timezone);
       }
       return (fields);
@@ -540,10 +645,11 @@ final class DashboardTool implements AssistantTool
       check(input.get("changes") instanceof List<?> && UiApiToolbox.asList(input.get("changes")).size() <= 24);
       var changes = new ArrayList<Map<String, String>>();
       var approved = new ArrayList<Map<String, Object>>();
+      var backingTables = new LinkedHashMap<String, String>();
       for(Object item : UiApiToolbox.asList(input.get("changes")))
       {
          var original = UiApiToolbox.asMap(item);
-         var form = widget(original, context.userTimezone());
+         var form = widget(original, context, backingTables);
          var copy = new LinkedHashMap<>(original);
          if(form.containsKey("zone"))
          {

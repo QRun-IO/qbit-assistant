@@ -53,6 +53,7 @@ class DashboardToolTest extends BaseAssistantTest implements UiApiGateway
    private static final String USER = AssistantTestFixture.EDITOR;
    private final List<String> calls = new ArrayList<>();
    private boolean conflict;
+   private boolean revokeApi;
 
 
    /*******************************************************************************
@@ -61,7 +62,8 @@ class DashboardToolTest extends BaseAssistantTest implements UiApiGateway
    @Override
    protected void customizeConfig(AssistantQBitConfig config)
    {
-      config.withUiApiGateway(this).withToolFamily(new DashboardToolFamily(Set.of("blog_post")));
+      config.withUiApiGateway(this).withToolFamily(new DashboardToolFamily(Set.of("blog_post"))
+         .withReport("dispatch", "summary").withSavedReport(7).withApi("exceptions"));
    }
 
 
@@ -113,8 +115,28 @@ class DashboardToolTest extends BaseAssistantTest implements UiApiGateway
       {
          return (new UiApiResult(409, "{}"));
       }
+      if(action.equals("createDraft") && revokeApi)
+      {
+         return (new UiApiResult(403, "{}"));
+      }
       var response = switch(action)
       {
+         case "sourceCatalog" -> Map.of("fields", List.of(
+            Map.of("key", "table:blog_post", "label", "Orders", "value", "blog_post"),
+            Map.of("key", "report:dispatch:summary", "label", "Dispatch summary", "value", ""),
+            Map.of("key", "report:7", "label", "Saved orders", "value", "blog_post"),
+            Map.of("key", "api:exceptions", "label", "Exceptions", "value", ""),
+            Map.of("key", "api:private", "label", "PRIVATE", "value", "")));
+         case "describeSource:report:dispatch:summary", "describeSource:api:exceptions" -> Map.of(
+            "fields", List.of(Map.of("key", "placed", "fieldType", "DATE", "label", "Placed date")), "rows", List.of("PRIVATE"));
+         case "describeSource:report:7" -> Map.of("subtitle", "blog_post", "fields", List.of(
+            Map.of("key", "status", "fieldType", "STRING"), Map.of("key", "apiSecret", "fieldType", "PASSWORD")));
+         case "outline:mixed" -> Map.of("title", "Operations", "state", "{\"revision\":\"2\"}", "actions", List.of("edit"),
+            "fields", List.of(Map.of("key", "report:7", "value", "blog_post")),
+            "cards", List.of(Map.of("title", "Summary", "kind", "bar", "subtitle", "report:dispatch:summary"),
+               Map.of("title", "Exceptions", "kind", "kpi", "subtitle", "api:exceptions", "actions", List.of(Map.of("id", "edit:flagged"))),
+               Map.of("title", "Saved", "kind", "table", "subtitle", "report:7"),
+               Map.of("title", "PRIVATE", "kind", "kpi", "subtitle", "api:private")));
          case "sourceFields:blog_post" -> Map.of("fields", List.of(Map.of("key", "status", "fieldType", "STRING"),
             Map.of("key", "apiSecret", "fieldType", "PASSWORD")));
          case "list", "search" -> Map.of("cards", List.of(card));
@@ -161,6 +183,76 @@ class DashboardToolTest extends BaseAssistantTest implements UiApiGateway
       assertThat(run(DashboardTool.INSPECT, Map.of("id", "one")).result().getModelContent()).contains("widget", "Open orders").doesNotContain("PRIVATE");
       assertThat(run(DashboardTool.SOURCE, Map.of("table", "blog_post")).result().getModelContent()).contains("status").doesNotContain("apiSecret");
       assertThat(run(DashboardTool.SOURCE, Map.of("table", "page")).result().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
+   }
+
+
+   /*******************************************************************************
+    ** Only approved report and API metadata should ever reach the model.
+    *******************************************************************************/
+   @Test
+   void discoverAndInspectMixedSources() throws Exception
+   {
+      var catalog = run(DashboardTool.CATALOG, Map.of("query", "orders")).result().getModelContent();
+      assertThat(catalog).contains("table:blog_post", "report:dispatch:summary", "report:7", "api:exceptions").doesNotContain("PRIVATE");
+      for(String source : List.of("api:exceptions", "report:dispatch:summary"))
+      {
+         assertThat(run(DashboardTool.SOURCE, Map.of("source", source)).result().getModelContent())
+            .contains("placed", "DATE", "Placed date").doesNotContain("PRIVATE");
+      }
+      assertThat(run(DashboardTool.SOURCE, Map.of("source", "report:7")).result().getModelContent())
+         .contains("status").doesNotContain("apiSecret");
+      assertThat(run(DashboardTool.INSPECT, Map.of("id", "mixed")).result().getModelContent())
+         .contains("report:dispatch:summary", "report:7", "api:exceptions", "flagged").doesNotContain("PRIVATE");
+      config.withTableAccess("blog_post", DataAccessMode.NONE);
+      assertThat(run(DashboardTool.CATALOG, Map.of()).result().getModelContent())
+         .contains("api:exceptions", "report:dispatch:summary").doesNotContain("report:7", "table:blog_post");
+      assertThat(run(DashboardTool.SOURCE, Map.of("source", "report:7")).result().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
+      assertThat(run(DashboardTool.INSPECT, Map.of("id", "mixed")).result().getModelContent()).doesNotContain("report:7");
+   }
+
+
+   /*******************************************************************************
+    ** Keep the source key through preview and confirmation. Fail closed on access changes.
+    *******************************************************************************/
+   @Test
+   void reportAndApiDraft() throws Exception
+   {
+      var report = Map.of("action", "add", "source", "report:dispatch:summary", "display", "table", "title", "Dispatch");
+      var api = Map.of("action", "add", "source", "api:exceptions", "display", "kpi", "title", "Exceptions", "dateField", "placed", "period", "week");
+      var draft = Map.<String, Object>of("name", "Operations", "changes", List.of(report, api));
+      var pending = run(DashboardTool.SAVE, draft);
+      assertThat(pending.result().getRender().toString()).contains("report:dispatch:summary", "api:exceptions", "week");
+      assertThat(calls).containsExactly("previewCreate");
+      var service = config.getRuntime().getToolCalls();
+      assertThat(service.confirm(person(), pending.extras().getPendingActionId()).action().getStatus()).isEqualTo(AssistantPendingAction.STATUS_EXECUTED);
+      var second = run(DashboardTool.SAVE, draft);
+      revokeApi = true;
+      assertThat(service.confirm(person(), second.extras().getPendingActionId()).action().getStatus()).isEqualTo(AssistantPendingAction.STATUS_FAILED);
+      assertThat(calls).containsExactly("previewCreate", "createDraft", "previewCreate", "createDraft");
+   }
+
+
+   /*******************************************************************************
+    ** Reject unapproved sources and all attempts to replace fixed report or API inputs.
+    *******************************************************************************/
+   @Test
+   void neverAcceptsRawOperationsOrConflictingSources() throws Exception
+   {
+      for(String key : List.of("https://example.org/orders", "report:dispatch:unapproved", "api:private"))
+      {
+         assertThat(run(DashboardTool.SOURCE, Map.of("source", key)).result().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
+         var widget = Map.of("action", "add", "source", key);
+         assertThat(run(DashboardTool.SAVE, Map.of("name", "Test", "changes", List.of(widget))).result().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
+      }
+      for(String key : List.of("url", "path", "headers", "inputs", "table"))
+      {
+         var widget = Map.of("action", "add", "source", "api:exceptions", key, "blog_post");
+         assertThat(run(DashboardTool.SAVE, Map.of("name", "Test", "changes", List.of(widget))).result().getOutcome()).isEqualTo(AiToolOutcome.INVALID_INPUT);
+      }
+      assertThat(calls).isEmpty();
+      var restricted = Map.of("action", "add", "source", "report:7", "filter", "apiSecret", "match", "value");
+      assertThat(run(DashboardTool.SAVE, Map.of("name", "Test", "changes", List.of(restricted))).result().getOutcome()).isEqualTo(AiToolOutcome.DENIED);
+      assertThat(calls).containsExactly("describeSource:report:7");
    }
 
 
