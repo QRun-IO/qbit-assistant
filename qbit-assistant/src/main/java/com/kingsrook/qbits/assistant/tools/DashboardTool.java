@@ -50,7 +50,7 @@ import static com.kingsrook.qqq.backend.core.actions.ai.tools.AiJsonSchema.*;
  ** Design tools only. The model can neither submit a workspace action nor read
  ** result rows, saved queries, grant lists, navigation state or review receipts.
  *******************************************************************************/
-final class DashboardTool implements AssistantTool
+final class DashboardTool implements AssistantTool.Reviewable
 {
    static final String LIST    = "list_dashboards";
    static final String INSPECT = "inspect_dashboard";
@@ -221,7 +221,7 @@ final class DashboardTool implements AssistantTool
    {
       if(!SAVE.equals(name) || !name.equals(call.toolName()) || !LIBRARY.equals(call.tableName()))
       {
-         return (AssistantTool.super.executeConfirmed(call));
+         return (AssistantTool.Reviewable.super.executeConfirmed(call));
       }
       return (run(call.context(), call.session(), call.toolCallId(), call.values(), true));
    }
@@ -624,10 +624,28 @@ final class DashboardTool implements AssistantTool
 
 
    /*******************************************************************************
+    ** Revalidate the stored plan using the registered workspace preview only.
+    *******************************************************************************/
+   @Override
+   public List<Map<String, Object>> review(UiApiToolbox.Context context, QSession session, Map<String, Object> values) throws QException
+   {
+      check(SAVE.equals(name) && available(session) && context.gateway().isInvocable("POST", PATH));
+      return (prepareDraft(context, session, values, false).lines());
+   }
+
+
+   /*******************************************************************************
+    ** A workspace preview carries a normalized plan and labelled changes.
+    ** A completed write carries only the saved dashboard's identity.
+    *******************************************************************************/
+   private record Draft(String id, Map<String, Object> proposal, List<Map<String, Object>> lines) {}
+
+
+   /*******************************************************************************
     ** Preview and confirm use the same plan, including the resolved time zone
     ** and expected revision. Only confirmation selects a mutating action.
     *******************************************************************************/
-   private UiApiToolbox.Outcome save(UiApiToolbox.Context context, QSession session, AiToolResult result, Map<String, Object> input, boolean confirmed) throws QException
+   private Draft prepareDraft(UiApiToolbox.Context context, QSession session, Map<String, Object> input, boolean confirmed) throws QException
    {
       check(Set.of("name", "id", "revision", "changes").containsAll(input.keySet()));
       boolean create = !input.containsKey("id");
@@ -665,18 +683,11 @@ final class DashboardTool implements AssistantTool
       if(confirmed)
       {
          check("draftSaved".equals(response.get("view")));
-         String dashboard = text(response, "dashboardId");
-         String href = AiLinkBuilder.recordHref(LIBRARY, dashboard);
-         result.getRecordRefs().add(new AiRecordRef().withTableName(LIBRARY).withTableLabel("My Dashboards")
-            .withId(dashboard).withLabel("Open dashboard record").withHref(href));
-         result.withOutcome(AiToolOutcome.OK).withSummary("Saved dashboard draft").withPermissionCheck("uiApi:" + OPERATION)
-            .withModelContent("Draft saved in My Dashboards. Open the record at " + href + ". No publication or sharing changes.");
-         return (UiApiToolbox.Outcome.of(result, OPERATION, 200, null));
+         return (new Draft(text(response, "dashboardId"), Map.of(), List.of()));
       }
-      check("draftPreview".equals(response.get("view")) && context.pendingActions() != null);
+      check("draftPreview".equals(response.get("view")));
       var proposal = new LinkedHashMap<>(input);
       proposal.put("changes", approved);
-      String summary = create ? "Create a private dashboard draft" : "Save dashboard draft changes without publishing";
       var lines = new ArrayList<Map<String, Object>>();
       lines.add(Map.of("field", "name", "label", "Dashboard", "value", text(response, "title")));
       if(!create)
@@ -698,12 +709,34 @@ final class DashboardTool implements AssistantTool
          String line = "add".equals(form.get("action")) ? reviewLine(form) : priorTitle + " · " + reviewLine(form);
          lines.add(Map.of("field", "widget" + i, "label", label, "value", line));
       }
+      return (new Draft(state.get("id"), proposal, lines));
+   }
+
+
+   /*******************************************************************************
+    ** A preview only becomes a proposal during a turn. A review cannot create one.
+    *******************************************************************************/
+   private UiApiToolbox.Outcome save(UiApiToolbox.Context context, QSession session, AiToolResult result, Map<String, Object> input, boolean confirmed) throws QException
+   {
+      var draft = prepareDraft(context, session, input, confirmed);
+      if(confirmed)
+      {
+         String href = AiLinkBuilder.recordHref(LIBRARY, draft.id());
+         result.getRecordRefs().add(new AiRecordRef().withTableName(LIBRARY).withTableLabel("My Dashboards")
+            .withId(draft.id()).withLabel("Open dashboard record").withHref(href));
+         result.withOutcome(AiToolOutcome.OK).withSummary("Saved dashboard draft").withPermissionCheck("uiApi:" + OPERATION)
+            .withModelContent("Draft saved in My Dashboards. Open the record at " + href + ". No publication or sharing changes.");
+         return (UiApiToolbox.Outcome.of(result, OPERATION, 200, null));
+      }
+      check(context.pendingActions() != null);
+      boolean create = draft.id() == null;
+      String summary = create ? "Create a private dashboard draft" : "Save dashboard draft changes without publishing";
       Integer pending = context.pendingActions().propose(new UiApiToolbox.ProposedWrite(result.getToolCallId(), name,
-         OPERATION, LIBRARY, state.get("id"), proposal, summary));
+         OPERATION, LIBRARY, draft.id(), draft.proposal(), summary));
       result.withOutcome(AiToolOutcome.OK).withSummary(summary).withPermissionCheck("pending:" + pending)
          .withRender(Map.of("type", "pending_action", "actionId", pending, "actionKind", name,
             "toolName", create ? UiApiToolbox.CREATE_RECORD : UiApiToolbox.UPDATE_RECORD, "tableName", LIBRARY,
-            "tableLabel", "My Dashboards", "summary", summary, "changes", lines))
+            "tableLabel", "My Dashboards", "summary", summary, "changes", draft.lines()))
          .withModelContent("Waiting for the user's confirmation in the panel. No change saved. Do not repeat this proposal.");
       return (UiApiToolbox.Outcome.of(result, OPERATION, 200, pending));
    }

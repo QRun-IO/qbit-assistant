@@ -25,6 +25,7 @@ import java.util.UUID;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.SignedInPerson;
 import com.kingsrook.qbits.assistant.access.DataAccessMode;
+import com.kingsrook.qbits.assistant.api.AssistantApi;
 import com.kingsrook.qbits.assistant.engine.ToolCallService;
 import com.kingsrook.qbits.assistant.model.AssistantPendingAction;
 import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
@@ -36,6 +37,7 @@ import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
 import com.kingsrook.qbits.assistant.uiapi.UiApiResult;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
+import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldMetaData;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldType;
@@ -113,7 +115,7 @@ class DashboardToolTest extends BaseAssistantTest implements UiApiGateway
       calls.add(action);
       var card = Map.of("title", "Open orders", "subtitle", "table:blog_post", "kind", "bar", "rows", List.of("PRIVATE"),
          "actions", List.of(Map.of("id", "open:one"), Map.of("id", "edit:widget")));
-      if(action.equals("editDraft") && conflict)
+      if((action.equals("editDraft") || action.equals("previewEdit")) && conflict)
       {
          return (new UiApiResult(409, "{}"));
       }
@@ -303,6 +305,63 @@ class DashboardToolTest extends BaseAssistantTest implements UiApiGateway
       finally
       {
          com.kingsrook.qqq.backend.core.context.QContext.clear();
+      }
+   }
+
+
+   /*******************************************************************************
+    ** A different client can review the same proposal without writing or re-proposing.
+    *******************************************************************************/
+   @Test
+   void reviewAcrossClients() throws Exception
+   {
+      var outcome = run(DashboardTool.SAVE, draft());
+      int id = outcome.extras().getPendingActionId();
+      var user = person();
+      var api = new AssistantApi(config.getRuntime(), user);
+      QContext.init(qInstance, user.session());
+      try
+      {
+         var card = api.getAction(id);
+         assertThat(card).containsEntry("status", "PENDING").containsEntry("changes", outcome.result().getRender().get("changes"));
+         assertThat(card.toString()).doesNotContain("PRIVATE", "paramsJson");
+         var other = SignedInPerson.ofSession(qInstance, AssistantTestFixture.ownerSession(AssistantTestFixture.OTHER_EDITOR, config));
+         assertThatThrownBy(() -> new AssistantApi(config.getRuntime(), other).getAction(id))
+            .isInstanceOf(com.kingsrook.qbits.assistant.api.AssistantApiException.class);
+         assertThat(calls).containsExactly("previewCreate", "previewCreate");
+         config.withTableAccess("blog_post", DataAccessMode.NONE);
+         assertThat(api.getAction(id)).containsEntry("changes", List.of());
+         config.getRuntime().getToolCalls().cancel(user, id);
+         assertThat(api.getAction(id)).containsEntry("status", "REJECTED").doesNotContainKey("changes");
+         assertThat(calls).hasSize(2);
+      }
+      finally
+      {
+         QContext.clear();
+      }
+   }
+
+
+   /*******************************************************************************
+    ** A stale revision must not disclose the old design or permit a silent rebase.
+    *******************************************************************************/
+   @Test
+   void reviewStaleDraft() throws Exception
+   {
+      var edit = Map.of("action", "edit", "table", "blog_post", "id", "widget", "title", "New");
+      int id = run(DashboardTool.SAVE, Map.of("id", "one", "revision", 3, "changes", List.of(edit))).extras().getPendingActionId();
+      var user = person();
+      QContext.init(qInstance, user.session());
+      try
+      {
+         conflict = true;
+         var api = new AssistantApi(config.getRuntime(), user);
+         assertThat(api.getAction(id)).containsEntry("status", "PENDING").containsEntry("changes", List.of());
+         assertThat(calls).containsExactly("previewEdit", "previewEdit");
+      }
+      finally
+      {
+         QContext.clear();
       }
    }
 
