@@ -1359,7 +1359,7 @@ public class ToolCallService
                   .withUserId(action.getUserId())
                   .withToolCallId(action.getToolCallId())
                   .withToolName(action.getToolName())
-                  .withInputJson(truncate(inputRedactor.redact(action.getParamsJson() == null ? "{}" : action.getParamsJson(), new HashSet<>()), 4000))
+                  .withInputJson(pendingInputForLog(action))
                   .withOutcome(AiToolOutcome.ERROR.name())
                   .withTableName(action.getTableName())
                   .withDurationMs(0L)
@@ -1432,6 +1432,30 @@ public class ToolCallService
 
 
    /*******************************************************************************
+    ** The tool's audit restrictions also apply to confirmed and abandoned
+    ** actions. A retired tool can no longer tell us what is safe to retain.
+    *******************************************************************************/
+   private String pendingInputForLog(AssistantPendingAction action)
+   {
+      AssistantTool tool = registry.find(action.getToolName());
+      if(tool == null)
+      {
+         return ("{}");
+      }
+      try
+      {
+         String input = action.getParamsJson() == null ? "{}" : action.getParamsJson();
+         return (truncate(tool.forLog(inputRedactor.redact(input, new HashSet<>())), 4000));
+      }
+      catch(RuntimeException unavailable)
+      {
+         return ("{}");
+      }
+   }
+
+
+
+   /*******************************************************************************
     ** Mark a claimed action EXECUTED or FAILED and write its tool-call log row.
     ** The row is written even when the mark fails. A confirmed write may have
     ** changed data, so a mark or a row that cannot be written is an ERROR in
@@ -1463,7 +1487,7 @@ public class ToolCallService
                .withUserId(userId)
                .withToolCallId(action.getToolCallId())
                .withToolName(action.getToolName())
-               .withInputJson(truncate(inputRedactor.redact(action.getParamsJson() == null ? "{}" : action.getParamsJson(), new HashSet<>()), 4000))
+               .withInputJson(pendingInputForLog(action))
                .withOutcome(outcomeName(result))
                .withPermissionCheck(result.getPermissionCheck())
                .withTableName(action.getTableName())

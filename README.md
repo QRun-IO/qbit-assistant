@@ -1,6 +1,6 @@
 # QBit Assistant
 
-An in-app AI assistant for any QQQ application. The user asks a question in a chat panel in the Next UI. The assistant reads the application's data **with exactly that user's permissions**, answers with numbers taken from the data, and links to the records and lists it used. This first version only reads data and opens screens. It cannot change anything.
+An in-app AI assistant for any QQQ application. The user asks a question in a chat panel in the Next UI. The assistant reads the application's data **with exactly that user's permissions**, answers with numbers taken from the data, and links to the records and lists it used. When a host enables write tools, the assistant can propose changes for the signed-in person to confirm.
 
 Design spec: `QRun-IO/qqq` `docs/specs/2026-10-11-qqq-assistant-qbit-design.md`.
 
@@ -369,6 +369,27 @@ The assistant may read what the signed-in person may read, and propose any chang
 `READ_WRITE` grants nothing. The write tools (`create_record`, `update_record`, `delete_record`, and the save tools of the optional extensions) are offered to a person only when the UI API says that person may create, edit or delete records of some table; a person who may only read is not offered them. A change is only ever proposed: the person confirms it on a card, it then runs as that person, and a change they may not make is refused with the status and message the screen gives. The **Data access** card on the Overview shows, for the person looking, the access of every table and what decided it.
 
 To keep the assistant read-only, or to open only some tables, say so in code (`withDefaultTableAccess(DataAccessMode.READ)`, then `withTableAccess("orders", DataAccessMode.READ_WRITE)`); see [UPGRADE.md](UPGRADE.md).
+
+### My Dashboards
+
+Install QBit Dashboards with the draft composition actions on the same QInstance. Register its table projections before producing Assistant. Opt in to each table you want the assistant to use in a dashboard.
+
+```java
+assistantConfig.withToolFamily(new DashboardToolFamily(Set.of("orders")));
+```
+
+Import `com.kingsrook.qbits.assistant.tools.DashboardToolFamily`. The host application supplies both QBits. The tool family calls the registered dashboard workspace using the person's own UI API credentials. Omitting the family leaves these tools out of the registry.
+
+| Tool | What the person can do |
+|---|---|
+| `list_dashboards` | Find owned and shared dashboards. Use a name search to narrow a long list. |
+| `inspect_dashboard` | See the accessible revision, supported table widgets and editable widget IDs. |
+| `describe_dashboard_source` | Check which registered fields and types can be used. |
+| `save_dashboard` | Review one proposed draft. Create, rename, add, edit, reorder or remove table widgets in a single revision. |
+
+For example, ask “Create a dashboard for orders placed this week. Show total orders, counts by status, and the orders flagged as exceptions.” Use an application with a registered order date, status and exception indicator. The assistant should ask for clarification when the application has multiple dates or no clear exception rule. A week runs from local Monday midnight to the next Monday midnight. The saved period moves as the calendar changes.
+
+The caller needs `dashboards.read`, access to the registered table and its fields, and `dashboards.create` for a new draft or editing rights for the existing dashboard. Assistant policy must allow the tools, the `myDashboard` table and the applicable dashboard processes. A source table needs read access. The assistant does not write order records. The family returns design metadata without raw results, saved queries, grants or tokens. A confirmed edit checks the current policy, permissions and revision again. Reinspect after a conflict. A new dashboard is private. Editors can see a shared draft, and viewers keep seeing the previous publication. Use My Dashboards for publication, sharing, dashboard deletion and sources other than registered tables.
 
 ### What the assistant may do with a process
 
