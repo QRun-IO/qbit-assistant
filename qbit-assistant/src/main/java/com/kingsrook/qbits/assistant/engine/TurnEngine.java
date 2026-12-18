@@ -1113,6 +1113,8 @@ public class TurnEngine implements Runnable
     ** the messages used for this request change. Extension decisions go before
     ** the user's question, as data. Replaying them inside an Assistant message
     ** teaches some models to imitate approval instead of proposing the tool.
+    ** Do not move a removed tool's result back into Assistant text when its
+    ** extension can no longer identify the decision.
     *******************************************************************************/
    private void annotateDecidedActions(List<AssistantMessage> history, List<ModelPart> contextParts)
    {
@@ -1123,7 +1125,7 @@ public class TurnEngine implements Runnable
          Instant                      now   = runtime.getClock().instant();
          for(AssistantPendingAction action : store.listPendingActions(userId, conversation.getId()))
          {
-            if(action.getTurnId() == null || action.getStatus() == null)
+            if(action.getTurnId() == null || action.getStatus() == null || !runtime.getToolCalls().hasProposalTool(action.getToolName()))
             {
                continue;
             }
@@ -1675,10 +1677,7 @@ public class TurnEngine implements Runnable
       emit(TurnEvent.TOOL_RESULT, data);
 
       parts.addTool(use.getToolUseId(), use.getToolName(), summary, outcome, render);
-      if(AiToolOutcome.OK.equals(result.getOutcome()))
-      {
-         extensionReplies.completed(use.getToolName(), render != null && "pending_action".equals(render.get("type")));
-      }
+      extensionReplies.completed(use.getToolName(), result.getOutcome(), render != null && "pending_action".equals(render.get("type")));
       if(presentationPart != null)
       {
          parts.addPresentation(presentationPart);
@@ -1889,7 +1888,7 @@ public class TurnEngine implements Runnable
             safely(() -> persistClassification());
             safely(() -> store.updateFields(AssistantMessage.TABLE_NAME, new QRecord()
                .withValue("id", assistantMessage.getId()).withValue("status", finalStatus)
-               .withValue("model", model).withValue("partsJson", parts.toJson())));
+               .withValue("model", model).withValue("partsJson", storedParts())));
          }
 
          //////////////////////////////////////////////////////////////////////
@@ -2156,6 +2155,24 @@ public class TurnEngine implements Runnable
 
 
    /*******************************************************************************
+    ** Protect values spanning tool boundaries on the stored copy only. The live
+    ** message and in-memory event log keep their original text for the owner.
+    *******************************************************************************/
+   private String storedParts()
+   {
+      List<Map<String, Object>> copy = parts.forDisplay(config);
+      var text = copy.stream().filter(part -> "text".equals(part.get("type")) && part.get("text") instanceof String).toList();
+      var safe = transcript.redactFragments(text.stream().map(part -> (String) part.get("text")).toList());
+      for(int i = 0; i < text.size(); i++)
+      {
+         text.get(i).put("text", safe.get(i));
+      }
+      return (RenderShapes.toJson(RenderShapes.parts(copy)));
+   }
+
+
+
+   /*******************************************************************************
     ** Persist queued events.
     *******************************************************************************/
    private synchronized void persistPendingEvents()
@@ -2170,26 +2187,23 @@ public class TurnEngine implements Runnable
       {
          events.add(event);
       }
-      StringBuilder text = new StringBuilder();
-      for(TurnEvent queued : events)
-      {
-         if(TurnEvent.TEXT_DELTA.equals(queued.getType()))
-         {
-            text.append(queued.getData().get("text"));
-         }
-      }
-      Boolean firstText = true;
+      var deltas = transcript.redactFragments(events.stream()
+         .filter(queued -> TurnEvent.TEXT_DELTA.equals(queued.getType()))
+         .map(queued -> (String) queued.getData().get("text")).toList()).iterator();
       for(TurnEvent queued : events)
       {
          try
          {
-            String json = queued.toJson();
+            String json;
             if(TurnEvent.TEXT_DELTA.equals(queued.getType()))
             {
                Map<String, Object> data = new LinkedHashMap<>(queued.getData());
-               data.put("text", firstText ? text.toString() : "");
-               firstText = false;
+               data.put("text", deltas.next());
                json = JsonUtils.toJson(data);
+            }
+            else
+            {
+               json = queued.forReplay(config).toJson();
             }
             store.insertEvent(turn.getId(), userId, queued.getSeq(), queued.getType(), json);
          }

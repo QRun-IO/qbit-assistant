@@ -57,6 +57,15 @@ public interface ExtensionHost extends AutoCloseable
    boolean allows(String name) throws QException;
 
    /*******************************************************************************
+    ** Apply the Assistant's own record creation policy to an extension batch.
+    ** The application must also enforce its normal table, field and row checks.
+    *******************************************************************************/
+   default boolean allowsRecordCreation(String table, List<String> fields) throws QException
+   {
+      return (false);
+   }
+
+   /*******************************************************************************
     ** Only this extension's pending writes for the current person, without parameters.
     *******************************************************************************/
    List<Pending> pending() throws QException;

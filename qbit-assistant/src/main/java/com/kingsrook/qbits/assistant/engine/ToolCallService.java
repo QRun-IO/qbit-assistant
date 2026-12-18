@@ -50,6 +50,7 @@ import com.kingsrook.qbits.assistant.tools.registry.ToolCall;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCallOutcome;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCallRequest;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCallScope;
+import com.kingsrook.qbits.assistant.tools.registry.ToolKind;
 import com.kingsrook.qbits.assistant.tools.registry.ToolOffer;
 import com.kingsrook.qbits.assistant.tools.registry.ToolRegistry;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
@@ -95,6 +96,8 @@ import static com.kingsrook.qqq.backend.core.logging.LogUtils.logPair;
  **   the rows in call order afterwards and withdraws what a call it cut short
  **   proposed. They are package-private: no class outside this package can
  **   run a call without its row.
+ ** - {@link #review(SignedInPerson, Integer, String)}: review one pending action by
+ **   owner and ID. Only the individual action API may request this read.
  ** - {@link #readContext(SignedInPerson, Duration)}: the context of a read
  **   the assistant makes for itself (the starter prompts, the knowledge
  **   index), for a person the service checked. It runs no tool of a model and
@@ -827,6 +830,15 @@ public class ToolCallService
     *******************************************************************************/
    public UiApiToolbox.Context readContext(SignedInPerson person, Duration timeout) throws QException
    {
+      return (checkedRead(person, timeout));
+   }
+
+
+   /*******************************************************************************
+    ** Apply the same access and policy checks to all internal reads.
+    *******************************************************************************/
+   private UiApiToolbox.Context checkedRead(SignedInPerson person, Duration timeout) throws QException
+   {
       if(person == null || person.userId() == null)
       {
          throw (new QException("The read has no signed-in person."));
@@ -856,6 +868,55 @@ public class ToolCallService
          }
          return (UiApiToolbox.Context.of(PERMIT, session.getUuid(), session.getValue(QSession.VALUE_KEY_USER_TIMEZONE), gateway, effective.tools(), null, person.credentials(), null).forRead(timeout));
       }
+   }
+
+
+
+   /*******************************************************************************
+    ** Look up the recorded tool without running it. A compatibility verb on the
+    ** card is not the identity of the tool that proposed the change.
+    *******************************************************************************/
+   boolean hasProposalTool(String name)
+   {
+      AssistantTool tool = registry.find(name);
+      return (tool != null && tool.kind() == ToolKind.PROPOSE);
+   }
+
+
+
+   /*******************************************************************************
+    ** Only the individual action resource may ask for a fresh tool review.
+    ** No details are returned for stale or inaccessible proposals. The owner
+    ** can still reject them. Never write an error containing proposal values.
+    *******************************************************************************/
+   public List<Map<String, Object>> review(SignedInPerson person, Integer id, String toolName)
+   {
+      if(person == null || person.userId() == null || id == null || toolName == null
+         || !(registry.find(toolName) instanceof AssistantTool.Reviewable tool))
+      {
+         return (null);
+      }
+      try(PersonsContext ignored = new PersonsContext(person.session()))
+      {
+         var context = checkedRead(person, null);
+         var action = store.getPendingAction(person.userId(), id);
+         if(action == null || !person.userId().equals(action.getUserId()) || !toolName.equals(action.getToolName()))
+         {
+            return (null);
+         }
+         if(action.getToolName().equals(action.getActionKind()) && context.policy().allows(action.getToolName())
+            && AssistantPendingAction.STATUS_PENDING.equals(action.getStatus())
+            && (action.getExpiresAt() == null || action.getExpiresAt().isAfter(runtime.getClock().instant())))
+         {
+            var values = JsonUtils.toObject(action.getParamsJson(), new TypeReference<Map<String, Object>>() {});
+            return (tool.review(context, person.session(), values));
+         }
+      }
+      catch(Exception unavailable)
+      {
+         return (List.of());
+      }
+      return (List.of());
    }
 
 
@@ -1359,7 +1420,7 @@ public class ToolCallService
                   .withUserId(action.getUserId())
                   .withToolCallId(action.getToolCallId())
                   .withToolName(action.getToolName())
-                  .withInputJson(truncate(inputRedactor.redact(action.getParamsJson() == null ? "{}" : action.getParamsJson(), new HashSet<>()), 4000))
+                  .withInputJson(pendingInputForLog(action))
                   .withOutcome(AiToolOutcome.ERROR.name())
                   .withTableName(action.getTableName())
                   .withDurationMs(0L)
@@ -1432,6 +1493,30 @@ public class ToolCallService
 
 
    /*******************************************************************************
+    ** The tool's audit restrictions also apply to confirmed and abandoned
+    ** actions. A retired tool can no longer tell us what is safe to retain.
+    *******************************************************************************/
+   private String pendingInputForLog(AssistantPendingAction action)
+   {
+      AssistantTool tool = registry.find(action.getToolName());
+      if(tool == null)
+      {
+         return ("{}");
+      }
+      try
+      {
+         String input = action.getParamsJson() == null ? "{}" : action.getParamsJson();
+         return (truncate(tool.forLog(inputRedactor.redact(input, new HashSet<>())), 4000));
+      }
+      catch(RuntimeException unavailable)
+      {
+         return ("{}");
+      }
+   }
+
+
+
+   /*******************************************************************************
     ** Mark a claimed action EXECUTED or FAILED and write its tool-call log row.
     ** The row is written even when the mark fails. A confirmed write may have
     ** changed data, so a mark or a row that cannot be written is an ERROR in
@@ -1463,7 +1548,7 @@ public class ToolCallService
                .withUserId(userId)
                .withToolCallId(action.getToolCallId())
                .withToolName(action.getToolName())
-               .withInputJson(truncate(inputRedactor.redact(action.getParamsJson() == null ? "{}" : action.getParamsJson(), new HashSet<>()), 4000))
+               .withInputJson(pendingInputForLog(action))
                .withOutcome(outcomeName(result))
                .withPermissionCheck(result.getPermissionCheck())
                .withTableName(action.getTableName())

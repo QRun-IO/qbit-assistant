@@ -33,6 +33,30 @@ import static org.assertj.core.api.Assertions.assertThat;
 class TurnStreamsTest
 {
    /*******************************************************************************
+    ** Both readers see the same sequence. The reconnect starts after event one
+    ** and must not change the original connection's card.
+    *******************************************************************************/
+   @Test
+   void reconnectFiltersOnlyItsOwnCopy() throws Exception
+   {
+      TurnEventLog log = new TurnEventLog();
+      log.append(TurnEvent.MESSAGE_START, Map.of("turnId", 7));
+      log.append(TurnEvent.TOOL_RESULT, Map.of("summary", "Original"));
+      log.append(TurnEvent.MESSAGE_END, Map.of("status", "COMPLETE"));
+
+      var reconnect = new ByteArrayOutputStream();
+      TurnStreams.writeLive(reconnect, log, 1, event -> event.isTerminal() ? event
+         : new TurnEvent(event.getSeq(), event.getType(), Map.of("summary", "Filtered")));
+      assertThat(reconnect.toString(StandardCharsets.UTF_8)).contains("id: 2", "Filtered", "id: 3", "COMPLETE").doesNotContain("Original", "message.start");
+
+      var live = new ByteArrayOutputStream();
+      TurnStreams.writeLive(live, log, 0);
+      assertThat(live.toString(StandardCharsets.UTF_8)).contains("message.start", "Original", "COMPLETE").doesNotContain("Filtered");
+   }
+
+
+
+   /*******************************************************************************
     ** Reproduce the poll/close boundary without relying on thread timing.
     *******************************************************************************/
    @Test

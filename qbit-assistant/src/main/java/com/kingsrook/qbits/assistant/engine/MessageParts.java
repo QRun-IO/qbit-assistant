@@ -308,7 +308,8 @@ public class MessageParts
          if("tool".equals(part.get("type")))
          {
             String name = String.valueOf(part.get("name"));
-            if(ExtensionHistory.owns(config, name))
+            if(ExtensionHistory.owns(config, name) || (part.get("render") instanceof Map<?, ?> render
+               && "pending_action".equals(render.get("type")) && !canReplayChanges(config, name)))
             {
                builder.append("[earlier step ").append(name).append(" (").append(part.get("outcome")).append(")]\n");
                continue;
@@ -344,18 +345,58 @@ public class MessageParts
    public List<Map<String, Object>> forDisplay(AssistantQBitConfig config)
    {
       var displayed = list();
-      for(var part : displayed)
+      displayed.replaceAll(part -> "tool".equals(part.get("type")) ? replayTool(config, part) : part);
+      return (displayed);
+   }
+
+
+
+   /*******************************************************************************
+    ** Unknown owners include extensions removed since the message was stored.
+    ** Keep only their summary. An installed extension controls its own previews.
+    *******************************************************************************/
+   private static boolean canReplayChanges(AssistantQBitConfig config, String name)
+   {
+      if(config == null)
       {
-         if("tool".equals(part.get("type")) && part.get("name") instanceof String name
-            && part.get("render") instanceof Map<?, ?> render && "pending_action".equals(render.get("type"))
-            && config.getToolFamilies().stream().anyMatch(family -> family instanceof ExtensionToolFamily extension && extension.requiresLiveReview(name)))
+         return (false);
+      }
+      for(var family : config.getToolFamilies())
+      {
+         if(family instanceof ExtensionToolFamily extension && extension.ownsWrite(name))
          {
-            var safe = new LinkedHashMap<Object, Object>(render);
-            safe.put("changes", List.of());
-            part.put("render", safe);
+            return (!extension.requiresLiveReview(name));
          }
       }
-      return (displayed);
+      var runtime = config.getRuntime();
+      return (runtime != null && runtime.getToolCalls().hasProposalTool(name));
+   }
+
+
+
+   /*******************************************************************************
+    ** Apply the registered owner's review policy to both tool parts and tool.result
+    ** events. Never modify the original render being streamed to the proposer.
+    *******************************************************************************/
+   static Map<String, Object> replayTool(AssistantQBitConfig config, Map<String, Object> part)
+   {
+      if(part.get("render") instanceof Map<?, ?> render && "pending_action".equals(render.get("type"))
+         && !(part.get("name") instanceof String name && canReplayChanges(config, name)))
+      {
+         var safe = new LinkedHashMap<String, Object>();
+         for(String key : List.of("type", "actionId", "actionKind", "toolName", "tableName", "tableLabel", "summary"))
+         {
+            if(render.containsKey(key))
+            {
+               safe.put(key, render.get(key));
+            }
+         }
+         safe.put("changes", List.of());
+         var copy = new LinkedHashMap<>(part);
+         copy.put("render", safe);
+         return (copy);
+      }
+      return (part);
    }
 
 

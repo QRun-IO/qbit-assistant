@@ -33,7 +33,12 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.kingsrook.qbits.assistant.engine.MessageParts;
+import com.kingsrook.qbits.assistant.engine.TurnEvent;
+import com.kingsrook.qbits.assistant.model.AssistantMessage;
+import com.kingsrook.qbits.assistant.model.AssistantPendingAction;
 import com.kingsrook.qbits.assistant.model.AssistantPolicy;
+import com.kingsrook.qbits.assistant.model.AssistantTurn;
 import com.kingsrook.qbits.assistant.persistence.AssistantStore;
 import com.kingsrook.qbits.assistant.spi.ModelPart;
 import com.kingsrook.qbits.assistant.spi.ModelResponse;
@@ -113,6 +118,73 @@ class AssistantRouteProviderTest extends BaseAssistantTest
    {
       return (JsonUtils.toObject(response.body(), new TypeReference<Map<String, Object>>() {}));
    }
+
+
+
+   /*******************************************************************************
+    ** A host may load its old messages after removing an optional QBit. A legacy
+    ** card's compatibility verb does not make it a built-in record update.
+    *******************************************************************************/
+   @Test
+   void removedProposalOwnerCannotReplayItsOldReview() throws Exception
+   {
+      int conversation = (Integer) json(send("POST", "/conversations", EDITOR, "{}")).get("id");
+      int turn;
+      QContext.init(qInstance, AssistantTestFixture.ownerSession(EDITOR, config));
+      try
+      {
+         AssistantStore store = config.getRuntime().getStore();
+         var prompt = store.insert(new AssistantMessage().withUserId(EDITOR).withConversationId(conversation)
+            .withSeq(1).withRole("USER").withStatus("COMPLETE").withPartsJson(new MessageParts().addText("Earlier request").toJson()));
+         turn = store.insert(new AssistantTurn().withUserId(EDITOR).withConversationId(conversation)
+            .withUserMessageId(prompt.getId()).withStatus("COMPLETE")).getId();
+         store.insert(new AssistantPendingAction().withConversationId(conversation).withTurnId(turn).withUserId(EDITOR)
+            .withStatus(AssistantPendingAction.STATUS_EXECUTED).withToolName("removed_write").withSummary("Removed decision").withResultSummary("Removed result"));
+         store.insert(new AssistantPendingAction().withConversationId(conversation).withTurnId(turn).withUserId(EDITOR)
+            .withStatus(AssistantPendingAction.STATUS_EXECUTED).withToolName("update_record").withSummary("Registered decision"));
+         Map<String, Object> old = Map.of("type", "pending_action", "actionId", 19, "summary", "Old proposal",
+            "actionKind", "removed_write", "toolName", "update_record", "changes", List.of(Map.of("value", "Old private review")));
+         Map<String, Object> normal = Map.of("type", "pending_action", "actionId", 20, "summary", "Existing proposal",
+            "actionKind", "record_update", "toolName", "update_record", "changes", List.of(Map.of("value", "Registered review")));
+         var parts = new MessageParts().addTool("old", "removed_write", "Removed label", "OK", old)
+            .addTool("current", "update_record", "Current", "OK", normal);
+         store.insert(new AssistantMessage().withUserId(EDITOR).withConversationId(conversation).withTurnId(turn)
+            .withSeq(2).withRole("ASSISTANT").withStatus("COMPLETE").withPartsJson(parts.toJson()));
+         store.insertEvent(turn, EDITOR, 1, TurnEvent.TOOL_RESULT, new TurnEvent(1, TurnEvent.TOOL_RESULT, parts.list().getFirst()).toJson());
+         store.insertEvent(turn, EDITOR, 2, TurnEvent.TOOL_RESULT, new TurnEvent(2, TurnEvent.TOOL_RESULT, parts.list().getLast()).toJson());
+         store.insertEvent(turn, EDITOR, 3, TurnEvent.MESSAGE_END, new TurnEvent(3, TurnEvent.MESSAGE_END, Map.of("status", "COMPLETE")).toJson());
+      }
+      finally
+      {
+         QContext.clear();
+      }
+
+      var transcript = send("GET", "/conversations/" + conversation, EDITOR, null);
+      var replay = send("GET", "/turns/" + turn + "/events", EDITOR, null);
+      for(var response : List.of(transcript, replay))
+      {
+         assertThat(response.statusCode()).isEqualTo(200);
+         assertThat(response.body()).contains("Old proposal", "\"actionId\":19", "Registered review");
+      }
+      assertThat(List.of(transcript.body().contains("Old private review"), replay.body().contains("Old private review")))
+         .as("private review in conversation and replay").containsExactly(false, false);
+
+      provider.thenText("Here is the outcome.");
+      var answer = send("POST", "/conversations/" + conversation + "/turns", EDITOR, "{\"text\":\"What happened?\"}");
+      assertThat(answer.statusCode()).isEqualTo(200);
+      assertThat(provider.getRequests()).hasSize(1);
+      var context = new StringBuilder();
+      for(var message : provider.getRequests().getFirst().getMessages())
+      {
+         for(ModelPart part : message.getParts())
+         {
+            context.append(part.getText()).append("\n");
+         }
+      }
+      assertThat(context.toString()).contains("Earlier request", "Registered decision", "What happened?")
+         .doesNotContain("Removed decision", "Removed result", "Removed label", "Old private review");
+   }
+
 
 
 
@@ -294,6 +366,45 @@ class AssistantRouteProviderTest extends BaseAssistantTest
 
       assertThat(send("DELETE", "/conversations/" + id, EDITOR, null).statusCode()).isEqualTo(204);
       assertThat(send("GET", "/conversations/" + id, EDITOR, null).statusCode()).isEqualTo(404);
+   }
+
+
+
+   /*******************************************************************************
+    ** A resumed reader must get the same suffix even after the live stream closes.
+    *******************************************************************************/
+   @Test
+   void replayResumesAtTheOriginalTextDelta() throws Exception
+   {
+      String before = "I will count the posts.";
+      String after  = "There are four published posts. " + "A longer explanation. ".repeat(12);
+      provider.thenToolUses(before, List.<Object[]>of(new Object[] { "count_records", input("table", "blog_post") }))
+         .thenText(after);
+
+      Integer id = (Integer) json(send("POST", "/conversations", EDITOR, "{}")).get("id");
+      HttpRequest submit = HttpRequest.newBuilder(URI.create(base + "/conversations/" + id + "/turns"))
+         .header("Cookie", "sessionId=" + EDITOR).header("Content-Type", "application/json")
+         .POST(HttpRequest.BodyPublishers.ofString("{\"text\":\"Count the posts.\"}")).build();
+      List<Frame> live = frames(client.send(submit, HttpResponse.BodyHandlers.ofInputStream()).body()).stream()
+         .filter(frame -> !"ping".equals(frame.event())).toList();
+      Object turnId = live.getFirst().data().get("turnId");
+      Frame result = live.stream().filter(frame -> "tool.result".equals(frame.event())).findFirst().orElseThrow();
+      List<Frame> deltas = live.stream().filter(frame -> "text.delta".equals(frame.event())).toList();
+      List<Frame> answer = deltas.stream().filter(frame -> Integer.parseInt(frame.id()) > Integer.parseInt(result.id())).toList();
+      assertThat(answer).hasSizeGreaterThan(1);
+      assertThat(deltas.stream().map(frame -> (String) frame.data().get("text")).reduce("", String::concat)).isEqualTo(before + after);
+
+      for(String cursor : List.of(result.id(), answer.getFirst().id(), "0"))
+      {
+         HttpRequest request = HttpRequest.newBuilder(URI.create(base + "/turns/" + turnId + "/events?after=" + cursor))
+            .header("Cookie", "sessionId=" + EDITOR).GET().build();
+         List<Frame> replay = frames(client.send(request, HttpResponse.BodyHandlers.ofInputStream()).body());
+         assertThat(replay).extracting(Frame::id, Frame::event).containsExactlyElementsOf(
+            live.stream().filter(frame -> Integer.parseInt(frame.id()) > Integer.parseInt(cursor))
+               .map(frame -> org.assertj.core.groups.Tuple.tuple(frame.id(), frame.event())).toList());
+         assertThat(replay.stream().filter(frame -> "text.delta".equals(frame.event())).toList())
+            .containsExactlyElementsOf(deltas.stream().filter(frame -> Integer.parseInt(frame.id()) > Integer.parseInt(cursor)).toList());
+      }
    }
 
 

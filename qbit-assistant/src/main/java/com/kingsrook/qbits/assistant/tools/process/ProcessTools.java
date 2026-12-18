@@ -45,6 +45,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import com.kingsrook.qbits.assistant.access.DataAccessService;
+import com.kingsrook.qbits.assistant.api.extension.ProcessApprovalVersion;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
 import com.kingsrook.qbits.assistant.tools.TablePermissions;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
@@ -280,6 +281,7 @@ public class ProcessTools
       private final String  id = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
       private final String  userId;
       private final String  processName;
+      private final String  revision;
       private final String  label;
       private final Instant since;
 
@@ -331,10 +333,11 @@ public class ProcessTools
       /*******************************************************************************
        **
        *******************************************************************************/
-      private Run(String userId, String processName, String label, Instant since)
+      private Run(String userId, String processName, String label, String revision, Instant since)
       {
          this.userId = userId;
          this.processName = processName;
+         this.revision = revision;
          this.label = label;
          this.since = since;
       }
@@ -849,6 +852,7 @@ public class ProcessTools
       {
          return (null);
       }
+      String              revision  = revisionOf(qInstance.getProcess(name));
       Map<String, Object> described = personsProcess(call, name);
       if(described == null || !drivable(call.result, name, label(described, name)))
       {
@@ -1032,6 +1036,7 @@ public class ProcessTools
       Map<String, Object> plan = new LinkedHashMap<>();
       plan.put("process", name);
       plan.put("label", label);
+      bindRevision(call, plan, card, name, revision);
       plan.put("values", values);
       if(selection != null)
       {
@@ -1196,6 +1201,7 @@ public class ProcessTools
       Map<String, Object> plan = new LinkedHashMap<>();
       plan.put("process", run.processName);
       plan.put("label", run.label);
+      bindRevision(call, plan, card, run.processName, run.revision);
       plan.put("resume", run.id);
       plan.put("step", stepName);
       plan.put("version", version);
@@ -1416,6 +1422,47 @@ public class ProcessTools
 
 
    /*******************************************************************************
+    ** A dynamic host can replace a process without changing its name or inputs.
+    *******************************************************************************/
+   private static String revisionOf(QProcessMetaData process)
+   {
+      ProcessApprovalVersion binding = ProcessApprovalVersion.from(process);
+      return (binding == null ? null : binding.revision());
+   }
+
+
+
+   /*******************************************************************************
+    ** Check again after assembling the card. A publication during metadata or
+    ** record lookup must not attach a new revision to an older description.
+    *******************************************************************************/
+   private void bindRevision(Call call, Map<String, Object> plan, List<Map<String, Object>> card, String name, String revision) throws AiToolException
+   {
+      requireRevision(call, qInstance.getProcess(name), revision);
+      if(revision != null)
+      {
+         plan.put("processRevision", revision);
+         card.add(1, line("processRevision", "Published revision", revision));
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** Old cards without a revision are valid only for unversioned processes.
+    *******************************************************************************/
+   private static void requireRevision(Call call, QProcessMetaData process, Object expected) throws AiToolException
+   {
+      if(process == null || !Objects.equals(expected, revisionOf(process)))
+      {
+         call.result.withPermissionCheck(CHECK_STALE);
+         throw (AiToolException.invalidInput("The published process changed. This card cannot run. Review the current process and propose a new run."));
+      }
+   }
+
+
+
+   /*******************************************************************************
     ** Start a confirmed run through the process's own init, as the person, and
     ** take it as far as their card covers. The run is over the records the
     ** card counted, as they were: each of them is read again, as the person,
@@ -1429,6 +1476,7 @@ public class ProcessTools
       {
          throw (AiToolException.invalidInput("This run was proposed by an earlier version of the assistant, whose card showed less; nothing ran. Propose it again."));
       }
+      requireRevision(call, process, plan.get("processRevision"));
       guard(process, map(plan.get("values")));
       Map<String, Object> values = processValues(process, map(plan.get("values")));
       String              table  = string(plan.get("table"));
@@ -1460,7 +1508,22 @@ public class ProcessTools
          }
       }
 
-      UiApiCall init = new UiApiCall("POST", INIT_PATH).withPathParam("processName", name).withFormParam("values", JsonUtils.toJson(values)).withFormParam("stepTimeoutMillis", stepTimeout());
+      /////////////////////////////////////////////////////////////////////////
+      // The dispatch may reach a newer graph. Send the approved revision in //
+      // a reserved init value only, separate from the person's form values. //
+      /////////////////////////////////////////////////////////////////////////
+      Map<String, Object>    initial = new LinkedHashMap<>(values);
+      ProcessApprovalVersion binding = ProcessApprovalVersion.from(process);
+      requireRevision(call, qInstance.getProcess(name), plan.get("processRevision"));
+      if(binding != null)
+      {
+         if(initial.containsKey(binding.initValue()))
+         {
+            throw (AiToolException.invalidInput("The process uses a reserved input. Ask the application owner to review its configuration."));
+         }
+         initial.put(binding.initValue(), binding.revision());
+      }
+      UiApiCall init = new UiApiCall("POST", INIT_PATH).withPathParam("processName", name).withFormParam("values", JsonUtils.toJson(initial)).withFormParam("stepTimeoutMillis", stepTimeout());
       if(!ids.isEmpty())
       {
          init.withFormParam("recordsParam", "recordIds").withFormParam("recordIds", String.join(",", ids));
@@ -1470,7 +1533,7 @@ public class ProcessTools
       {
          return;
       }
-      Run run = new Run(userId, name, label, Instant.now());
+      Run run = new Run(userId, name, label, revisionOf(process), Instant.now());
       synchronized(run)
       {
          run.values = new LinkedHashMap<>(values);
@@ -1496,6 +1559,8 @@ public class ProcessTools
       QProcessMetaData process = qInstance.getProcess(name);
       synchronized(run)
       {
+         requireRevision(call, process, plan.get("processRevision"));
+         requireRevision(call, process, run.revision);
          if(!run.processName.equals(name) || run.state == State.RUNNING || !Objects.equals(run.step, step) || run.cannotShow != null
             || !Objects.equals(ValueUtils.getValueAsInteger(plan.get("version")), run.version))
          {

@@ -27,6 +27,7 @@ import com.kingsrook.qbits.assistant.spi.ModelRequest;
 import com.kingsrook.qbits.assistant.spi.ModelResponse;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
 import com.kingsrook.qbits.assistant.tools.registry.ExtensionToolFamily;
+import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
 import com.kingsrook.qqq.backend.core.model.session.QSession;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -143,7 +144,7 @@ class ExtensionRepliesTest
       var replies = replies();
       String example = "Here is an example.\n```xml\n" + PRINTED + "\n```";
       stream(replies, example);
-      replies.completed("example_check", false);
+      replies.completed("example_check", AiToolOutcome.OK, false);
       stream(replies, "Please confirm your preferred date.");
       assertThat(shown.toString()).isEqualTo(example + "Please confirm your preferred date.");
       assertThat(replies.notice()).contains("Preview only");
@@ -166,7 +167,7 @@ class ExtensionRepliesTest
       assertThat(hidden.retry(request)).isFalse();
       request.withTools(List.of(new ModelToolDefinition().withName("example_publish")));
       var attempted = replies();
-      attempted.completed("example_publish", false);
+      attempted.completed("example_publish", AiToolOutcome.DENIED, false);
       stream(attempted, "Access denied.");
       assertThat(attempted.retry(request)).isFalse();
       shown.setLength(0);
@@ -189,6 +190,36 @@ class ExtensionRepliesTest
 
 
    /*******************************************************************************
+    ** A failed preview or proposal must not turn an earlier success into a write reminder.
+    ** A later successful correction can still produce its own review.
+    *******************************************************************************/
+   @Test
+   void failedCallsDoNotInviteAWriteFromAnEarlierPreview()
+   {
+      request.withMessages(List.of(ModelMessage.user("Save a draft.")));
+      for(var outcome : List.of(AiToolOutcome.DENIED, AiToolOutcome.INVALID_INPUT, AiToolOutcome.NOT_FOUND, AiToolOutcome.ERROR))
+      {
+         for(String name : List.of("example_check", "example_save"))
+         {
+            var result = replies();
+            result.completed("example_check", AiToolOutcome.OK, false);
+            result.completed(name, outcome, false);
+            stream(result, "Check the requested change.");
+            assertThat(result.retry(request)).isFalse();
+            assertThat(result.notice()).isNull();
+         }
+      }
+
+      var corrected = replies();
+      corrected.completed("example_check", AiToolOutcome.INVALID_INPUT, false);
+      corrected.completed("example_check", AiToolOutcome.OK, false);
+      stream(corrected, "The corrected preview is ready.");
+      assertThat(corrected.retry(request)).isTrue();
+   }
+
+
+
+   /*******************************************************************************
     ** A read-only policy or a missing family must not suggest a write.
     *******************************************************************************/
    @Test
@@ -196,7 +227,7 @@ class ExtensionRepliesTest
    {
       request.withTools(List.of(request.getTools().getFirst()));
       var replies = replies();
-      replies.completed("example_check", false);
+      replies.completed("example_check", AiToolOutcome.OK, false);
       stream(replies, "Please confirm the draft.");
       assertThat(replies.retry(request)).isFalse();
       assertThat(replies.notice()).isNull();
@@ -219,7 +250,7 @@ class ExtensionRepliesTest
       request.withMessages(List.of(ModelMessage.user("Propose saving the draft for my confirmation. Do not publish."),
          ModelMessage.assistant("Previous answer"), ModelMessage.user("Preview only. Do not save a draft.")));
       var preview = replies();
-      preview.completed("example_check", false);
+      preview.completed("example_check", AiToolOutcome.OK, false);
       stream(preview, question);
       assertThat(preview.retry(request)).isFalse();
       assertThat(shown.toString()).isEqualTo(question);
@@ -227,7 +258,7 @@ class ExtensionRepliesTest
       shown.setLength(0);
       request.withMessages(List.of(ModelMessage.user("Change the formula. Propose saving the draft for my confirmation. Do not publish.")));
       var requested = replies();
-      requested.completed("example_check", false);
+      requested.completed("example_check", AiToolOutcome.OK, false);
       stream(requested, question);
       assertThat(requested.retry(request)).isTrue();
       assertThat(request.getMessages().getLast().getParts().getLast().getText()).contains("example_save", "Do not publish");
@@ -239,7 +270,7 @@ class ExtensionRepliesTest
 
       // A preview description can also end the turn without ever proposing the requested draft.
       var description = replies();
-      description.completed("example_check", false);
+      description.completed("example_check", AiToolOutcome.OK, false);
       stream(description, "The new calculation is visible in the preview.");
       assertThat(description.retry(request)).isTrue();
    }
@@ -253,15 +284,15 @@ class ExtensionRepliesTest
    void onlyOneReviewCorrectionAndNoRetryAfterRealProposal()
    {
       var replies = replies();
-      replies.completed("example_check", false);
+      replies.completed("example_check", AiToolOutcome.OK, false);
       stream(replies, "Please confirm the draft.");
       assertThat(replies.retry(request)).isTrue();
       stream(replies, "I have saved the draft.");
       assertThat(replies.retry(request)).isFalse();
       assertThat(shown).isEmpty();
       var next = replies();
-      next.completed("example_check", false);
-      next.completed("example_save", true);
+      next.completed("example_check", AiToolOutcome.OK, false);
+      next.completed("example_save", AiToolOutcome.OK, true);
       stream(next, "Please confirm the draft.");
       assertThat(next.notice()).isNull();
       stream(next, PRINTED);

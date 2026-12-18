@@ -1,8 +1,16 @@
 # QBit Assistant
 
-An in-app AI assistant for any QQQ application. The user asks a question in a chat panel in the Next UI. The assistant reads the application's data **with exactly that user's permissions**, answers with numbers taken from the data, and links to the records and lists it used. This first version only reads data and opens screens. It cannot change anything.
+An in-app AI assistant for QQQ applications. A signed-in person can ask about permitted data and open the records and lists behind an answer. Installed tool families can also propose changes. The Assistant presents a review card and rechecks access before an approved operation runs.
 
 Design spec: `QRun-IO/qqq` `docs/specs/2026-10-11-qqq-assistant-qbit-design.md`.
+
+**Tier** Product. This project targets the [KofTwentyTwo standards](https://git.kof22.com/KofTwentyTwo/standards/src/commit/9816209d92bb63da8b9916d691374a47e02d5d4f) at revision `9816209d`. Adoption is in progress. See [Security](SECURITY.md) and [Contributing](CONTRIBUTING.md).
+
+## Use the Assistant in a QQQ application
+
+Start with [installation](#install) and configure the provider, model routing, budgets and user permissions for the instance. Keep keys in the provider's approved environment. Ask “Which deliveries arrived today?” on a permitted table. Check the returned links using the same account.
+
+If the host includes Studio, ask “Show me a design for deliveries and their pallets before saving.” Inspect the relationship and indexes. A design preview is temporary. Confirm only the change described on the card. Inspect the resulting revision before asking to publish it. The available tools depend on the installed host, exposure settings and effective permissions.
 
 ## Modules
 
@@ -376,6 +384,31 @@ The assistant may read what the signed-in person may read, and propose any chang
 `READ_WRITE` grants nothing. The write tools (`create_record`, `update_record`, `delete_record`, and the save tools of the optional extensions) are offered to a person only when the UI API says that person may create, edit or delete records of some table; a person who may only read is not offered them. A change is only ever proposed: the person confirms it on a card, it then runs as that person, and a change they may not make is refused with the status and message the screen gives. The **Data access** card on the Overview shows, for the person looking, the access of every table and what decided it.
 
 To keep the assistant read-only, or to open only some tables, say so in code (`withDefaultTableAccess(DataAccessMode.READ)`, then `withTableAccess("orders", DataAccessMode.READ_WRITE)`); see [UPGRADE.md](UPGRADE.md).
+
+### My Dashboards
+
+Install QBit Dashboards with the draft composition actions on the same QInstance. Register the dashboard sources before producing Assistant. Opt in to each table, report view, saved report and registered API the assistant may use. You can omit any source type. For a reports-only application, use an empty table set.
+
+```java
+assistantConfig.withToolFamily(new DashboardToolFamily(Set.of("orders"))
+   .withReport("dispatch", "byStatus")
+   .withSavedReport(7)
+   .withApi("exceptions"));
+```
+
+Import `com.kingsrook.qbits.assistant.tools.DashboardToolFamily`. The host application supplies both QBits. The tool family calls the registered dashboard workspace using the person's own UI API credentials. Omitting the family leaves these tools out of the registry.
+
+| Tool | What the person can do |
+|---|---|
+| `list_dashboards` | Find owned and shared dashboards. Use a name search to narrow a long list. |
+| `inspect_dashboard` | See the accessible revision, supported widgets and editable widget IDs. |
+| `list_dashboard_sources` | Find authorized registered sources by name or ID. Continue with the returned offset. |
+| `describe_dashboard_source` | Check which registered fields and types can be used. |
+| `save_dashboard` | Review one proposed draft. Create, rename, add, edit, reorder or remove widgets in a single revision. |
+
+For example, ask “Create a dashboard for orders placed this week. Show the orders table, use the Dispatch report for counts by status, and list exceptions from the registered Exceptions API.” Approve the exact source IDs registered in the dashboard gallery. Named report inputs and the API operation, permissions and output projection belong to the host application. For weekly filters use a typed date or timestamp on each source. The assistant should ask for clarification when the application has multiple dates or no clear exception rule. A week runs from local Monday midnight to the next Monday midnight. The saved period moves as the calendar changes.
+
+The caller needs `dashboards.read`, access to the registered sources and their fields, and `dashboards.create` for a new draft or editing rights for the existing dashboard. Assistant policy must allow the tools, the `myDashboard` table and the applicable dashboard processes. A table or saved report needs read access to its underlying table. Named report views need report execution access and registered APIs require the host's approved read permission. The family cannot supply report inputs, a URL, credentials or headers. The assistant does not write order records. The family returns design metadata without raw results, saved queries, grants or tokens. A confirmed edit checks the current policy, permissions and revision again. Reinspect after a conflict. A new dashboard is private. Editors can see a shared draft, and viewers keep seeing the previous publication. Use My Dashboards for publication, sharing, dashboard deletion and other gallery providers.
 
 ### What the assistant may do with a process
 

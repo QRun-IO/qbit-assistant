@@ -124,7 +124,46 @@ class ExtensionHistoryTest
       var parts = MessageParts.fromJson(new MessageParts().addTool("id", "example_write", "Example", "OK", render).toJson());
       assertThat(parts.forDisplay(config).toString()).contains("Save", "actionId=9", "changes=[]").doesNotContain("Private source");
       assertThat(parts.list().toString()).contains("Private source");
+
+      var event = new TurnEvent(17, TurnEvent.TOOL_RESULT, Map.of("name", "example_write", "render", render));
+      var replay = event.forReplay(config);
+      assertThat(replay.getSeq()).isEqualTo(17);
+      assertThat(replay.toSseFrame()).contains("event: tool.result", "\"actionId\":9", "Save", "\"changes\":[]").doesNotContain("Private source");
+      assertThat(event.toSseFrame()).contains("Private source");
+      assertThat(TurnEvent.fromJson(17, TurnEvent.TOOL_RESULT, event.toJson()).forReplay(config).toJson()).isEqualTo(replay.toJson());
+      var other = new TurnEvent(18, TurnEvent.TOOL_RESULT, Map.of("name", "other_write", "render", render));
+      assertThat(other.forReplay(config)).isSameAs(other);
+      var end = new TurnEvent(19, TurnEvent.MESSAGE_END, Map.of("status", "COMPLETE"));
+      assertThat(end.forReplay(config)).isSameAs(end);
       assertThat(new MessageParts().addTool("id", "other_write", "Other", "OK", render).forDisplay(config).toString()).contains("Private source");
+   }
+
+
+
+   /*******************************************************************************
+    ** The owner is unavailable before registration, after uninstall, or when a
+    ** tool with the old name is now read-only. Only the original stream retains
+    ** the original render. Unknown legacy detail fields also stay out of history.
+    *******************************************************************************/
+   @Test
+   void unavailableToolsKeepOnlyTheSummaryAndCardIdentity()
+   {
+      var family = new ExtensionToolFamily(reader -> List.of(new Tool("previous_write", false)));
+      family.tools(null);
+      var config = new AssistantQBitConfig().withToolFamily(family);
+      var render = Map.<String, Object>of("type", "pending_action", "actionId", 7, "summary", "Summary", "toolName", "update_record",
+         "actionKind", "previous_write", "changes", List.of(Map.of("value", "Private")), "before", List.of("Private"), "extra", "Private");
+      var parts = new MessageParts().addTool("id", "previous_write", "Old label", "OK", render);
+      assertThat(parts.toolSummaries(config)).doesNotContain("Old label");
+      for(var host : List.of(new AssistantQBitConfig(), config))
+      {
+         assertThat(parts.forDisplay(host).toString()).contains("actionId=7", "previous_write", "Summary", "changes=[]")
+            .doesNotContain("Private", "before=", "extra=");
+      }
+      var unnamed = new TurnEvent(8, TurnEvent.TOOL_RESULT, Map.of("render", render));
+      assertThat(unnamed.forReplay(config).toSseFrame()).contains("Summary").doesNotContain("Private");
+      assertThat(parts.forDisplay(null).toString()).doesNotContain("Private");
+      assertThat(parts.toJson()).contains("Private");
    }
 
 

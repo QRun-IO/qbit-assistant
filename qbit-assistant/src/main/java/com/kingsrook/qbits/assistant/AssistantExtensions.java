@@ -132,6 +132,17 @@ public final class AssistantExtensions implements ExtensionHost
     ** Policy is always read fresh at a decision.
     *******************************************************************************/
    @Override
+   public boolean allowsRecordCreation(String table, List<String> fields) throws QException
+   {
+      return (available(QContext.getQSession()) && allows("create_record")
+         && runtime.getDataAccessService().allowsRecordCreation(table, fields));
+   }
+
+
+   /*******************************************************************************
+    ** Read the current kill switch and tool policy.
+    *******************************************************************************/
+   @Override
    public boolean allows(String name) throws QException
    {
       if(closed || runtime == null || runtime != config.getRuntime())
@@ -207,7 +218,7 @@ public final class AssistantExtensions implements ExtensionHost
       var api = api();
       try
       {
-         var action = api.getAction(id);
+         var action = api.actionState(id);
          if("PENDING".equals(action.get("status")) && action.get("toolName") instanceof String tool
             && tool.equals(action.get("actionKind")) && family.ownsWrite(tool) && allows(tool))
          {

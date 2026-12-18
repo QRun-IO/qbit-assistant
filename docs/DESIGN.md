@@ -665,10 +665,16 @@ displayed, escaped, encoded and explicitly truncated variants.
 `AssistantStore` stages content in turn memory and writes placeholders until
 finalization, protecting backend writes and their audits. It redacts before truncation
 and encryption. This covers messages, tool/bulk logs, replay events, pending payloads
-and audit reasons; scheduled summaries derive from redacted messages. Model requests
-and live SSE remain unchanged under PHI routing. Persisted text deltas are joined
-before redaction, with the text in the first delta and remaining deltas empty;
-sequence numbers remain stable.
+and audit reasons. Scheduled summaries derive from redacted messages. Model requests
+and live SSE remain unchanged under PHI routing.
+
+For new turns, the redactor scans the combined reply across provider chunks and
+tool calls. A classified value becomes one token in the fragment where it starts.
+Later fragments omit the covered characters. Other text stays in its original
+event, so `GET /turns/{turnId}/events?after={seq}` returns the remaining answer
+after a disconnect. The same rule protects stored message parts. Event types and
+sequence numbers stay stable. Older turns with text consolidated into the first
+delta still replay as stored. Load the saved conversation for those older replies.
 
 Crashes or unfinished tools at timeout leave placeholders. Proposals remain
 non-executable (`PREPARING`) until finalization; redacted proposals are rejected and

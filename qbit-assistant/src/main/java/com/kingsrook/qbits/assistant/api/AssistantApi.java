@@ -747,9 +747,19 @@ public class AssistantApi
       List<AssistantTurnEvent> page = store.listEvents(userId, turnId, after, AssistantStore.EVENT_PAGE_SIZE);
       for(AssistantTurnEvent event : page)
       {
-         events.add(TurnEvent.fromJson(event.getSeq(), event.getEventType(), event.getDataJson()));
+         events.add(forReplay(TurnEvent.fromJson(event.getSeq(), event.getEventType(), event.getDataJson())));
       }
       return (new TurnEvents(null, events, !isRunning(turn), page.size() >= AssistantStore.EVENT_PAGE_SIZE));
+   }
+
+
+
+   /*******************************************************************************
+    ** Read a stored or running turn under the same policy as conversation history.
+    *******************************************************************************/
+   TurnEvent forReplay(TurnEvent event)
+   {
+      return (event.forReplay(config));
    }
 
 
@@ -1072,10 +1082,29 @@ public class AssistantApi
     ** The user's action state. Also used by extensions to recheck a proposal
     ** during a review. This path must never invoke a review callback.
     *******************************************************************************/
-   public Map<String, Object> getAction(Integer id) throws QException, AssistantApiException
+   public Map<String, Object> actionState(Integer id) throws QException, AssistantApiException
    {
       requireAccess();
       return (describe(expireIfDue(requireAction(id))));
+   }
+
+
+
+   /*******************************************************************************
+    ** Read a single card, including any review supplied by a registered tool.
+    *******************************************************************************/
+   public Map<String, Object> getAction(Integer id) throws QException, AssistantApiException
+   {
+      var card = actionState(id);
+      if(AssistantPendingAction.STATUS_PENDING.equals(card.get("status")) && card.get("toolName") instanceof String tool)
+      {
+         var changes = runtime.getToolCalls().review(person(), id, tool);
+         if(changes != null)
+         {
+            card.put("changes", changes);
+         }
+      }
+      return (card);
    }
 
 

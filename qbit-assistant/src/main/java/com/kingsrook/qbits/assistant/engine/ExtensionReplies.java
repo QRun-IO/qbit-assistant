@@ -28,6 +28,7 @@ import com.kingsrook.qbits.assistant.spi.ModelPart;
 import com.kingsrook.qbits.assistant.spi.ModelRequest;
 import com.kingsrook.qbits.assistant.spi.ModelResponse;
 import com.kingsrook.qbits.assistant.tools.registry.ExtensionToolFamily;
+import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
 
 
 /*******************************************************************************
@@ -100,10 +101,16 @@ final class ExtensionReplies
    /*******************************************************************************
     ** Only the turn engine can observe a completed step or a real pending card.
     *******************************************************************************/
-   void completed(String name, boolean card)
+   void completed(String name, AiToolOutcome outcome, boolean card)
    {
-      // Never retry after a real call, including a denial or a validation error.
+      // Every result proves a call was attempted. A failed step must never prompt
+      // a write based on an earlier preview or be counted as a confirmation card.
       publication = null;
+      if(!AiToolOutcome.OK.equals(outcome))
+      {
+         preview = null;
+         return;
+      }
       if(card)
       {
          proposed = true;

@@ -30,6 +30,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.RuntimeInternals;
 import com.kingsrook.qbits.assistant.access.DataAccessMode;
+import com.kingsrook.qbits.assistant.api.extension.ProcessApprovalVersion;
 import com.kingsrook.qbits.assistant.api.AssistantApi;
 import com.kingsrook.qbits.assistant.engine.BudgetService;
 import com.kingsrook.qbits.assistant.engine.MessageParts;
@@ -63,6 +64,8 @@ import com.kingsrook.qqq.backend.core.model.actions.tables.delete.DeleteInput;
 import com.kingsrook.qqq.backend.core.model.actions.tables.insert.InsertInput;
 import com.kingsrook.qqq.backend.core.model.actions.tables.query.QQueryFilter;
 import com.kingsrook.qqq.backend.core.model.data.QRecord;
+import com.kingsrook.qqq.backend.core.model.metadata.permissions.PermissionLevel;
+import com.kingsrook.qqq.backend.core.model.metadata.permissions.QPermissionRules;
 import com.kingsrook.qqq.backend.core.model.session.QSession;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -436,6 +439,36 @@ class ProcessToolsTest extends BaseAssistantTest
 
 
    /*******************************************************************************
+    ** Adding a binding invalidates legacy cards. Publication also invalidates
+    ** a continuation, even when the step name and values have not changed.
+    *******************************************************************************/
+   @Test
+   void confirmationsFollowThePublishedProcessRevision() throws Exception
+   {
+      var process = qInstance.getProcess("askLater");
+      var legacy = call(RUNNER, ProcessTools.RUN, input("process", "askLater"));
+      process.withSupplementalMetaData(new ProcessApprovalVersion("4", "expectedRevision"));
+      assertThat(api(RUNNER).confirmAction(legacy.extras().getPendingActionId()))
+         .containsEntry("status", AssistantPendingAction.STATUS_FAILED).containsEntry("outcome", "INVALID_INPUT");
+      assertThat(ProcessFixture.RAN).isEmpty();
+
+      var proposed = call(RUNNER, ProcessTools.RUN, input("process", "askLater"));
+      assertThat(lines(proposed)).contains("Published revision=4");
+      var stopped = json(String.valueOf(api(RUNNER).confirmAction(proposed.extras().getPendingActionId()).get("message")));
+      assertThat(stopped).containsEntry("status", "NEEDS_INPUT");
+      var resume = input("run", stopped.get("run"), "values", Map.of("reason", "Year end"));
+      var pending = call(RUNNER, ProcessTools.RUN, resume);
+      assertThat(lines(pending)).contains("Published revision=4");
+      process.withSupplementalMetaData(new ProcessApprovalVersion("5", "expectedRevision"));
+      assertThat(api(RUNNER).confirmAction(pending.extras().getPendingActionId()))
+         .containsEntry("status", AssistantPendingAction.STATUS_FAILED).containsEntry("outcome", "INVALID_INPUT");
+      assertThat(call(RUNNER, ProcessTools.RUN, resume).result().getOutcome()).isEqualTo(AiToolOutcome.INVALID_INPUT);
+      assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).containsExactly("prepare");
+   }
+
+
+
+   /*******************************************************************************
     ** A process over records: the card says how many records of which table,
     ** found as the person. The records are fixed then: a run proposed with a
     ** filter is over the records the filter found for the card, never over
@@ -547,6 +580,55 @@ class ProcessToolsTest extends BaseAssistantTest
       assertThat(status("5")).isEqualTo("ARCHIVED");
       assertThat(status("6")).isEqualTo("ARCHIVED");
       assertThat(status("1")).as("a record that was not on the card").isEqualTo("PUBLISHED");
+   }
+
+
+
+   /*******************************************************************************
+    ** Offering a process on a permitted table must not expose an operation
+    ** writing a second table whose owner disabled the Assistant channel.
+    *******************************************************************************/
+   @Test
+   void processDestinationsRespectDeniedChannels() throws Exception
+   {
+      var process = qInstance.getProcess("publishPosts");
+      process.withSupplementalMetaData(new ProcessApprovalVersion("8", "expectedRevision", Set.of("media")));
+      assertThat(names(call(RUNNER, ProcessTools.LIST, Map.of()))).contains("publishPosts");
+      qInstance.getTable("media").withPermissionRules(new QPermissionRules().withLevel(PermissionLevel.NOT_PROTECTED).withDeniedClients(Set.of("assistant")));
+      assertThat(names(call(RUNNER, ProcessTools.LIST, Map.of()))).doesNotContain("publishPosts");
+      var result = call(RUNNER, ProcessTools.RUN, input("process", "publishPosts", "recordIds", List.of("1")));
+      assertThat(result.result().getPermissionCheck()).isEqualTo("channel:assistant");
+      assertThat(ProcessFixture.RAN).isEmpty();
+   }
+
+
+
+   /*******************************************************************************
+    ** A sidebar action has no selection table. Its declared destinations must
+    ** still be writable at proposal and confirmation, including resumed runs.
+    *******************************************************************************/
+   @Test
+   void processDestinationsRespectTableRestrictions() throws Exception
+   {
+      var process = qInstance.getProcess("askLater");
+      assertThat(process.getTableName()).isNull();
+      assertThatThrownBy(() -> new ProcessApprovalVersion("4", "expectedRevision", Set.of(" "))).isInstanceOf(IllegalArgumentException.class);
+      process.withSupplementalMetaData(new ProcessApprovalVersion("4", "expectedRevision", Set.of("missingTarget")));
+      assertThat(names(call(RUNNER, ProcessTools.LIST, Map.of()))).doesNotContain("askLater");
+      var destinations = new LinkedHashSet<>(Set.of("blog_post"));
+      process.withSupplementalMetaData(new ProcessApprovalVersion("4", "expectedRevision", destinations));
+      destinations.clear();
+      var proposed = call(RUNNER, ProcessTools.RUN, input("process", "askLater"));
+      var stopped = json(String.valueOf(api(RUNNER).confirmAction(proposed.extras().getPendingActionId()).get("message")));
+      assertThat(stopped).containsEntry("status", "NEEDS_INPUT");
+      var resume = input("run", stopped.get("run"), "values", Map.of("reason", "Year end"));
+      var pending = call(RUNNER, ProcessTools.RUN, resume);
+      setAccess(AssistantDataAccess.TYPE_TABLE, "blog_post", DataAccessMode.READ);
+      assertThat(api(RUNNER).confirmAction(pending.extras().getPendingActionId()))
+         .containsEntry("status", AssistantPendingAction.STATUS_FAILED).containsEntry("outcome", "DENIED");
+      assertThat(names(call(RUNNER, ProcessTools.LIST, Map.of()))).doesNotContain("askLater");
+      assertThat(call(RUNNER, ProcessTools.RUN, input("process", "askLater")).result().getPermissionCheck()).isEqualTo("dataAccess:table:READ");
+      assertThat(ProcessFixture.RAN).extracting(ran -> ran.get("step")).containsExactly("prepare");
    }
 
 

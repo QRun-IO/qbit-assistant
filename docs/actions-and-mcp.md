@@ -446,6 +446,20 @@ code is right; the differences, each with its reason:
   to an administrator's narrowing row and to the person's own permission. The helper of 4.2 stays, as the
   way an application notices drift: a process that could be listed and is not, a listed process that is
   gone, and a reviewed file that is not the registered list.
+- **Bind approvals to mutable process definitions.** Before validating a replacement QQQ graph, attach
+  `process.withSupplementalMetaData(new ProcessApprovalVersion("17", "expectedRevision", Set.of("pallet")))` from
+  `com.kingsrook.qbits.assistant.api.extension`. Pick a non-secret revision that changes on publication
+  and reserve an init value name outside the user form. The Assistant shows the revision on the card and
+  checks it at confirmation and resume. The backend must compare the supplied value with its own published
+  revision before doing work, including when a replacement graph receives an in-flight init. For a process
+  that pauses, keep the revision in server-owned state and recheck it before applying changes. The binding
+  leaves the reviewed list, permission checks and record checks in force. Existing cards without a revision
+  require a new proposal once the binding is enabled.
+  Include every destination table the process may write. The Assistant checks the selection table
+  and these destinations against channel and table policy when offering a process and deciding a
+  pending run. For example, on a delivery action that adds a pallet, declaring the pallet table
+  prevents a run if the host has made that table read-only. The two-argument constructor declares
+  no additional destinations. A process must still enforce the user's own permissions.
 - **An input is only a field a screen asks a person for.** A screen's field whose name the process keeps
   for its own working is not an input through the assistant (`ProcessControlNames`): the inputs the
   process's backend steps declare, and a fixed set this QBit owns (the names QQQ's streamed and bulk
