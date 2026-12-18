@@ -209,7 +209,8 @@ class ToolCallArchitectureTest
    {
       noClasses().that().resideInAPackage(BASE).and().doNotHaveFullyQualifiedName(AssistantApi.class.getName())
          .should().callMethod(ToolCallService.class, "confirm", SignedInPerson.class, Integer.class)
-         .because("a pending action is confirmed by the person, through POST /actions/{id}/confirm")
+         .orShould().callMethod(ToolCallService.class, "review", SignedInPerson.class, Integer.class, String.class)
+         .because("only the authenticated action API may review or confirm a pending action")
          .check(classes);
    }
 

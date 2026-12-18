@@ -55,7 +55,7 @@ class ClarifyingRulesTest extends BaseAssistantTest
    {
       assertThat(SystemPrompt.SAFETY_RULES).contains("14. Ask before you guess.").contains("ask ONE short question that names the options you found, then stop and wait")
          .contains("more than one table").contains("more than one field").contains("a clock time with no time zone")
-         .contains("never ask about something a tool can tell you").contains("Never propose a change (create_record, update_record, delete_record, save_analysis) while such a question is open");
+         .contains("never ask about something a tool can tell you").contains("Never propose a change (create_record, update_record, delete_record, save_analysis, save_dashboard) while such a question is open");
 
       ModelRequest request = request(AssistantTestFixture.sessionFor(AssistantTestFixture.EDITOR));
       assertThat(request.getSystem().get(0).getText()).contains("14. Ask before you guess.");
