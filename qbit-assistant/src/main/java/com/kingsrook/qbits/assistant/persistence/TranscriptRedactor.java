@@ -586,6 +586,29 @@ public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
 
 
    /*******************************************************************************
+    ** Reserve a worker before starting asynchronous tool work. Each successful
+    ** reservation owns exactly one release, including when context setup fails.
+    ** A closed turn refuses new workers.
+    *******************************************************************************/
+   public synchronized Runnable reserveWorker()
+   {
+      if(!retainWorker())
+      {
+         return (null);
+      }
+      var released = new java.util.concurrent.atomic.AtomicBoolean();
+      return (() ->
+      {
+         if(released.compareAndSet(false, true))
+         {
+            releaseWorker();
+         }
+      });
+   }
+
+
+
+   /*******************************************************************************
     ** Release a completed worker.
     *******************************************************************************/
    public synchronized void releaseWorker()

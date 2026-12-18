@@ -481,16 +481,21 @@ class TranscriptRedactionTest extends BaseAssistantTest
       {
          redactor.attach();
          redactor.observe("patient", "diagnosis", 1, phi, phi);
-         assertThat(redactor.retainWorker()).isTrue();
+         Runnable first = redactor.reserveWorker();
+         Runnable second = redactor.reserveWorker();
+         assertThat(first).isNotNull();
+         assertThat(second).isNotNull();
          var action = store.insert(new AssistantPendingAction().withUserId(AssistantTestFixture.ADMIN)
             .withStatus(AssistantPendingAction.STATUS_PENDING).withParamsJson(JsonUtils.toJson(Map.of("diagnosis", phi))));
          assertThat(store.getPendingAction(AssistantTestFixture.ADMIN, action.getId()).getStatus()).isEqualTo("PREPARING");
          redactor.flush(store);
          assertThat(store.getPendingAction(AssistantTestFixture.ADMIN, action.getId()).getStatus()).isEqualTo(AssistantPendingAction.STATUS_REJECTED);
          redactor.close();
-         assertThat(redactor.retainWorker()).isFalse();
+         assertThat(redactor.reserveWorker()).isNull();
+         first.run();
+         first.run();
          assertThat(QLogger.redact(phi)).isEqualTo("changed:v1");
-         redactor.releaseWorker();
+         second.run();
          assertThat(QLogger.redact(phi)).isEqualTo(phi);
          scanStorage();
       }

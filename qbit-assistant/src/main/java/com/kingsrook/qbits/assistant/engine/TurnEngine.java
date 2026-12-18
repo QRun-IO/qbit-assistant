@@ -1246,13 +1246,14 @@ public class TurnEngine implements Runnable
             begun.set(index, 1);
             try
             {
-               if(!transcript.retainWorker())
+               Runnable release = transcript.reserveWorker();
+               if(release == null)
                {
                   return;
                }
-               transcript.attach();
                try
                {
+                  transcript.attach();
                   QContext.init(runtime.getQInstance(), session);
                   permits.acquire();
                   startedNanos.set(index, System.nanoTime());
@@ -1295,7 +1296,7 @@ public class TurnEngine implements Runnable
                }
                finally
                {
-                  transcript.releaseWorker();
+                  release.run();
                   TranscriptRedactor.detach();
                   QContext.clear();
                }

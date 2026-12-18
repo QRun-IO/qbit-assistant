@@ -17,13 +17,16 @@
 package com.kingsrook.qbits.assistant.provider.openai;
 
 
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.model.AssistantProvider;
 import com.kingsrook.qbits.assistant.spi.ModelProviderException;
@@ -32,6 +35,7 @@ import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -48,34 +52,68 @@ class OpenAiTlsTest
 
 
 
+   private static String testRoot;
+   private static SSLContext testServer;
+
+
+
    /*******************************************************************************
-    ** The public test root, never a real deployment CA.
+    ** The JDK issues a short-lived localhost certificate for this class only.
+    ** The signing key is kept in a separate temporary store from the server.
     *******************************************************************************/
-   private String pem() throws Exception
+   @BeforeAll
+   static void createIdentity(@TempDir Path directory) throws Exception
    {
-      try(InputStream input = getClass().getResourceAsStream("/tls/ca.pem"))
-      {
-         return (new String(input.readAllBytes(), StandardCharsets.US_ASCII));
-      }
+      String password = UUID.randomUUID().toString();
+      keytool(directory, password, "root", "-genkeypair", "-alias", "root", "-keyalg", "EC", "-groupname", "secp256r1",
+         "-dname", "CN=QBit TEST ONLY Root CA", "-ext", "bc:c=ca:true", "-ext", "ku:c=keyCertSign,cRLSign", "-validity", "2");
+      keytool(directory, password, "root", "-exportcert", "-alias", "root", "-rfc", "-file", "root.pem");
+      keytool(directory, password, "server", "-genkeypair", "-alias", "server", "-keyalg", "EC", "-groupname", "secp256r1",
+         "-dname", "CN=localhost", "-validity", "2");
+      keytool(directory, password, "server", "-certreq", "-alias", "server", "-file", "server.csr");
+      keytool(directory, password, "root", "-gencert", "-alias", "root", "-infile", "server.csr", "-outfile", "server.pem",
+         "-validity", "2", "-ext", "san=dns:localhost", "-ext", "eku=serverAuth", "-ext", "ku=digitalSignature");
+      keytool(directory, password, "server", "-importcert", "-alias", "root", "-file", "root.pem");
+      keytool(directory, password, "server", "-importcert", "-alias", "server", "-file", "server.pem");
+
+      testRoot = Files.readString(directory.resolve("root.pem"), StandardCharsets.US_ASCII);
+      KeyStore store = KeyStore.getInstance(directory.resolve("server.p12").toFile(), password.toCharArray());
+      KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+      keys.init(store, password.toCharArray());
+      testServer = SSLContext.getInstance("TLS");
+      testServer.init(keys.getKeyManagers(), null, null);
    }
 
 
 
    /*******************************************************************************
-    ** Leaf chain signed by the test root, valid for localhost but not its IP.
+    ** Give only the test subprocess the generated password. Keep it out of arguments and logs.
     *******************************************************************************/
-   private SSLContext serverContext() throws Exception
+   private static void keytool(Path directory, String password, String store, String... args) throws Exception
    {
-      KeyStore store = KeyStore.getInstance("PKCS12");
-      try(InputStream input = getClass().getResourceAsStream("/tls/server.p12"))
+      String name = System.getProperty("os.name").startsWith("Windows") ? "keytool.exe" : "keytool";
+      var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", name).toString()));
+      command.addAll(List.of(args));
+      command.addAll(List.of("-storetype", "PKCS12", "-keystore", store + ".p12", "-storepass:env", "TEST_STORE_PASSWORD"));
+      if("-importcert".equals(args[0]))
       {
-         store.load(input, "test-only".toCharArray());
+         command.add("-noprompt");
       }
-      KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-      keys.init(store, "test-only".toCharArray());
-      SSLContext context = SSLContext.getInstance("TLS");
-      context.init(keys.getKeyManagers(), null, null);
-      return (context);
+      var builder = new ProcessBuilder(command).directory(directory.toFile());
+      builder.environment().put("TEST_STORE_PASSWORD", password);
+      builder.redirectError(ProcessBuilder.Redirect.DISCARD);
+      builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+      Process process = builder.start();
+      try
+      {
+         process.getOutputStream().close();
+         assertThat(process.waitFor(30, TimeUnit.SECONDS)).as("keytool %s completed", args[0]).isTrue();
+         assertThat(process.exitValue()).as("keytool %s", args[0]).isZero();
+      }
+      finally
+      {
+         process.destroyForcibly();
+      }
    }
 
 
@@ -86,7 +124,7 @@ class OpenAiTlsTest
    @Test
    void untrustedCertificate() throws Exception
    {
-      try(MockOpenAiServer server = new MockOpenAiServer(serverContext()))
+      try(MockOpenAiServer server = new MockOpenAiServer(testServer))
       {
          ProviderSettings settings = OpenAiContractTest.settings(server, "OLLAMA");
          var type = new OpenAiCompatibleProviderType();
@@ -119,8 +157,8 @@ class OpenAiTlsTest
    @Test
    void trustedHealthDiscoveryChatAndHostnameCheck() throws Exception
    {
-      var config = new AssistantQBitConfig().withTrustedCaBundle("test-root", pem());
-      try(MockOpenAiServer server = new MockOpenAiServer(serverContext()))
+      var config = new AssistantQBitConfig().withTrustedCaBundle("test-root", testRoot);
+      try(MockOpenAiServer server = new MockOpenAiServer(testServer))
       {
          ProviderSettings settings = OpenAiContractTest.settings(server, "OLLAMA").withTlsCaBundle("test-root")
             .withSslContext(config.getTrustedCaBundles().get("test-root"));
@@ -149,7 +187,7 @@ class OpenAiTlsTest
    @Test
    void eagerConfigAndSerialization() throws Exception
    {
-      String pem = pem();
+      String pem = testRoot;
       Path file = temporary.resolve("bundle.pem");
       Files.writeString(file, pem + pem);
       var config = new AssistantQBitConfig().withTrustedCaBundleFile("test-root", file);
@@ -178,7 +216,7 @@ class OpenAiTlsTest
    {
       var config = new AssistantQBitConfig().withProviderType(new OpenAiCompatibleProviderType())
          .withAllowedBaseUrls(Set.of("https://localhost:8443/v1"))
-         .withTrustedCaBundle("first", pem()).withTrustedCaBundle("second", pem());
+         .withTrustedCaBundle("first", testRoot).withTrustedCaBundle("second", testRoot);
       try
       {
          var instance = AssistantTestFixture.build(config);

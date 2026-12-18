@@ -19,9 +19,10 @@ jobs:
     with:
       assurance: true
   security:
-    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/security.yaml@6d0b70f5102647adc6d12045aab49001985e37f4 # K22 CI v1 lineage, PR 14
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/security.yaml@873e714b8714cc02daae11ffa0bc696b8aa78232
     with:
       sbom: true
+      qrun-maven-reactor: true
       runner-labels: container-build
   security-codeql:
     runs-on: container-build

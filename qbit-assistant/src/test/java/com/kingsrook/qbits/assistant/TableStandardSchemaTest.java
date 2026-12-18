@@ -75,11 +75,15 @@ class TableStandardSchemaTest extends BaseAssistantTest
          for(String table : declared)
          {
             Set<String> columns = new HashSet<>();
-            try(Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery("SELECT LOWER(column_name) FROM information_schema.columns WHERE LOWER(table_name) = '" + table + "'"))
+            try(var query = connection.prepareStatement("SELECT LOWER(column_name) FROM information_schema.columns WHERE LOWER(table_name) = ?"))
             {
-               while(rs.next())
+               query.setString(1, table);
+               try(ResultSet rs = query.executeQuery())
                {
-                  columns.add(rs.getString(1));
+                  while(rs.next())
+                  {
+                     columns.add(rs.getString(1));
+                  }
                }
             }
             assertThat(columns).as(table + " columns").contains("create_date", "modify_date");

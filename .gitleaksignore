@@ -1,0 +1,6 @@
+# A time zone name assigned to QSession.VALUE_KEY_USER_TIMEZONE.
+cc5fe2a700d28542bb83229dbf2cadfd011b1144:qbit-assistant/src/test/java/com/kingsrook/qbits/assistant/SignedInPersonTest.java:generic-api-key:160
+# A time zone name assigned to QSession.VALUE_KEY_USER_TIMEZONE.
+7c54a02a876e251dec5bac86ac1242803e1869bc:qbit-assistant/src/test/java/com/kingsrook/qbits/assistant/engine/ClarifyingRulesTest.java:generic-api-key:67
+# A test sentinel used to assert redaction in health check output.
+969a7b910178433ac00ac7e978b51961a0e354c7:qbit-assistant/src/test/java/com/kingsrook/qbits/assistant/health/AssistantHealthChecksTest.java:generic-api-key:77
