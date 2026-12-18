@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -22,12 +27,12 @@ import java.util.Map;
 import com.kingsrook.qbits.assistant.api.AssistantApi;
 import com.kingsrook.qbits.assistant.api.AssistantApiException;
 import com.kingsrook.qbits.assistant.engine.ToolCallService;
+import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
+import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCall;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCallOutcome;
 import com.kingsrook.qqq.backend.core.actions.ai.AiToolOutcome;
-import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
-import com.kingsrook.qbits.assistant.testing.BaseAssistantTest;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.model.session.QSession;
 import com.kingsrook.qqq.backend.core.model.session.QUser;
@@ -46,6 +51,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *******************************************************************************/
 class SignedInPersonTest extends BaseAssistantTest
 {
+   private static final String USER_ZONE = "America/Chicago";
+
+
    /*******************************************************************************
     ** A session put together by hand, naming one user and carrying the session
     ** id of another, is not a person: the id is resolved by the authentication
@@ -157,12 +165,12 @@ class SignedInPersonTest extends BaseAssistantTest
    void onlyTheTimeZoneIsCarriedOverFromTheSessionPassedIn()
    {
       QSession session = AssistantTestFixture.sessionFor(EDITOR);
-      session.setValue(QSession.VALUE_KEY_USER_TIMEZONE, "America/Chicago");
+      session.setValue(QSession.VALUE_KEY_USER_TIMEZONE, USER_ZONE);
       session.setValue("somethingElse", "not carried over");
       session.withSecurityKeyValue("anyKey", "any value");
 
       SignedInPerson person = SignedInPerson.ofSession(qInstance, session);
-      assertThat(person.session().getValue(QSession.VALUE_KEY_USER_TIMEZONE)).isEqualTo("America/Chicago");
+      assertThat(person.session().getValue(QSession.VALUE_KEY_USER_TIMEZONE)).isEqualTo(USER_ZONE);
       assertThat(person.session().getValue("somethingElse")).isNull();
       assertThat(person.session().getSecurityKeyValues("anyKey")).isNullOrEmpty();
    }

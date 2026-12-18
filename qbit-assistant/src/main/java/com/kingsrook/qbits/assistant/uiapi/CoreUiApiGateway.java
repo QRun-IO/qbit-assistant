@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -27,6 +32,7 @@ import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 import com.kingsrook.qqq.middleware.javalin.specs.invoke.HeaderedUiApiInvoker;
 import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiCredentials;
 import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiInvoker;
+import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiRequest;
 import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiResponse;
 import com.kingsrook.qqq.middleware.javalin.specs.invoke.UiApiStreamResponse;
 import com.kingsrook.qqq.middleware.javalin.specs.v1.MiddlewareVersionV1;
@@ -169,7 +175,7 @@ public class CoreUiApiGateway implements UiApiGateway
     ** The invoker's request for a call: only a spec'd operation, only with the
     ** person's credentials.
     *******************************************************************************/
-   private HeaderedUiApiInvoker.HeaderedRequest request(UiApiCall call) throws QException
+   private UiApiRequest request(UiApiCall call) throws QException
    {
       if(call == null || call.getMethod() == null || call.getPathTemplate() == null)
       {
@@ -186,7 +192,7 @@ public class CoreUiApiGateway implements UiApiGateway
          throw (new QException("A session is required to invoke " + call.operation()));
       }
 
-      HeaderedUiApiInvoker.HeaderedRequest request = new HeaderedUiApiInvoker.HeaderedRequest();
+      UiApiRequest request = new UiApiRequest();
       request.withMethod(HttpMethod.valueOf(call.getMethod().toUpperCase(Locale.ROOT)))
          .withPath(call.getPathTemplate())
          .withCredentials(credentials)

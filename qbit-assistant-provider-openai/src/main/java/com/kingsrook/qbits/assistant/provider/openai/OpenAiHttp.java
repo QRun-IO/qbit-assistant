@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -17,6 +22,7 @@
 package com.kingsrook.qbits.assistant.provider.openai;
 
 
+import javax.net.ssl.SSLHandshakeException;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -38,7 +44,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kingsrook.qbits.assistant.spi.DiscoveredModel;
 import com.kingsrook.qbits.assistant.spi.ModelProviderException;
 import com.kingsrook.qbits.assistant.spi.ProviderSettings;
-import javax.net.ssl.SSLHandshakeException;
 
 
 /*******************************************************************************

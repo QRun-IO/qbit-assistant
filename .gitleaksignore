@@ -1,0 +1,11 @@
+# Reviewed historical Gitleaks matches. Each entry is limited to one commit, path, rule and line.
+# Recheck against source before changing an entry. Keep new occurrences visible.
+
+# SignedInPersonTest copies a session time zone. The value is a recognized US time zone.
+cc5fe2a700d28542bb83229dbf2cadfd011b1144:qbit-assistant/src/test/java/com/kingsrook/qbits/assistant/SignedInPersonTest.java:generic-api-key:160
+
+# ClarifyingRulesTest sets a known user time zone for response formatting.
+7c54a02a876e251dec5bac86ac1242803e1869bc:qbit-assistant/src/test/java/com/kingsrook/qbits/assistant/engine/ClarifyingRulesTest.java:generic-api-key:67
+
+# A stub secret resolver returns a shared sentinel and injects it into fake failures.
+969a7b910178433ac00ac7e978b51961a0e354c7:qbit-assistant/src/test/java/com/kingsrook/qbits/assistant/health/AssistantHealthChecksTest.java:generic-api-key:77

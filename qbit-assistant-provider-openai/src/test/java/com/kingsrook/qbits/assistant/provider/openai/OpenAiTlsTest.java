@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -17,12 +22,19 @@
 package com.kingsrook.qbits.assistant.provider.openai;
 
 
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.security.KeyStore;
+import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.Date;
 import java.util.Set;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qbits.assistant.model.AssistantProvider;
@@ -30,8 +42,16 @@ import com.kingsrook.qbits.assistant.spi.ModelProviderException;
 import com.kingsrook.qbits.assistant.spi.ProviderSettings;
 import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
 import com.kingsrook.qqq.backend.core.context.QContext;
-import javax.net.ssl.KeyManagerFactory;
-import javax.net.ssl.SSLContext;
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.BasicConstraints;
+import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.GeneralName;
+import org.bouncycastle.asn1.x509.GeneralNames;
+import org.bouncycastle.asn1.x509.KeyUsage;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,39 +63,48 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *******************************************************************************/
 class OpenAiTlsTest
 {
+   private static String     rootPem;
+   private static SSLContext serverTls;
+
    @TempDir
    Path temporary;
 
 
 
    /*******************************************************************************
-    ** The public test root, never a real deployment CA.
+    ** Trust only the generated root. The leaf is valid for localhost but not its IP.
     *******************************************************************************/
-   private String pem() throws Exception
+   @BeforeAll
+   static void createTestChain() throws Exception
    {
-      try(InputStream input = getClass().getResourceAsStream("/tls/ca.pem"))
-      {
-         return (new String(input.readAllBytes(), StandardCharsets.US_ASCII));
-      }
-   }
+      KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+      generator.initialize(2048);
+      KeyPair root = generator.generateKeyPair();
+      KeyPair server = generator.generateKeyPair();
+      X500Name issuer = new X500Name("CN=QBit TEST ONLY Root CA");
+      Instant now = Instant.now();
+      Date from = Date.from(now.minusSeconds(3600));
+      Date until = Date.from(now.plusSeconds(86400));
+      var converter = new JcaX509CertificateConverter();
+      var signer = new JcaContentSignerBuilder("SHA256withRSA");
+      var ca = new JcaX509v3CertificateBuilder(issuer, BigInteger.ONE, from, until, issuer, root.getPublic());
+      ca.addExtension(Extension.basicConstraints, true, new BasicConstraints(true));
+      ca.addExtension(Extension.keyUsage, true, new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign));
+      X509Certificate certificate = converter.getCertificate(ca.build(signer.build(root.getPrivate())));
+      rootPem = "-----BEGIN CERTIFICATE-----\n" + Base64.getMimeEncoder().encodeToString(certificate.getEncoded()) + "\n-----END CERTIFICATE-----\n";
 
-
-
-   /*******************************************************************************
-    ** Leaf chain signed by the test root, valid for localhost but not its IP.
-    *******************************************************************************/
-   private SSLContext serverContext() throws Exception
-   {
+      var leaf = new JcaX509v3CertificateBuilder(issuer, BigInteger.TWO, from, until, new X500Name("CN=localhost"), server.getPublic());
+      leaf.addExtension(Extension.basicConstraints, true, new BasicConstraints(false));
+      leaf.addExtension(Extension.subjectAlternativeName, false, new GeneralNames(new GeneralName(GeneralName.dNSName, "localhost")));
+      X509Certificate localhost = converter.getCertificate(leaf.build(signer.build(root.getPrivate())));
       KeyStore store = KeyStore.getInstance("PKCS12");
-      try(InputStream input = getClass().getResourceAsStream("/tls/server.p12"))
-      {
-         store.load(input, "test-only".toCharArray());
-      }
+      store.load(null, null);
+      char[] password = new char[0];
+      store.setKeyEntry("localhost", server.getPrivate(), password, new X509Certificate[] { localhost, certificate });
       KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-      keys.init(store, "test-only".toCharArray());
-      SSLContext context = SSLContext.getInstance("TLS");
-      context.init(keys.getKeyManagers(), null, null);
-      return (context);
+      keys.init(store, password);
+      serverTls = SSLContext.getInstance("TLS");
+      serverTls.init(keys.getKeyManagers(), null, null);
    }
 
 
@@ -86,7 +115,7 @@ class OpenAiTlsTest
    @Test
    void untrustedCertificate() throws Exception
    {
-      try(MockOpenAiServer server = new MockOpenAiServer(serverContext()))
+      try(MockOpenAiServer server = new MockOpenAiServer(serverTls))
       {
          ProviderSettings settings = OpenAiContractTest.settings(server, "OLLAMA");
          var type = new OpenAiCompatibleProviderType();
@@ -119,8 +148,8 @@ class OpenAiTlsTest
    @Test
    void trustedHealthDiscoveryChatAndHostnameCheck() throws Exception
    {
-      var config = new AssistantQBitConfig().withTrustedCaBundle("test-root", pem());
-      try(MockOpenAiServer server = new MockOpenAiServer(serverContext()))
+      var config = new AssistantQBitConfig().withTrustedCaBundle("test-root", rootPem);
+      try(MockOpenAiServer server = new MockOpenAiServer(serverTls))
       {
          ProviderSettings settings = OpenAiContractTest.settings(server, "OLLAMA").withTlsCaBundle("test-root")
             .withSslContext(config.getTrustedCaBundles().get("test-root"));
@@ -149,9 +178,8 @@ class OpenAiTlsTest
    @Test
    void eagerConfigAndSerialization() throws Exception
    {
-      String pem = pem();
       Path file = temporary.resolve("bundle.pem");
-      Files.writeString(file, pem + pem);
+      Files.writeString(file, rootPem + rootPem);
       var config = new AssistantQBitConfig().withTrustedCaBundleFile("test-root", file);
       Files.delete(file);
       assertThat(config.getTrustedCaBundles()).containsKey("test-root");
@@ -159,12 +187,12 @@ class OpenAiTlsTest
       assertThat(OpenAiHttp.JSON.writeValueAsString(config)).doesNotContain("trustedCaBundles", "BEGIN CERTIFICATE", "test-root");
       var settings = new ProviderSettings().withSslContext(config.getTrustedCaBundles().get("test-root"));
       assertThat(OpenAiHttp.JSON.writeValueAsString(settings)).doesNotContain("sslContext", "BEGIN CERTIFICATE");
-      for(String invalid : new String[] { null, "", "private-content", pem + "private-content", "-----BEGIN CERTIFICATE-----bad-----END CERTIFICATE-----" })
+      for(String invalid : new String[] { null, "", "private-content", rootPem + "private-content", "-----BEGIN CERTIFICATE-----bad-----END CERTIFICATE-----" })
       {
          assertThatThrownBy(() -> config.withTrustedCaBundle("bad", invalid)).isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("Invalid CA bundle").hasMessageNotContaining("private-content").hasNoCause();
       }
-      assertThatThrownBy(() -> config.withTrustedCaBundle(" ", pem)).hasMessageContaining("CA bundle name");
+      assertThatThrownBy(() -> config.withTrustedCaBundle(" ", rootPem)).hasMessageContaining("CA bundle name");
       assertThatThrownBy(() -> config.withTrustedCaBundleFile("missing", file)).hasMessage("Could not read the configured CA bundle file.").hasNoCause();
    }
 
@@ -178,7 +206,7 @@ class OpenAiTlsTest
    {
       var config = new AssistantQBitConfig().withProviderType(new OpenAiCompatibleProviderType())
          .withAllowedBaseUrls(Set.of("https://localhost:8443/v1"))
-         .withTrustedCaBundle("first", pem()).withTrustedCaBundle("second", pem());
+         .withTrustedCaBundle("first", rootPem).withTrustedCaBundle("second", rootPem);
       try
       {
          var instance = AssistantTestFixture.build(config);

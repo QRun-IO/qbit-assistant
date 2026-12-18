@@ -43,15 +43,15 @@ Content is finalized at turn completion; interrupted servers leave value-free
 placeholders. Proposals requiring redacted parameters are rejected and must be
 completed in the application. Existing transcripts are not migrated. See
 [transcript redaction](docs/DESIGN.md#transcript-redaction-secured-data-15).
-The dependency upgrade stays draft until RC.7 is published; local verification:
+Verify transcript handling locally with the shared parent and candidate dependencies installed.
 
 ```powershell
-.\mvnw.cmd -q verify "-Dqqq.snapshot.version=4.1.0-RC7PRE-SNAPSHOT"
+.\mvnw.cmd -q verify
 ```
 
 ## Host audit attribution (X1/Y1)
 
-Use QQQ **4.1.0-RC.6 or later**. The QBit explicitly denies every assistant
+This candidate uses QQQ **4.3.0-RC.1**. The QBit explicitly denies every assistant
 configuration table, process, report and widget to the `assistant` channel;
 runtime initialization fails if an assistant object is exposed. The same human
 can still administer it through Next UI (`next-ui`). Core's security-surface
@@ -145,7 +145,7 @@ Data tools call the QQQ UI API through `UiApiToolbox` and `UiApiGateway` with th
 ## Requirements
 
 - Java 21.
-- **QQQ 4.1 with the AI tool kernel (QRun-IO/qqq#1078) and the developer-panel contract (QRun-IO/qqq#1076).** The first QQQ 4.1 RC that contains both is the minimum. `qqq-middleware-javalin` is needed for the routes. Until that RC exists, build against a local QQQ build. See [Build](#build).
+- **QQQ 4.3.0-RC.1** supplies the AI tool kernel, developer-panel contract and audit-read controls. The routes require `qqq-middleware-javalin`. See [Build](#build) for the local candidate dependencies.
 - A backend for the assistant's tables, e.g. the app's RDBMS backend.
 - For Claude: an Anthropic API key held in the application's secret store.
 
@@ -572,10 +572,11 @@ Table names follow the QRun-IO naming rule: lowercase snake_case with the `assis
 
 ## Build
 
-```bash
-./mvnw verify                                                    # against the committed QQQ version
-./mvnw verify -Dqqq.snapshot.version=4.1.0-ASSISTDEV-SNAPSHOT     # against a local QQQ build with #1078 + #1076
-```
+The local Assistant `0.4.0-RC.1` candidate inherits QQQ `4.3.0-RC.1` from
+`qbit-build-parent:3.0.0-RC.1`. Make those artifacts and `qbit-email:0.2.0-RC.5`
+available to Maven. Use Java 21 and run `./mvnw verify` at the repository root
+to check the parent and all seven modules. The pinned Gitea workflow verifies
+without publishing.
 
 Two test groups run in every build and fail it on any error:
 - the golden evals (JUnit tag `golden`): scripted conversations against a seeded fixture app
@@ -732,7 +733,7 @@ Apache 2.0.
 
 When the optional [qbit-email](https://github.com/QRun-IO/qbit-email) is on the classpath **and** produced in the instance, a finished scheduled-task run can be emailed to its owner. Without it nothing changes: `AssistantEmail.sendScheduledResult` returns `NOT_AVAILABLE`. The dependency is `optional`; every reference to it is in `AssistantEmailSender`.
 
-This integration uses qbit-email **0.1.0-RC.2** through its published `com.kingsrook.qbits.email.api` package. Scheduled tasks (P-g) are available, but the runner does not yet wire email delivery. Hosts can call `AssistantEmail.sendScheduledResult(qInstance, config, new ScheduledResultNotice(...))` after a run, supplying its owner, classification, absolute run link and explicit opt-in as `emailResult`. Persisting a task-level email opt-in and wiring the runner remain a separate integration step.
+This integration uses qbit-email **0.2.0-RC.5** through its published `com.kingsrook.qbits.email.api` package. Scheduled tasks (P-g) are available, but the runner does not yet wire email delivery. Hosts can call `AssistantEmail.sendScheduledResult(qInstance, config, new ScheduledResultNotice(...))` after a run, supplying its owner, classification, absolute run link and explicit opt-in as `emailResult`. Persisting a task-level email opt-in and wiring the runner remain a separate integration step.
 
 Gates, in order (each returns a status and queues nothing):
 1. the task opted in (`NOT_REQUESTED`);
@@ -949,18 +950,14 @@ new AssistantQBitConfig()
    .withRecordHistory(true);
 ```
 
-This is an owner decision and a hard wall: record history defaults to disabled;
-**kof22 does not opt in**. On QQQ RC.6, the opt-in removes exactly `audit*`
-from the assistant's denied patterns (the former manual configuration step).
-RC.6 does not add a separate channel write denial for audits. On later RCs that
-include QRun-IO/qqq#1193, it calls `withAssistantAuditReads()`, which allows audit
-reads but denies audit writes. The user's own audit permissions still apply.
-Other patterns, including `worm_audit_*`, `assistant_*`, and security surfaces,
-remain untouched, as do explicit object and permission-rule denials.
+Record history defaults to disabled. **kof22 does not opt in**. An opted-in host
+calls Core’s `withAssistantAuditReads()` to allow audit reads while denying audit
+writes. The user’s own audit permissions still apply. Other patterns, including
+`worm_audit_*`, `assistant_*`, and security surfaces, remain untouched, as do
+explicit object and permission-rule denials.
 
-History visibility uses core's `isDenied` read/all-operation check. RC.6 has no
-operation argument; the later write-only deny patterns must remain separate
-from that check so they do not hide the read tool.
+History visibility uses Core’s `isDenied` read check. Write-only denials remain
+separate so they do not hide the read tool.
 
 ## In-app help
 
@@ -976,3 +973,12 @@ Keep live `{{...}}` references so labels and metadata values follow the host's c
 `AssistantTablesGuardrailTest.everyOwnedTargetHasBundleHelp` checks coverage and live references
 against the produced test instance with `HelpBundleAssertions`; it runs in the normal Maven build.
 Update the bundle's literal version alongside the artifact version when releasing.
+
+## Build, install and use the QQQ 4.3 candidate
+
+Use Java 21. Make sure Maven can resolve QQQ 4.3.0-RC.1, qbit-build-parent 3.0.0-RC.1 and any required sibling QBits.
+Run `bash ./mvnw -B install` from the repository root to test and install the candidate locally.
+Add `com.kingsrook.qbits:qbit-assistant:0.4.0-RC.1` to a test application. The entry point is `com.kingsrook.qbits.assistant.AssistantQBitProducer`.
+
+The release target is the Product tier of KofTwentyTwo standards 1.2.1. Certification is pending.
+See [contribution guidelines](CONTRIBUTING.md) and [security reporting and support](SECURITY.md).

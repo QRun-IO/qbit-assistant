@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -245,7 +250,9 @@ class AnthropicModelProviderTest
          .withPart(ModelPart.toolResult("toolu_A", "<qqq_data source=\"count_records\" trust=\"untrusted\">{\"count\":4}</qqq_data>", false))
          .withPart(ModelPart.toolResult("toolu_B", "denied", true))
          .withCacheHint(CacheHint.SHORT));
-      provider.stream(request, t -> { }).await(Duration.ofSeconds(10));
+      provider.stream(request, t ->
+      {
+      }).await(Duration.ofSeconds(10));
 
       List<Map<String, Object>> messages = (List<Map<String, Object>>) sentBody(1).get("messages");
       assertThat(messages).hasSize(3);
@@ -270,7 +277,9 @@ class AnthropicModelProviderTest
    void testRefusal() throws Exception
    {
       server.thenStream("refusal.sse", 0);
-      ModelResponse response = provider.stream(request(), t -> { }).await(Duration.ofSeconds(10));
+      ModelResponse response = provider.stream(request(), t ->
+      {
+      }).await(Duration.ofSeconds(10));
       assertThat(response.getStopReason()).isEqualTo(ModelResponse.STOP_REFUSAL);
       assertThat(response.getParts()).isEmpty();
    }
@@ -285,7 +294,9 @@ class AnthropicModelProviderTest
    {
       server.thenError(529, "overloaded.json").thenError(401, "unauthorized.json").thenStream("midstream-error.sse", 0);
 
-      assertThatThrownBy(() -> provider.stream(request(), t -> { }).await(Duration.ofSeconds(10)))
+      assertThatThrownBy(() -> provider.stream(request(), t ->
+      {
+      }).await(Duration.ofSeconds(10)))
          .isInstanceOfSatisfying(ModelProviderException.class, e ->
          {
             assertThat(e.getKind()).isEqualTo(ModelProviderException.Kind.OVERLOADED);
@@ -293,7 +304,9 @@ class AnthropicModelProviderTest
             assertThat(e.getMessage()).doesNotContain(TEST_KEY);
          });
 
-      assertThatThrownBy(() -> provider.stream(request(), t -> { }).await(Duration.ofSeconds(10)))
+      assertThatThrownBy(() -> provider.stream(request(), t ->
+      {
+      }).await(Duration.ofSeconds(10)))
          .isInstanceOfSatisfying(ModelProviderException.class, e ->
          {
             assertThat(e.getKind()).isEqualTo(ModelProviderException.Kind.AUTHENTICATION);
@@ -304,7 +317,9 @@ class AnthropicModelProviderTest
             assertThat(e.isStrictSchemaRejected()).isFalse();
          });
 
-      assertThatThrownBy(() -> provider.stream(request(), t -> { }).await(Duration.ofSeconds(10)))
+      assertThatThrownBy(() -> provider.stream(request(), t ->
+      {
+      }).await(Duration.ofSeconds(10)))
          .isInstanceOfSatisfying(ModelProviderException.class, e -> assertThat(e.getPartialUsage().getInputTokens()).isEqualTo(50));
    }
 
@@ -345,7 +360,9 @@ class AnthropicModelProviderTest
    void testTimeoutCancels() throws Exception
    {
       server.thenStream("slow-start.sse", 10_000);
-      StreamHandle handle = provider.stream(request(), t -> { });
+      StreamHandle handle = provider.stream(request(), t ->
+      {
+      });
       assertThatThrownBy(() -> handle.await(Duration.ofMillis(300)))
          .isInstanceOfSatisfying(ModelProviderException.class, e -> assertThat(e.getKind()).isEqualTo(ModelProviderException.Kind.TIMEOUT));
       assertThat(handle.isCancelled()).isTrue();

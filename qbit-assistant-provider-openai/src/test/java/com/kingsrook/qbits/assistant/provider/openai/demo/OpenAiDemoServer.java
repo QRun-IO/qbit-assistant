@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -49,6 +54,7 @@ import com.kingsrook.qqq.backend.core.actions.processes.RunProcessAction;
 import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.exceptions.QException;
 import com.kingsrook.qqq.backend.core.instances.AbstractQQQApplication;
+import com.kingsrook.qqq.backend.core.logging.QLogger;
 import com.kingsrook.qqq.backend.core.model.actions.processes.RunProcessInput;
 import com.kingsrook.qqq.backend.core.model.metadata.QAuthenticationType;
 import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
@@ -59,6 +65,7 @@ import com.kingsrook.qqq.backend.core.modules.authentication.QAuthenticationModu
 import com.kingsrook.qqq.middleware.javalin.QApplicationJavalinServer;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import static com.kingsrook.qqq.backend.core.logging.LogUtils.logPair;
 
 
 /*******************************************************************************
@@ -67,6 +74,9 @@ import com.sun.net.httpserver.HttpServer;
  *******************************************************************************/
 public class OpenAiDemoServer extends AbstractQQQApplication
 {
+   private static final QLogger LOG = QLogger.getLogger(OpenAiDemoServer.class);
+
+
    private static final String ADMIN = "admin-demo";
    private static final String MODEL = "qwen3:30b-a3b";
    private static final String IMAGE_QUESTION = "How many images do I have by type?";
@@ -176,10 +186,10 @@ public class OpenAiDemoServer extends AbstractQQQApplication
          .withCustomizer(new QCodeReference(DemoSessionCustomizer.class)));
       instance.setHomeAppName(AssistantMetaDataBuilder.APP_NAME);
       new QApplicationJavalinServer(new OpenAiDemoServer()).withPort(port).withServeFrontendNext(true).start();
-      System.out.println("Assistant home: http://localhost:" + port + "/app/" + AssistantMetaDataBuilder.APP_NAME);
-      System.out.println("Local provider: http://localhost:" + port + "/app/assistant_provider/" + providerId);
-      System.out.println("Local model: http://localhost:" + port + "/app/assistant_model/" + modelId);
-      System.out.println("Image presentation conversation id: " + presentation.conversationId());
+      LOG.info("Assistant home", logPair("url", "http://localhost:" + port + "/app/" + AssistantMetaDataBuilder.APP_NAME));
+      LOG.info("Local provider", logPair("url", "http://localhost:" + port + "/app/assistant_provider/" + providerId));
+      LOG.info("Local model", logPair("url", "http://localhost:" + port + "/app/assistant_model/" + modelId));
+      LOG.info("Image presentation", logPair("conversationId", presentation.conversationId()));
    }
 
 

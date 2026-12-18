@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -1220,7 +1225,7 @@ public class ProcessTools
     *******************************************************************************/
    @SuppressWarnings("checkstyle:ParameterNumber")
    private Integer store(Call call, String processName, String tableName, Map<String, Object> plan, String summary, String operation, List<Map<String, Object>> card, Selection selection, String next)
-      throws QException
+         throws QException
    {
       if(call.context.pendingActions() == null)
       {

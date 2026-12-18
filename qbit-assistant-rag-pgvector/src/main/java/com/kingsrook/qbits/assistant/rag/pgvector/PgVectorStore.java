@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -17,6 +22,7 @@
 package com.kingsrook.qbits.assistant.rag.pgvector;
 
 
+import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -26,7 +32,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.StringJoiner;
-import javax.sql.DataSource;
 import com.kingsrook.qbits.assistant.rag.ChunkVector;
 import com.kingsrook.qbits.assistant.rag.VectorStore;
 import com.kingsrook.qqq.backend.core.exceptions.QException;

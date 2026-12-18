@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * QQQ - Low-code Application Framework for Engineers.
  * Copyright (C) 2026.  Kingsrook, LLC
  * 651 N Broad St Ste 205 # 6917 | Middletown DE 19709 | United States
@@ -40,6 +45,9 @@ public class PendingActionPayloads
    private static final int MAX_ENTRIES = 1000;
    private final Map<Integer, Entry> entries = new ConcurrentHashMap<>();
 
+   /*******************************************************************************
+    ** Keep the proposed parameters in memory until expiry or eviction.
+    *******************************************************************************/
    private record Entry(String userId, Instant expiresAt, String paramsJson, Instant storedAt) {}
 
 

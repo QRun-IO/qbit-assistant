@@ -32,6 +32,7 @@
    <url>https://github.com/QRun-IO/qbit-assistant</url>
 
    <properties>
+      <qbit.noticesDirectory>${project.basedir}/..</qbit.noticesDirectory>
       <!-- what JaCoCo's agent adds to; empty when coverage is skipped, so that the -->
       <!-- executions below that add a JVM option of their own still have a value  -->
       <argLine></argLine>
@@ -87,11 +88,11 @@
          <scope>test</scope>
       </dependency>
       <!-- The analysis tools call the data-analysis qbit's UI API extension (pivot, saved analyses, schedules). -->
-      <!-- Tests run against the released qbit, so the contract is the real one (0.3.0-RC.2: relative dates).   -->
+      <!-- Use the same local Data Analysis candidate as QQQ All. -->
       <dependency>
          <groupId>com.kingsrook.qbits</groupId>
          <artifactId>qbit-data-analysis</artifactId>
-         <version>0.3.0-RC.2</version>
+         <version>0.3.0-RC.4</version>
          <scope>test</scope>
       </dependency>
       <!-- AssistantDefaultsChangelogTest runs the shipped seed changelog against H2 (PostgreSQL mode). -->
@@ -147,6 +148,10 @@
                <exclude>qbit-assistant.properties</exclude>
             </excludes>
          </resource>
+         <resource>
+            <directory>${project.build.directory}/maven-shared-archive-resources</directory>
+            <filtering>false</filtering>
+         </resource>
       </resources>
       <plugins>
          <plugin>
@@ -199,7 +204,7 @@
          </plugin>
          <plugin>
             <!-- the eval fixture and harness are reused by provider-module live evals: -->
-            <!-- the published test-jar holds the testing package and nothing else. The -->
+            <!-- only classes in the testing package ship with the required notices. The -->
             <!-- helpers this module's own tests use to reach behind the tool-call      -->
             <!-- service (RuntimeInternals, ToolCallServiceInternals, Toolboxes) and    -->
             <!-- the tests themselves are never published (TestJarContentsTest).        -->
@@ -213,6 +218,8 @@
                   <configuration>
                      <includes>
                         <include>com/kingsrook/qbits/assistant/testing/**</include>
+                        <include>META-INF/LICENSE</include>
+                        <include>META-INF/NOTICE</include>
                      </includes>
                   </configuration>
                </execution>

@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * QQQ - Low-code Application Framework for Engineers.
  * Copyright (C) 2026.  Kingsrook, LLC
  * 651 N Broad St Ste 205 # 6917 | Middletown DE 19709 | United States
@@ -70,6 +75,9 @@ public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
    private volatile Boolean released = false;
    private Integer workers = 0;
 
+   /*******************************************************************************
+    ** Associate a pending proposal with its owner and expiration time.
+    *******************************************************************************/
    private record PendingActionMeta(String userId, Instant expiresAt) {}
 
    /*******************************************************************************

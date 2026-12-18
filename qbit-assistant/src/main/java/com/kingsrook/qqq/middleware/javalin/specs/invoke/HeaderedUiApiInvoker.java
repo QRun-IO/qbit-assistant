@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -18,33 +23,17 @@ package com.kingsrook.qqq.middleware.javalin.specs.invoke;
 
 
 import java.net.http.HttpRequest;
-import java.util.LinkedHashMap;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
 import java.util.function.Supplier;
 import com.kingsrook.qqq.backend.core.exceptions.QException;
 import com.kingsrook.qqq.middleware.javalin.specs.AbstractMiddlewareVersion;
 
 
 /*******************************************************************************
- ** Core's {@link UiApiInvoker} plus extra request headers (the assistant's
- ** X-QQQ-AI-Route). Core's {@link UiApiRequest} carries none, and the hook that
- ** builds the HTTP request is package-private, so this subclass lives in core's
- ** package to override it. Everything else (the operation allow-list, the
- ** credentials, the client channel, the depth limit) is core's own.
- **
- ** STAND-IN(core=QRun-IO/qqq#1190, removeBy=RC.8): delete this class and use
- ** UiApiRequest.withHeader once the qbit builds on a QQQ RC that has it.
+ ** Preserve scheduled-task attribution in the client channel. Core handles
+ ** request headers, credentials and operation validation.
  *******************************************************************************/
 public class HeaderedUiApiInvoker extends UiApiInvoker
 {
-   /** Headers a request cannot set itself (lower case): core sets these. */
-   private static final Set<String> RESERVED_HEADERS = Set.of("cookie", "authorization", "x-api-key", "content-type", "accept",
-      INVOKED_BY_HEADER.toLowerCase(Locale.ROOT), TIMEZONE_HEADER.toLowerCase(Locale.ROOT), CLIENT_CHANNEL_HEADER.toLowerCase(Locale.ROOT));
-
-
-
    /*******************************************************************************
     ** @param baseUrlSupplier the server's own root URL
     ** @param middlewareVersion the version whose operations can be invoked
@@ -57,70 +46,37 @@ public class HeaderedUiApiInvoker extends UiApiInvoker
 
 
    /*******************************************************************************
-    ** Core's request, then the extra headers of a {@link HeaderedRequest}
-    ** (never the reserved ones).
+    ** Keep the channel chosen by Core while preserving nested scheduled/taskId details.
     *******************************************************************************/
    @Override
    HttpRequest buildHttpRequest(UiApiOperation operation, UiApiRequest request) throws QException
    {
       HttpRequest built = super.buildHttpRequest(operation, request);
-      HttpRequest.Builder builder = HttpRequest.newBuilder(built, (name, value) -> true);
-      ////////////////////////////////////////////////////////////////////////////
-      // RC.6 strips slashes from client detail. Preserve nested attribution    //
-      // while keeping the channel chosen by core, never by extra headers.     //
-      ////////////////////////////////////////////////////////////////////////////
-      if(request.getClientDetail() != null && request.getClientDetail().contains("/"))
+      if(request.getClientDetail() == null || !request.getClientDetail().contains("/"))
       {
-         String channel = built.headers().firstValue(CLIENT_CHANNEL_HEADER).orElseThrow().split("/", 2)[0];
-         String detail = request.getClientDetail().replaceAll("[^A-Za-z0-9._:/-]", "");
-         builder.setHeader(CLIENT_CHANNEL_HEADER, channel + "/" + detail);
+         return (built);
       }
-      if(!(request instanceof HeaderedRequest headered))
-      {
-         return (builder.build());
-      }
-      headered.getHeaders().forEach((name, value) ->
-      {
-         if(!RESERVED_HEADERS.contains(name.toLowerCase(Locale.ROOT)))
-         {
-            builder.setHeader(name, value);
-         }
-      });
-      return (builder.build());
+      String channel = built.headers().firstValue(CLIENT_CHANNEL_HEADER).orElseThrow().split("/", 2)[0];
+      String detail = request.getClientDetail().replaceAll("[^A-Za-z0-9._:/-]", "");
+      return (HttpRequest.newBuilder(built, (name, value) -> true)
+         .setHeader(CLIENT_CHANNEL_HEADER, channel + "/" + detail).build());
    }
 
 
 
    /*******************************************************************************
-    ** A UI API request that also carries extra headers.
+    ** Keep the original fluent return type and null handling for existing callers.
     *******************************************************************************/
    public static class HeaderedRequest extends UiApiRequest
    {
-      private final Map<String, String> headers = new LinkedHashMap<>();
-
-
-
-      /*******************************************************************************
-       ** Add a header (ignored when the name or value is null).
-       *******************************************************************************/
+      @Override
       public HeaderedRequest withHeader(String name, String value)
       {
          if(name != null && value != null)
          {
-            headers.put(name, value);
+            super.withHeader(name, value);
          }
          return (this);
       }
-
-
-
-      /*******************************************************************************
-       ** Getter for headers
-       *******************************************************************************/
-      public Map<String, String> getHeaders()
-      {
-         return (headers);
-      }
    }
-
 }

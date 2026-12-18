@@ -20,12 +20,11 @@ The panel UI lives in `qqq-frontend-next`. Data access goes only through the **A
 
 ```bash
 ./mvnw verify                                                   # all modules, tests, JaCoCo gate (70% instructions / 90% classes)
-./mvnw verify -Dqqq.snapshot.version=4.1.0-ASSISTDEV-SNAPSHOT   # against a locally installed QQQ build with the kernel (+ developer panels)
 ./mvnw test -pl qbit-assistant -Dtest=RedTeamTest
 ANTHROPIC_API_KEY=... ./mvnw verify -Dassistant.live=true -Dtest.excludedGroups= -Dgroups=live -Djacoco.skip=true -pl qbit-assistant-provider-anthropic -am
 ```
 
-Always use the wrapper: Maven 3.10 cannot read the parent POM. The committed default QQQ version (`qqq.snapshot.version` in the root POM) must stay resolvable from Maven Central. Use a local kernel build only through `-D`.
+Use the Java 21 wrapper build. This local qualification branch inherits QQQ `4.3.0-RC.1` from `qbit-build-parent:3.0.0-RC.1`. Stage both and `qbit-email:0.2.0-RC.5` in the Maven repository before verification. Keep the default on release branches resolvable from Maven Central.
 
 ## Modules
 
@@ -94,8 +93,7 @@ QQQ style:
 
 ## Release
 
-- CircleCI qqq-orb 0.6.8.
-- `develop` publishes SNAPSHOTs.
-- `release/*` publishes RCs; the orb bumps `<revision>` in the root POM.
-- `v*` tags publish releases.
-- All seven modules and the parent POM publish. The flatten plugin resolves `${revision}`.
+The pinned Gitea workflow verifies this candidate with `publish: false`. All seven
+modules use the parent revision. The inherited flatten plugin resolves the
+revision in the installed POMs. Check the notices in every archive, including
+the test fixture JAR.

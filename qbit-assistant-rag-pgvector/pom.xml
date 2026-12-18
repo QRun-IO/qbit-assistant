@@ -24,6 +24,12 @@
       <version>${revision}</version>
    </parent>
 
+   <properties>
+      <!-- Limit production QBit dependencies to these modules from this reactor. -->
+      <qbit.guardrails.allowedQbitArtifacts>com.kingsrook.qbits:qbit-assistant-provider-api,com.kingsrook.qbits:qbit-assistant</qbit.guardrails.allowedQbitArtifacts>
+      <qbit.noticesDirectory>${project.basedir}/..</qbit.noticesDirectory>
+   </properties>
+
    <artifactId>qbit-assistant-rag-pgvector</artifactId>
    <packaging>jar</packaging>
 

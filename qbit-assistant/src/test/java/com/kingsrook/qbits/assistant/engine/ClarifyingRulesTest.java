@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -38,6 +43,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  *******************************************************************************/
 class ClarifyingRulesTest extends BaseAssistantTest
 {
+   private static final String USER_ZONE = "America/Chicago";
+
+
 
    /*******************************************************************************
     ** The rule is part of the static, cached rules block of every request.
@@ -64,8 +72,8 @@ class ClarifyingRulesTest extends BaseAssistantTest
    void theUsersTimeZoneIsStatedOnlyWhenKnown() throws Exception
    {
       QSession known = AssistantTestFixture.sessionFor(AssistantTestFixture.EDITOR);
-      known.setValue(QSession.VALUE_KEY_USER_TIMEZONE, "America/Chicago");
-      assertThat(request(known).getSystem().get(1).getText()).contains("The user's time zone (from their browser): America/Chicago");
+      known.setValue(QSession.VALUE_KEY_USER_TIMEZONE, USER_ZONE);
+      assertThat(request(known).getSystem().get(1).getText()).contains("The user's time zone (from their browser): " + USER_ZONE);
 
       assertThat(request(AssistantTestFixture.sessionFor(AssistantTestFixture.EDITOR)).getSystem().get(1).getText()).doesNotContain("time zone");
 

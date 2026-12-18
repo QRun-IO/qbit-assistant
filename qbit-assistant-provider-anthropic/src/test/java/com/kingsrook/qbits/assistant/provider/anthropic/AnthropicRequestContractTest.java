@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -190,7 +195,9 @@ class AnthropicRequestContractTest
       {
          server.thenError(400, "grammar-too-large.json");
          AnthropicModelProvider provider = AnthropicModelProvider.builder().apiKey("sk-ant-test-0000000000000000000000").baseUrl(server.baseUrl()).maxRetries(0).build();
-         assertThatThrownBy(() -> provider.stream(AnthropicModelProviderTest.request(), t -> { }).await(Duration.ofSeconds(10)))
+         assertThatThrownBy(() -> provider.stream(AnthropicModelProviderTest.request(), t ->
+         {
+         }).await(Duration.ofSeconds(10)))
             .isInstanceOfSatisfying(ModelProviderException.class, e ->
             {
                assertThat(e.getKind()).isEqualTo(ModelProviderException.Kind.INVALID_REQUEST);

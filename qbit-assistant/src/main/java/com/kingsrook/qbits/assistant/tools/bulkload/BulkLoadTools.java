@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -23,9 +28,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import com.kingsrook.qbits.assistant.persistence.TranscriptRedactor;
 import com.kingsrook.qbits.assistant.access.DataAccessService;
 import com.kingsrook.qbits.assistant.engine.PolicyService;
+import com.kingsrook.qbits.assistant.persistence.TranscriptRedactor;
 import com.kingsrook.qbits.assistant.spi.ModelToolDefinition;
 import com.kingsrook.qbits.assistant.tools.UiApiToolbox;
 import com.kingsrook.qbits.assistant.uiapi.UiApiCall;
@@ -68,9 +73,8 @@ import org.json.JSONObject;
  ** turn's provider, never from the model's input. Tool-call logs keep
  ** profiles and counts, never sample values (see {@link #forLog}).
  **
- ** STAND-IN(core=#1179, removeBy=RC.8): the profile, suggestMapping and
- ** validate operations ship in a QQQ RC after 4.1.0-RC.5; until then the
- ** tools report that the server does not offer them.
+ ** Check the host's registered operations before calling the Core upload
+ ** profile, mapping suggestion and validation endpoints.
  *******************************************************************************/
 public class BulkLoadTools
 {

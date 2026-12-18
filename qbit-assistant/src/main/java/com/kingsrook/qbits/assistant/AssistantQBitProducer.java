@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -218,7 +223,7 @@ public class AssistantQBitProducer implements QBitMetaDataProducer<AssistantQBit
       AssistantChannelWall.register(qInstance);
       if(Boolean.TRUE.equals(qBitConfig.getRecordHistory()))
       {
-         enableRecordHistory(ClientChannelsMetaData.ofOrWithNew(qInstance));
+         ClientChannelsMetaData.ofOrWithNew(qInstance).withAssistantAuditReads();
       }
       else
       {
@@ -227,31 +232,6 @@ public class AssistantQBitProducer implements QBitMetaDataProducer<AssistantQBit
       postProduceActions(new MetaDataProducerMultiOutput(), qInstance);
       AssistantHealthChecks.register(qInstance);
       return (new MetaDataProducerMultiOutput());
-   }
-
-
-
-   /*******************************************************************************
-    ** STAND-IN(core=QRun-IO/qqq#1193, removeBy=RC.8): call withAssistantAuditReads() directly once the qbit builds on a QQQ RC that has it
-    *******************************************************************************/
-   private void enableRecordHistory(ClientChannelsMetaData channels)
-   {
-      try
-      {
-         channels.getClass().getMethod("withAssistantAuditReads").invoke(channels);
-      }
-      catch(NoSuchMethodException e)
-      {
-         List<String> denied = channels.getDeniedPatterns().get("assistant");
-         if(denied != null)
-         {
-            denied.removeIf("audit*"::equals);
-         }
-      }
-      catch(ReflectiveOperationException e)
-      {
-         throw (new IllegalStateException("Could not enable assistant audit reads.", e));
-      }
    }
 
 

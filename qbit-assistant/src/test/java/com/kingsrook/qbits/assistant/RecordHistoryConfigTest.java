@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -17,104 +22,62 @@
 package com.kingsrook.qbits.assistant;
 
 
-import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.List;
+import com.kingsrook.qbits.assistant.testing.AssistantTestFixture;
+import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
 import com.kingsrook.qqq.backend.core.model.metadata.permissions.ClientChannelsMetaData;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 
 /*******************************************************************************
- ** Compatibility seam for the future core audit-read opt-in.
+ ** Verify the channel rules the producer installs on a host.
  *******************************************************************************/
 public class RecordHistoryConfigTest
 {
    /*******************************************************************************
-    ** RC.6 changes exactly one pattern, preserving every other channel rule.
+    ** Record history requires explicit opt-in.
     *******************************************************************************/
    @Test
-   void fallbackRemovesOnlyAuditPattern() throws Exception
+   void defaultDeniesAuditReadsAndWrites() throws Exception
    {
-      ClientChannelsMetaData channels = ClientChannelsMetaData.defaults();
-      channels.withDeniedPattern("assistant", "audit_private*").withDeniedPattern("next-ui", "audit*");
-      channels.withDeniedObject("assistant", "auditDetail");
-      List<String> expected = new ArrayList<>(channels.getDeniedPatterns().get("assistant"));
-      expected.remove("audit*");
-      enable(channels);
-      enable(channels);
-      assertThat(channels.getDeniedPatterns().get("assistant")).containsExactlyElementsOf(expected)
-         .contains("worm_audit_*", "assistant_*", "audit_private*");
-      assertThat(channels.getDeniedPatterns().get("next-ui")).contains("audit*");
-      assertThat(channels.getDeniedObjects().get("assistant")).contains("auditDetail");
+      QInstance instance = AssistantTestFixture.build(new AssistantQBitConfig());
+      ClientChannelsMetaData channels = ClientChannelsMetaData.ofOrWithNew(instance);
+      assertThat(channels.isDenied("assistant", "audit", null)).isTrue();
+      assertThat(channels.isWriteDenied("assistant", "audit", null)).isTrue();
    }
 
 
 
    /*******************************************************************************
-    ** Lookup uses the future method name and does not run the fallback afterward.
+    ** Opting in opens reads while retaining the write restriction.
     *******************************************************************************/
    @Test
-   void invokesFutureCoreMethod() throws Exception
+   void recordHistoryAllowsOnlyReads() throws Exception
    {
-      FutureChannels channels = new FutureChannels();
-      channels.withDeniedPattern("assistant", "audit*");
-      enable(channels);
-      assertThat(channels.called).isTrue();
-      assertThat(channels.getDeniedPatterns().get("assistant")).contains("audit*");
+      QInstance instance = AssistantTestFixture.build(new AssistantQBitConfig().withRecordHistory(true));
+      ClientChannelsMetaData channels = ClientChannelsMetaData.ofOrWithNew(instance);
+      assertThat(channels.isDenied("assistant", "audit", null)).isFalse();
+      assertThat(channels.isWriteDenied("assistant", "audit", null)).isTrue();
    }
 
 
 
    /*******************************************************************************
-    ** A broken future core method must fail startup rather than weaken the wall.
+    ** Existing host restrictions and unrelated default rules remain in force.
     *******************************************************************************/
    @Test
-   void invocationFailureDoesNotFallBack()
+   void recordHistoryPreservesOtherRules() throws Exception
    {
-      FutureChannels channels = new FutureChannels();
-      channels.fail = true;
-      channels.withDeniedPattern("assistant", "audit*");
-      assertThatThrownBy(() -> enable(channels)).cause().isInstanceOf(IllegalStateException.class);
-      assertThat(channels.getDeniedPatterns().get("assistant")).contains("audit*");
-   }
-
-
-
-   /*******************************************************************************
-    ** Exercise the one private compatibility helper without widening production API.
-    *******************************************************************************/
-   private void enable(ClientChannelsMetaData channels) throws Exception
-   {
-      Method method = AssistantQBitProducer.class.getDeclaredMethod("enableRecordHistory", ClientChannelsMetaData.class);
-      method.setAccessible(true);
-      method.invoke(new AssistantQBitProducer(), channels);
-   }
-
-
-
-   /*******************************************************************************
-    ** A future core API stand-in; RC.6 metadata is not final.
-    *******************************************************************************/
-   public static class FutureChannels extends ClientChannelsMetaData
-   {
-      private Boolean called = false;
-      private Boolean fail = false;
-
-
-
-      /*******************************************************************************
-       ** Record reflective dispatch; deliberately leave the pattern to detect fallback.
-       *******************************************************************************/
-      public ClientChannelsMetaData withAssistantAuditReads()
-      {
-         called = true;
-         if(fail)
-         {
-            throw (new IllegalStateException("test failure"));
-         }
-         return (this);
-      }
+      QInstance instance = AssistantTestFixture.build(new AssistantQBitConfig().withRecordHistory(true), host ->
+         ClientChannelsMetaData.ofOrWithNew(host)
+            .withDeniedPattern("assistant", "audit_private*")
+            .withDeniedPattern("next-ui", "audit*")
+            .withDeniedObject("assistant", "auditDetail"));
+      ClientChannelsMetaData channels = ClientChannelsMetaData.ofOrWithNew(instance);
+      assertThat(channels.isDenied("assistant", "audit_private_log", null)).isTrue();
+      assertThat(channels.isDenied("assistant", "auditDetail", null)).isTrue();
+      assertThat(channels.isDenied("next-ui", "audit", null)).isTrue();
+      assertThat(channels.isDenied("assistant", "worm_audit_chain", null)).isTrue();
+      assertThat(channels.isDenied("assistant", "assistant_conversation", null)).isTrue();
    }
 }

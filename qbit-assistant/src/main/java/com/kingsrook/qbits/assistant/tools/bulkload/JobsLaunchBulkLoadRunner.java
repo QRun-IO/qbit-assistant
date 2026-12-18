@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -33,10 +38,8 @@ import com.kingsrook.qqq.backend.core.utils.ValueUtils;
  ** channel core creates the job AWAITING_CONFIRMATION, so it starts only when
  ** the user confirms it outside the assistant.
  **
- ** STAND-IN(core=#1178, removeBy=RC.8): until the jobs kernel ships in a QQQ
- ** RC, the launch is not a spec'd operation on the server; the runner then
- ** says so instead of guessing at another path (a load needs the upload ref,
- ** which the bulk-insert process endpoints cannot take).
+ ** A host without the Core job launch operation cannot accept an upload
+ ** reference. Report it as unavailable without falling back to process init.
  *******************************************************************************/
 public class JobsLaunchBulkLoadRunner implements BulkLoadRunner
 {

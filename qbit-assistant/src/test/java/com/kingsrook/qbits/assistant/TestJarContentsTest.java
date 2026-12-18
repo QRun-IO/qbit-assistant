@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -55,10 +60,10 @@ class TestJarContentsTest
 
 
    /*******************************************************************************
-    ** The test-jar is built from the testing package only.
+    ** Only the testing package and the two required notices are included.
     *******************************************************************************/
    @Test
-   void theTestJarHoldsTheTestingPackageAndNothingElse() throws Exception
+   void theTestJarHoldsOnlyTestingClassesAndNotices() throws Exception
    {
       String  pom       = Files.readString(Path.of("pom.xml"), StandardCharsets.UTF_8);
       Matcher execution = Pattern.compile("<goal>test-jar</goal>\\s*</goals>\\s*<configuration>(.*?)</configuration>", Pattern.DOTALL).matcher(pom);
@@ -73,7 +78,7 @@ class TestJarContentsTest
       {
          includes.add(include.group(1).strip());
       }
-      assertThat(includes).as("what is published").containsExactly(PUBLISHED);
+      assertThat(includes).as("what is published").containsExactly(PUBLISHED, "META-INF/LICENSE", "META-INF/NOTICE");
       assertThat(execution.group(1)).as("an include list, not an exclude list: a new helper is unpublished unless it is put in the testing package").doesNotContain("<exclude>");
 
       for(Class<?> helper : List.of(RuntimeInternals.class, ToolCallServiceInternals.class, Toolboxes.class))

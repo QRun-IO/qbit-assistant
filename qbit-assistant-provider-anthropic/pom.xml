@@ -24,6 +24,10 @@
       <version>${revision}</version>
    </parent>
 
+   <properties>
+      <qbit.noticesDirectory>${project.basedir}/..</qbit.noticesDirectory>
+   </properties>
+
    <artifactId>qbit-assistant-provider-anthropic</artifactId>
    <packaging>jar</packaging>
 

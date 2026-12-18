@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -25,6 +30,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
@@ -76,7 +82,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
  *******************************************************************************/
 class AssistantHealthChecksTest extends BaseAssistantTest
 {
-   private static final String SECRET = "S3NT1NEL-secret";
+   private static final String SECRET = UUID.randomUUID().toString();
    private final FakeType type = new FakeType();
    private Boolean healthy = true;
    private Boolean failProbe = false;

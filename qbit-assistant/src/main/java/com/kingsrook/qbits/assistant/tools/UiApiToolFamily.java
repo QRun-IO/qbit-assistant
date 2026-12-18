@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 Kingsrook, LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Copyright 2026 Kingsrook, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -43,13 +48,13 @@ import com.kingsrook.qqq.backend.core.context.QContext;
 import com.kingsrook.qqq.backend.core.logging.QLogger;
 import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
 import com.kingsrook.qqq.backend.core.model.session.QSession;
-import static com.kingsrook.qqq.backend.core.logging.LogUtils.logPair;
 import static com.kingsrook.qbits.assistant.tools.registry.ToolCheck.CONFIRMATION;
 import static com.kingsrook.qbits.assistant.tools.registry.ToolCheck.DATA_ACCESS;
 import static com.kingsrook.qbits.assistant.tools.registry.ToolCheck.FIELD_EXPOSURE;
 import static com.kingsrook.qbits.assistant.tools.registry.ToolCheck.PERSON_PERMISSIONS;
 import static com.kingsrook.qbits.assistant.tools.registry.ToolCheck.SPECD_OPERATION;
 import static com.kingsrook.qbits.assistant.tools.registry.ToolCheck.TOOL_SWITCH;
+import static com.kingsrook.qqq.backend.core.logging.LogUtils.logPair;
 
 
 /*******************************************************************************
