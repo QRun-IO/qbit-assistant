@@ -18,10 +18,12 @@ package com.kingsrook.qbits.assistant.tools.process;
 
 
 import java.util.EnumSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
 import com.kingsrook.qbits.assistant.access.DataAccessService;
+import com.kingsrook.qbits.assistant.api.extension.ProcessApprovalVersion;
 import com.kingsrook.qqq.backend.core.actions.permissions.PermissionsHelper;
 import com.kingsrook.qqq.backend.core.model.metadata.QInstance;
 import com.kingsrook.qqq.backend.core.model.metadata.fields.QFieldMetaData;
@@ -60,7 +62,8 @@ import com.kingsrook.qqq.backend.core.model.metadata.processes.QStepMetaData;
  **    saved view), not something a person starts.
  ** 5. it works on a table the assistant may not change: a process over
  **    records is a change to them, so a table the assistant may only read (or
- **    may not see) is not reached through one of its processes.
+ **    may not see) is not reached through one of its processes. The same
+ **    rule covers declared destinations, even with no input record.
  ** 6. one of its screens cannot be presented by the assistant
  **    ({@link #undrivable}): a file upload, a required password, a download,
  **    a mapping form, a folder picker, an embedded widget, custom content, or
@@ -195,9 +198,28 @@ public final class ProcessRunnability
       {
          return (new Verdict(Reason.NO_SCREEN, "process:noScreen", null));
       }
+      Set<String> tables = new LinkedHashSet<>();
       if(process.getTableName() != null)
       {
-         DataAccessService.Decision table = tableAccess.apply(process.getTableName());
+         tables.add(process.getTableName());
+      }
+      ProcessApprovalVersion binding = ProcessApprovalVersion.from(process);
+      if(binding != null)
+      {
+         tables.addAll(binding.writeTables());
+      }
+      for(String name : tables)
+      {
+         var target = qInstance.getTable(name);
+         if(target == null)
+         {
+            return (new Verdict(Reason.TABLE_ACCESS, "dataAccess:table:NONE", null));
+         }
+         if(channels != null && channels.isDenied(CHANNEL, name, PermissionsHelper.getEffectivePermissionRules(target, qInstance)))
+         {
+            return (new Verdict(Reason.CHANNEL_DENIED, "channel:" + CHANNEL, null));
+         }
+         DataAccessService.Decision table = tableAccess.apply(name);
          if(table == null || !table.mode().allowsWrite())
          {
             return (new Verdict(Reason.TABLE_ACCESS, "dataAccess:table:" + (table == null ? "NONE" : table.mode()), null));

@@ -1348,6 +1348,23 @@ public final class AssistantSpecs
     *******************************************************************************/
    public static class GetActionSpec extends AssistantJsonSpec
    {
+      /*******************************************************************************
+       ** A live review may include permission-sensitive text and can expire at any time.
+       *******************************************************************************/
+      @Override
+      public JsonInput buildInput(Context context) throws Exception
+      {
+         if(context != null)
+         {
+            context.header("Cache-Control", "private, no-store");
+         }
+         return (super.buildInput(context));
+      }
+
+
+      /*******************************************************************************
+       ** Single-action lookup.
+       *******************************************************************************/
       @Override
       protected HttpMethod method()
       {
@@ -1391,7 +1408,7 @@ public final class AssistantSpecs
       @Override
       protected Object handle(AssistantApi api, JsonInput input) throws Exception
       {
-         return (api.getAction(pathInt(input, "id")));
+         return (api.actionCard(pathInt(input, "id")));
       }
    }
 

@@ -1,13 +1,22 @@
 # QBit Assistant
 
-An in-app AI assistant for any QQQ application. The user asks a question in a chat panel in the Next UI. The assistant reads the application's data **with exactly that user's permissions**, answers with numbers taken from the data, and links to the records and lists it used. When a host enables write tools, the assistant can propose changes for the signed-in person to confirm.
+An in-app AI assistant for QQQ applications. A signed-in person can ask about permitted data and open the records and lists behind an answer. Installed tool families can also propose changes. The Assistant presents a review card and rechecks access before an approved operation runs.
 
 Design spec: `QRun-IO/qqq` `docs/specs/2026-10-11-qqq-assistant-qbit-design.md`.
+
+**Tier** Product. This project targets the [KofTwentyTwo standards](https://git.kof22.com/KofTwentyTwo/standards/src/commit/9816209d92bb63da8b9916d691374a47e02d5d4f) at revision `9816209d`. Adoption is in progress. See [Security](SECURITY.md) and [Contributing](CONTRIBUTING.md).
+
+## Use the Assistant in a QQQ application
+
+Start with [installation](#install) and configure the provider, model routing, budgets and user permissions for the instance. Keep keys in the provider's approved environment. Ask “Which deliveries arrived today?” on a permitted table. Check the returned links using the same account.
+
+If the host includes Studio, ask “Show me a design for deliveries and their pallets before saving.” Inspect the relationship and indexes. A design preview is temporary. Confirm only the change described on the card. Inspect the resulting revision before asking to publish it. The available tools depend on the installed host, exposure settings and effective permissions.
 
 ## Modules
 
 | Artifact | What it is |
 |---|---|
+| `com.kingsrook.qbits:qbit-assistant-extension-api` | Application tool declarations, calls, pending reviews and lifecycle. Depends on QQQ core. |
 | `com.kingsrook.qbits:qbit-assistant-provider-api` | Provider SPI, connection settings, messages, usage and pricing types; only Jackson annotations at runtime. |
 | `com.kingsrook.qbits:qbit-assistant` | The QBit: conversation tables, turn engine, `/qqq/v1/assistant` routes (JSON + Server-Sent Events), budgets, kill switch, the provider registry, and a scripted provider for tests and demos. |
 | `com.kingsrook.qbits:qbit-assistant-provider-anthropic` | The Claude provider (`com.anthropic:anthropic-java`). Add it to use Claude. The core QBit has no LLM SDK dependency. |
@@ -15,6 +24,12 @@ Design spec: `QRun-IO/qqq` `docs/specs/2026-10-11-qqq-assistant-qbit-design.md`.
 | `com.kingsrook.qbits:qbit-assistant-provider-bedrock` | Claude through AWS Bedrock. |
 | `com.kingsrook.qbits:qbit-assistant-provider-vertex` | Claude and Gemini through Google Vertex AI. |
 | `com.kingsrook.qbits:qbit-assistant-rag-pgvector` | JDBC vector store; retains the runtime dependency for `VectorStore` and `ChunkVector`. |
+
+### Application tools on a dynamic QQQ instance
+
+A QBit can depend on `qbit-assistant-extension-api` and implement `ExtensionHost.Family`. The application supplies `new AssistantExtensions(config)` at startup and passes it to that QBit. Register the family before the first metadata build. Call `contribute` on every new graph for the same live instance. Keep one configuration and one binding per instance. Close it when the application stops serving.
+
+Return the available tool schema for the signed-in person or null to withhold it. Check operation permissions again when executing. Route calls through the scoped `Call.invoke` gateway. Never retain the call or share its state across turns. Write tools call `propose` only after validating their input. Apply changes only after `confirmed()` is true, using the checked arguments. Recheck the target, current permissions and version before writing. The Assistant owns the approval, audit, expiry and user identity. Display proposed values only to an authorized reviewer and keep them out of logs.
 
 ### Implementing a provider outside qbit-assistant
 

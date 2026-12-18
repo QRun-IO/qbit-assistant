@@ -40,6 +40,11 @@
    <dependencies>
       <dependency>
          <groupId>com.kingsrook.qbits</groupId>
+         <artifactId>qbit-assistant-extension-api</artifactId>
+         <version>${revision}</version>
+      </dependency>
+      <dependency>
+         <groupId>com.kingsrook.qbits</groupId>
          <artifactId>qbit-assistant-provider-api</artifactId>
       </dependency>
       <dependency>

@@ -228,4 +228,27 @@ class ProviderApiTest
       assertThat(ModelProviderException.sanitizeProviderMessage("word ".repeat(100), 20)).hasSize(20);
       assertThat(ModelProviderException.sanitizeProviderMessage("a".repeat(50), 100)).isEqualTo("[redacted]");
    }
+
+
+
+   /*******************************************************************************
+    ** A provider may repeat the full proposed design or script on a parse error.
+    *******************************************************************************/
+   @Test
+   void toolParsingErrorsDoNotDiscloseArguments()
+   {
+      var error = new ModelProviderException(ModelProviderException.Kind.SERVER, 500, "Invalid tool call");
+      for(String message : new String[] {
+         "error parsing tool call: raw='{\"definition\":\"Private warehouse\"}'",
+         "Error parsing tool call:\nPrivate source",
+         "parse failed. RAW = 'Private data'\nUnexpected end of JSON"
+      })
+      {
+         error.withProviderDetails("api_error", message, "req-123");
+         assertThat(error.getProviderMessage()).isEqualTo("Invalid tool call. Arguments [redacted]");
+         assertThat(error.getProviderErrorType()).isEqualTo("api_error");
+         assertThat(error.getRequestId()).isEqualTo("req-123");
+         assertThat(ModelProviderException.sanitizeProviderMessage(message, 16)).hasSize(16);
+      }
+   }
 }

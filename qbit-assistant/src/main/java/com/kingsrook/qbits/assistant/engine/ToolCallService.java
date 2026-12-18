@@ -50,6 +50,7 @@ import com.kingsrook.qbits.assistant.tools.registry.ToolCall;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCallOutcome;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCallRequest;
 import com.kingsrook.qbits.assistant.tools.registry.ToolCallScope;
+import com.kingsrook.qbits.assistant.tools.registry.ToolKind;
 import com.kingsrook.qbits.assistant.tools.registry.ToolOffer;
 import com.kingsrook.qbits.assistant.tools.registry.ToolRegistry;
 import com.kingsrook.qbits.assistant.uiapi.UiApiGateway;
@@ -867,6 +868,18 @@ public class ToolCallService
          }
          return (UiApiToolbox.Context.of(PERMIT, session.getUuid(), session.getValue(QSession.VALUE_KEY_USER_TIMEZONE), gateway, effective.tools(), null, person.credentials(), null).forRead(timeout));
       }
+   }
+
+
+
+   /*******************************************************************************
+    ** Look up the recorded tool without running it. A compatibility verb on the
+    ** card is not the identity of the tool that proposed the change.
+    *******************************************************************************/
+   boolean hasProposalTool(String name)
+   {
+      AssistantTool tool = registry.find(name);
+      return (tool != null && tool.kind() == ToolKind.PROPOSE);
    }
 
 

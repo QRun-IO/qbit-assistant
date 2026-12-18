@@ -26,6 +26,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -262,11 +263,64 @@ public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
       {
          return (text);
       }
+      Matcher matcher = valueMatcher(text);
+      return (matcher.replaceAll(match -> Matcher.quoteReplacement(replacements.getOrDefault(match.group(), match.group()))));
+   }
+
+
+
+   /*******************************************************************************
+    ** Scan the full reply before storing any fragment. A match may span a provider
+    ** chunk or even a tool call. Put its token at the start of the match and skip
+    ** the covered characters in later fragments without moving unrelated text.
+    *******************************************************************************/
+   public synchronized List<String> redactFragments(List<String> fragments)
+   {
+      if(closed || workers > 0)
+      {
+         return (Collections.nCopies(fragments.size(), ClassifiedValueTokens.changed()));
+      }
+      if(fragments.isEmpty() || replacements.isEmpty())
+      {
+         return (fragments);
+      }
+      String       reply   = String.join("", fragments);
+      Matcher      matcher = valueMatcher(reply);
+      List<String> result  = new ArrayList<>(fragments.size());
+      boolean      found   = matcher.find();
+      int          cursor  = 0;
+      int          end     = 0;
+      for(String fragment : fragments)
+      {
+         end += fragment.length();
+         StringBuilder safe = new StringBuilder();
+         while(found && matcher.start() < end)
+         {
+            safe.append(reply, cursor, matcher.start());
+            safe.append(replacements.getOrDefault(matcher.group(), matcher.group()));
+            cursor = matcher.end();
+            found = matcher.find();
+         }
+         if(cursor < end)
+         {
+            safe.append(reply, cursor, end);
+            cursor = end;
+         }
+         result.add(safe.toString());
+      }
+      return (result);
+   }
+
+
+
+   /*******************************************************************************
+    ** Match protected tokens before classified values, longest values first.
+    *******************************************************************************/
+   private Matcher valueMatcher(String text)
+   {
       List<String> values = new ArrayList<>(replacements.keySet());
       values.sort(Comparator.comparingInt(String::length).reversed());
-      Pattern pattern = Pattern.compile("(?:hmac|shred):v1:[A-Za-z0-9._-]+:[A-Za-z0-9_-]+|changed:v1|" + String.join("|", values.stream().map(Pattern::quote).toList()));
-      Matcher matcher = pattern.matcher(text);
-      return (matcher.replaceAll(match -> Matcher.quoteReplacement(replacements.getOrDefault(match.group(), match.group()))));
+      return (Pattern.compile(TOKEN_PATTERN.pattern() + "|" + String.join("|", values.stream().map(Pattern::quote).toList())).matcher(text));
    }
 
 
@@ -527,6 +581,29 @@ public class TranscriptRedactor implements LogRedactorInterface, AutoCloseable
       }
       workers++;
       return (true);
+   }
+
+
+
+   /*******************************************************************************
+    ** Reserve a worker before starting asynchronous tool work. Each successful
+    ** reservation owns exactly one release, including when context setup fails.
+    ** A closed turn refuses new workers.
+    *******************************************************************************/
+   public synchronized Runnable reserveWorker()
+   {
+      if(!retainWorker())
+      {
+         return (null);
+      }
+      var released = new java.util.concurrent.atomic.AtomicBoolean();
+      return (() ->
+      {
+         if(released.compareAndSet(false, true))
+         {
+            releaseWorker();
+         }
+      });
    }
 
 

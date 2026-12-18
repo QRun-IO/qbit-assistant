@@ -22,6 +22,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 import com.kingsrook.qbits.assistant.engine.TurnEvent;
 import com.kingsrook.qbits.assistant.engine.TurnEventLog;
 import com.kingsrook.qqq.backend.core.logging.QLogger;
@@ -92,14 +93,14 @@ public final class TurnStreams
     *******************************************************************************/
    public static void streamEvents(Context context, AssistantApi api, Integer turnId, int after, AssistantApi.TurnEvents first)
    {
-      if(first.live() != null)
-      {
-         streamLive(context, first.live().getLog(), after);
-         return;
-      }
       try
       {
-         OutputStream out       = startStream(context);
+         OutputStream out = startStream(context);
+         if(first.live() != null)
+         {
+            writeLive(out, first.live().getLog(), after, api::forReplay);
+            return;
+         }
          int          last      = after;
          long         lastWrite = System.currentTimeMillis();
          long         giveUpAt  = System.currentTimeMillis() + api.maxStreamSeconds() * 1000L;
@@ -136,7 +137,7 @@ public final class TurnStreams
             current = api.turnEvents(turnId, last);
             if(current.live() != null)
             {
-               writeLive(out, current.live().getLog(), last);
+               writeLive(out, current.live().getLog(), last, api::forReplay);
                return;
             }
          }
@@ -162,6 +163,17 @@ public final class TurnStreams
     *******************************************************************************/
    static void writeLive(OutputStream out, TurnEventLog log, int after) throws IOException, InterruptedException
    {
+      writeLive(out, log, after, UnaryOperator.identity());
+   }
+
+
+
+   /*******************************************************************************
+    ** A reconnect can attach while the first connection is still reading. Apply
+    ** the replay policy to the reconnecting reader only.
+    *******************************************************************************/
+   static void writeLive(OutputStream out, TurnEventLog log, int after, UnaryOperator<TurnEvent> display) throws IOException, InterruptedException
+   {
       int last = after;
       while(true)
       {
@@ -182,7 +194,7 @@ public final class TurnStreams
          }
          for(TurnEvent event : events)
          {
-            write(out, event.toSseFrame());
+            write(out, display.apply(event).toSseFrame());
             last = event.getSeq();
             if(event.isTerminal())
             {

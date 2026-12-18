@@ -163,6 +163,23 @@ class DataAccessPrecedenceTest extends BaseAssistantTest
     ** process are READ_WRITE, declared in code.
     *******************************************************************************/
    @Test
+   void extensionBatchesUseTablePolicyAndFieldExposure()
+   {
+      assertThat(access().allowsRecordCreation("blog_post", List.of("title", "slug"))).isTrue();
+      assertThat(access().allowsRecordCreation("blog_post", List.of("apiSecret"))).isFalse();
+      assertThat(access().allowsRecordCreation("blog_post", List.of("unknown"))).isFalse();
+      assertThat(access().allowsRecordCreation("blog_post", List.of())).isFalse();
+      assertThat(access().allowsRecordCreation("missing", List.of("title"))).isFalse();
+      config.withTableAccess("blog_post", READ);
+      assertThat(access().allowsRecordCreation("blog_post", List.of("title"))).isFalse();
+   }
+
+
+
+   /*******************************************************************************
+    ** Default access follows the person's native permissions.
+    *******************************************************************************/
+   @Test
    void theCodeDefaultsFollowThePerson()
    {
       AssistantQBitConfig fresh = new AssistantQBitConfig();

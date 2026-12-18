@@ -322,7 +322,9 @@ class DashboardToolTest extends BaseAssistantTest implements UiApiGateway
       QContext.init(qInstance, user.session());
       try
       {
-         var card = api.getAction(id);
+         assertThat(api.actionState(id)).containsEntry("status", "PENDING").doesNotContainKey("changes");
+         assertThat(calls).containsExactly("previewCreate");
+         var card = api.actionCard(id);
          assertThat(card).containsEntry("status", "PENDING").containsEntry("changes", outcome.result().getRender().get("changes"));
          assertThat(card.toString()).doesNotContain("PRIVATE", "paramsJson");
          var other = SignedInPerson.ofSession(qInstance, AssistantTestFixture.ownerSession(AssistantTestFixture.OTHER_EDITOR, config));

@@ -132,6 +132,7 @@ public class TurnEngine implements Runnable
    private static final Set<AiToolOutcome> ERROR_OUTCOMES = Set.of(AiToolOutcome.DENIED, AiToolOutcome.NOT_FOUND, AiToolOutcome.INVALID_INPUT, AiToolOutcome.ERROR);
 
    private final ToolCallScope              toolScope = new TurnToolScope();
+   private ExtensionReplies                 extensionReplies;
 
    public static final String STATUS_INCOMPLETE = "INCOMPLETE";
 
@@ -385,7 +386,8 @@ public class TurnEngine implements Runnable
                history.add(message);
             }
          }
-         annotateDecidedActions(history);
+         List<ModelPart> contextParts = new ArrayList<>();
+         annotateDecidedActions(history, contextParts);
 
          String                  appName = runtime.appNameFor(pageContext);
          ProfileService.Persona  persona = runtime.getProfileService().persona(session, appName, scheduledTask == null ? null : scheduledTask.getProfileId());
@@ -401,8 +403,9 @@ public class TurnEngine implements Runnable
             attachments = runtime.getAttachmentService().prepare(pageContext, caps);
             attachments.notices().forEach(text -> notice("warning", text));
          }
+         contextParts.addAll(attachments.parts());
          ModelRequest request = runtime.getContextBuilder().build(session, model, route.effort(), history, userText, pageContext, toolPolicy, profileText,
-            turn.getId() == null ? null : String.valueOf(turn.getId()), attachments.parts(), person == null ? null : person.credentials());
+            turn.getId() == null ? null : String.valueOf(turn.getId()), contextParts, person == null ? null : person.credentials());
          request.setMaxTokens(outputCeiling(config, active.row() == null ? null : active.row().getMaxOutputTokensPerRequest()));
 
          ///////////////////////////////////////////////////////////////////////
@@ -416,6 +419,7 @@ public class TurnEngine implements Runnable
             request.setParallelToolCalls(false);
          }
 
+         extensionReplies = new ExtensionReplies(config, request, userText);
          boolean toolLimitReached = false;
          while(true)
          {
@@ -482,6 +486,20 @@ public class TurnEngine implements Runnable
             {
                if(!cutOff)
                {
+                  if(scheduledTask == null && !toolLimitReached && toolCallCount < config.getMaxToolCallsPerTurn() && extensionReplies.retry(request))
+                  {
+                     continue;
+                  }
+                  if(extensionReplies.incomplete())
+                  {
+                     status = "ERROR";
+                     errorCode = "TOOL_RESPONSE";
+                     errorText = extensionReplies.notice();
+                  }
+                  else if(extensionReplies.notice() != null)
+                  {
+                     notice("info", extensionReplies.notice());
+                  }
                   break;
                }
                if(!mayContinue || response.getParts() == null || response.getParts().isEmpty())
@@ -1034,7 +1052,8 @@ public class TurnEngine implements Runnable
          phase("thinking", null);
          LOG.info("Assistant model call started", logPair("turnId", turn.getId()), logPair("call", modelCallCount), logPair("model", model),
             logPair("messages", request.getMessages().size()));
-         StreamHandle handle = provider.stream(request.copy(), fallback.listener(listener));
+         var output = extensionReplies.output(listener);
+         StreamHandle handle = provider.stream(request.copy(), fallback.listener(output));
          running.setCurrentHandle(handle);
          try
          {
@@ -1047,6 +1066,7 @@ public class TurnEngine implements Runnable
          finally
          {
             running.setCurrentHandle(null);
+            output.finish(response);
             flushText(true);
          }
       }
@@ -1090,17 +1110,22 @@ public class TurnEngine implements Runnable
     ** later, outside any turn. So each earlier answer that proposed something
     ** gets one line per action that is no longer waiting: done (with its
     ** result), failed, cancelled by the user, or expired. Only the copies of
-    ** the messages used for this request change; nothing is stored.
+    ** the messages used for this request change. Extension decisions go before
+    ** the user's question, as data. Replaying them inside an Assistant message
+    ** teaches some models to imitate approval instead of proposing the tool.
+    ** Do not move a removed tool's result back into Assistant text when its
+    ** extension can no longer identify the decision.
     *******************************************************************************/
-   private void annotateDecidedActions(List<AssistantMessage> history)
+   private void annotateDecidedActions(List<AssistantMessage> history, List<ModelPart> contextParts)
    {
       try
       {
          Map<Integer, StringBuilder> notes = new HashMap<>();
+         Map<Integer, StringBuilder> decisions = new HashMap<>();
          Instant                      now   = runtime.getClock().instant();
          for(AssistantPendingAction action : store.listPendingActions(userId, conversation.getId()))
          {
-            if(action.getTurnId() == null || action.getStatus() == null)
+            if(action.getTurnId() == null || action.getStatus() == null || !runtime.getToolCalls().hasProposalTool(action.getToolName()))
             {
                continue;
             }
@@ -1117,12 +1142,31 @@ public class TurnEngine implements Runnable
             };
             if(line != null)
             {
-               notes.computeIfAbsent(action.getTurnId(), k -> new StringBuilder()).append("\n[proposed action ").append(action.getId()).append(": ").append(line).append("]");
+               if(ExtensionHistory.owns(config, action.getToolName()))
+               {
+                  String status = overdue ? AssistantPendingAction.STATUS_EXPIRED : action.getStatus();
+                  decisions.computeIfAbsent(action.getTurnId(), k -> new StringBuilder())
+                     .append(ExtensionHistory.decision(action, status)).append("\n");
+               }
+               else
+               {
+                  notes.computeIfAbsent(action.getTurnId(), k -> new StringBuilder())
+                     .append("\n[proposed action ").append(action.getId()).append(": ").append(line).append("]");
+               }
             }
          }
          for(AssistantMessage message : history)
          {
-            if("ASSISTANT".equals(message.getRole()) && message.getTurnId() != null && notes.containsKey(message.getTurnId()))
+            if(!"ASSISTANT".equals(message.getRole()) || message.getTurnId() == null)
+            {
+               continue;
+            }
+            var decision = decisions.remove(message.getTurnId());
+            if(decision != null)
+            {
+               contextParts.add(ModelPart.text("Previous tool decisions (history only). Only a new tool call can open a new confirmation.\n" + decision));
+            }
+            if(notes.containsKey(message.getTurnId()))
             {
                message.setPartsJson(MessageParts.fromJson(message.getPartsJson()).addText(notes.remove(message.getTurnId()).toString()).toJson());
             }
@@ -1202,13 +1246,14 @@ public class TurnEngine implements Runnable
             begun.set(index, 1);
             try
             {
-               if(!transcript.retainWorker())
+               Runnable release = transcript.reserveWorker();
+               if(release == null)
                {
                   return;
                }
-               transcript.attach();
                try
                {
+                  transcript.attach();
                   QContext.init(runtime.getQInstance(), session);
                   permits.acquire();
                   startedNanos.set(index, System.nanoTime());
@@ -1251,7 +1296,7 @@ public class TurnEngine implements Runnable
                }
                finally
                {
-                  transcript.releaseWorker();
+                  release.run();
                   TranscriptRedactor.detach();
                   QContext.clear();
                }
@@ -1633,6 +1678,7 @@ public class TurnEngine implements Runnable
       emit(TurnEvent.TOOL_RESULT, data);
 
       parts.addTool(use.getToolUseId(), use.getToolName(), summary, outcome, render);
+      extensionReplies.completed(use.getToolName(), result.getOutcome(), render != null && "pending_action".equals(render.get("type")));
       if(presentationPart != null)
       {
          parts.addPresentation(presentationPart);
@@ -1843,7 +1889,7 @@ public class TurnEngine implements Runnable
             safely(() -> persistClassification());
             safely(() -> store.updateFields(AssistantMessage.TABLE_NAME, new QRecord()
                .withValue("id", assistantMessage.getId()).withValue("status", finalStatus)
-               .withValue("model", model).withValue("partsJson", parts.toJson())));
+               .withValue("model", model).withValue("partsJson", storedParts())));
          }
 
          //////////////////////////////////////////////////////////////////////
@@ -2110,6 +2156,24 @@ public class TurnEngine implements Runnable
 
 
    /*******************************************************************************
+    ** Protect values spanning tool boundaries on the stored copy only. The live
+    ** message and in-memory event log keep their original text for the owner.
+    *******************************************************************************/
+   private String storedParts()
+   {
+      List<Map<String, Object>> copy = parts.forDisplay(config);
+      var text = copy.stream().filter(part -> "text".equals(part.get("type")) && part.get("text") instanceof String).toList();
+      var safe = transcript.redactFragments(text.stream().map(part -> (String) part.get("text")).toList());
+      for(int i = 0; i < text.size(); i++)
+      {
+         text.get(i).put("text", safe.get(i));
+      }
+      return (RenderShapes.toJson(RenderShapes.parts(copy)));
+   }
+
+
+
+   /*******************************************************************************
     ** Persist queued events.
     *******************************************************************************/
    private synchronized void persistPendingEvents()
@@ -2124,26 +2188,23 @@ public class TurnEngine implements Runnable
       {
          events.add(event);
       }
-      StringBuilder text = new StringBuilder();
-      for(TurnEvent queued : events)
-      {
-         if(TurnEvent.TEXT_DELTA.equals(queued.getType()))
-         {
-            text.append(queued.getData().get("text"));
-         }
-      }
-      Boolean firstText = true;
+      var deltas = transcript.redactFragments(events.stream()
+         .filter(queued -> TurnEvent.TEXT_DELTA.equals(queued.getType()))
+         .map(queued -> (String) queued.getData().get("text")).toList()).iterator();
       for(TurnEvent queued : events)
       {
          try
          {
-            String json = queued.toJson();
+            String json;
             if(TurnEvent.TEXT_DELTA.equals(queued.getType()))
             {
                Map<String, Object> data = new LinkedHashMap<>(queued.getData());
-               data.put("text", firstText ? text.toString() : "");
-               firstText = false;
+               data.put("text", deltas.next());
                json = JsonUtils.toJson(data);
+            }
+            else
+            {
+               json = queued.forReplay(config).toJson();
             }
             store.insertEvent(turn.getId(), userId, queued.getSeq(), queued.getType(), json);
          }

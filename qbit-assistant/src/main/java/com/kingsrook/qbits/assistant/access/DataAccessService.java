@@ -202,6 +202,23 @@ public class DataAccessService
 
 
    /*******************************************************************************
+    ** Extensions proposing grouped inserts must honor the same table access and
+    ** field exposure restrictions as the single-record tool.
+    *******************************************************************************/
+   public boolean allowsRecordCreation(String tableName, java.util.List<String> fields)
+   {
+      if(!forTable(tableName).mode().allowsWrite() || fields == null || fields.isEmpty())
+      {
+         return (false);
+      }
+      QTableMetaData table = qInstance.getTable(tableName);
+      return (table != null && fields.stream().allMatch(name -> table.getFields().get(name) != null
+         && exposurePolicy.getFieldExposure(table, table.getFields().get(name)) != AiExposure.NONE));
+   }
+
+
+
+   /*******************************************************************************
     ** The mode for a process (unknown process: NONE). READ_WRITE means "may be
     ** proposed to run"; there is nothing to read of a process, so READ allows
     ** no more than NONE does.

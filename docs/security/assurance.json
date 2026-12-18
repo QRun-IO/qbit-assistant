@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "badge": {
+    "applicability": "required",
+    "reason": "Public Product library maintained by QRun-IO.",
+    "projectUrl": null,
+    "evidence": "docs/security/best-practices.md"
+  },
+  "fuzzing": {
+    "applicability": "required",
+    "reason": "The Assistant stores text derived from streamed provider events.",
+    "targets": [
+      "qbit-assistant/src/test/java/com/kingsrook/qbits/assistant/engine/TranscriptRedactionTest.java"
+    ],
+    "command": "mvn -B -ntp -pl qbit-assistant -am -Dtest=TranscriptRedactionTest#generatedReplayFragments -Dsurefire.failIfNoSpecifiedTests=false -Dassistant.fuzzIterations=16384 -Dassistant.fuzzSeed=20261218 test",
+    "workflow": ".gitea/workflows/build.yaml",
+    "evidence": "docs/security/fuzzing.md"
+  }
+}

@@ -20,6 +20,7 @@ package com.kingsrook.qbits.assistant.engine;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.kingsrook.qbits.assistant.AssistantQBitConfig;
 import com.kingsrook.qqq.backend.core.utils.JsonUtils;
 
 
@@ -96,6 +97,25 @@ public class TurnEvent
          ////////////////////////////////////////////
       }
       return (new TurnEvent(seq, type, data));
+   }
+
+
+
+   /*******************************************************************************
+    ** Keep the original event number for reconnects. A protected review is
+    ** available only through the pending action's current authorization check.
+    *******************************************************************************/
+   public TurnEvent forReplay(AssistantQBitConfig config)
+   {
+      if(TOOL_RESULT.equals(type))
+      {
+         var safe = MessageParts.replayTool(config, data);
+         if(safe != data)
+         {
+            return (new TurnEvent(seq, type, safe));
+         }
+      }
+      return (this);
    }
 
 

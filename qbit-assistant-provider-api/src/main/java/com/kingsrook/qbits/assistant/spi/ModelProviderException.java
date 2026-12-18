@@ -170,6 +170,12 @@ public class ModelProviderException extends Exception
       {
          return (null);
       }
+      // A provider's raw tool payload can include script source and customer data.
+      // Remove the entire diagnostic before truncation, even if the JSON is incomplete.
+      if(java.util.regex.Pattern.compile("(?i)\\b(?:error\\s+parsing\\s+tool\\s+call\\b|raw\\s*=)").matcher(text).find())
+      {
+         text = "Invalid tool call. Arguments [redacted]";
+      }
       String line = text.replaceAll("[\\p{Cntrl}\\s]+", " ").strip();
       line = line.replaceAll("(?i)\\bsk-[a-z0-9_\\-]{6,}", "[redacted]");
       line = line.replaceAll("[A-Za-z0-9+/_\\-]{40,}", "[redacted]");

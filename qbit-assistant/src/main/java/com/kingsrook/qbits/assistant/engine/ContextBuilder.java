@@ -257,9 +257,9 @@ public class ContextBuilder
          {
             append(messages, ModelMessage.Role.USER, parts.text());
          }
-         else if("ASSISTANT".equals(message.getRole()))
+         else if("ASSISTANT".equals(message.getRole()) && !parts.isExtensionReceipt())
          {
-            String text = parts.toolSummaries() + parts.modelText();
+            String text = parts.toolSummaries(config) + parts.modelText();
             append(messages, ModelMessage.Role.ASSISTANT, StringUtils.hasContent(text) ? text : "(no answer)");
          }
       }

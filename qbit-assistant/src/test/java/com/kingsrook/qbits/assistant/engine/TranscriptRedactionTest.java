@@ -24,9 +24,11 @@ package com.kingsrook.qbits.assistant.engine;
 import java.io.Serializable;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import com.kingsrook.qbits.assistant.AssistantQBitConfig;
@@ -169,6 +171,141 @@ class TranscriptRedactionTest extends BaseAssistantTest
          {
             var rows = new QueryAction().execute(new QueryInput(table).withFilter(new QQueryFilter())).getRecords();
             assertNoCanaries(JsonUtils.toJson(rows));
+         }
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** Tool boundaries and provider chunks can both split a classified value.
+    *******************************************************************************/
+   @Test
+   void replayProtectsValuesAcrossToolsAndKeepsLaterText() throws Exception
+   {
+      String before = "Looking up ";
+      String after  = " is the recorded value.";
+      int split = phi.length() / 2;
+      provider.thenToolUses(before + phi.substring(0, split), List.<Object[]>of(new Object[] { "get_record", Map.of("table", "patient", "id", "1") }))
+         .thenText(phi.substring(split) + after);
+      var outcome = runner.run(AssistantTestFixture.ADMIN, "Check the patient record.");
+      assertThat(outcome.errorCode()).isNull();
+      assertThat(outcome.text()).isEqualTo(before + phi + after);
+      admin();
+      var store = config.getRuntime().getStore();
+      var replay = new AssistantApi(config.getRuntime(), QContext.getQSession()).turnEvents(outcome.turnId(), 0).persisted();
+      var result = replay.stream().filter(event -> "tool.result".equals(event.getType())).findFirst().orElseThrow();
+      StringBuilder text = new StringBuilder();
+      for(var event : replay)
+      {
+         if("text.delta".equals(event.getType()))
+         {
+            String delta = (String) event.getData().getOrDefault("text", "");
+            assertNoCanaries(delta);
+            text.append(delta);
+            if(event.getSeq() < result.getSeq())
+            {
+               assertThat(delta).doesNotContain(after);
+            }
+         }
+      }
+      assertThat(text.toString()).isEqualTo(before + "changed:v1" + after);
+      var row = store.getTurn(AssistantTestFixture.ADMIN, outcome.turnId());
+      String message = store.getMessage(AssistantTestFixture.ADMIN, row.getAssistantMessageId()).getPartsJson();
+      assertNoCanaries(message);
+      assertThat(message).contains(before, "changed:v1", after);
+   }
+
+
+
+   /*******************************************************************************
+    ** Check replay after arbitrary cuts across labels, punctuation and classified
+    ** values. A token belongs to the fragment containing the first character.
+    *******************************************************************************/
+   @Test
+   void generatedReplayFragments()
+   {
+      int iterations = Integer.getInteger("assistant.fuzzIterations", 256);
+      assertThat(iterations).isBetween(1, 65_536);
+      Random random = new Random(Long.getLong("assistant.fuzzSeed", 20261218L));
+      try(TranscriptRedactor redactor = new TranscriptRedactor(qInstance, config.getClassificationSource()))
+      {
+         String first  = "SyntheticDiagnosis";
+         String second = "SyntheticEmail";
+         redactor.observe("patient", "diagnosis", 1, first, first);
+         redactor.observe("patient", "email", 1, second, second);
+         String safeFirst  = redactor.redact(first);
+         String safeSecond = redactor.redact(second);
+         assertThat(safeFirst + safeSecond).doesNotContain(first, second);
+         for(int i = 0; i < iterations; i++)
+         {
+            String prefix = "Row " + i + " – ";
+            String middle = random.nextBoolean() ? "\n\n" : "";
+            String suffix = random.nextBoolean() ? " / final" : "";
+            String text = prefix + first + middle + second + first + suffix;
+            List<String> parts = new ArrayList<>();
+            for(int start = 0; start < text.length();)
+            {
+               int end = Math.min(text.length(), start + 1 + random.nextInt(20));
+               parts.add(text.substring(start, end));
+               if(random.nextBoolean())
+               {
+                  parts.add("");
+               }
+               start = end;
+            }
+            List<String> replay = redactor.redactFragments(parts);
+            assertThat(replay).hasSameSizeAs(parts);
+            assertThat(String.join("", replay)).as("iteration %s", i)
+               .isEqualTo(prefix + safeFirst + middle + safeSecond + safeFirst + suffix);
+            int position = 0;
+            for(int j = 0; j < parts.size(); j++)
+            {
+               int end = position + parts.get(j).length();
+               if(end <= prefix.length() || position >= text.length() - suffix.length() || end == position)
+               {
+                  assertThat(replay.get(j)).isEqualTo(parts.get(j));
+               }
+               if(position <= prefix.length() && end > prefix.length())
+               {
+                  assertThat(replay.get(j)).contains(safeFirst);
+               }
+               position = end;
+            }
+         }
+      }
+   }
+
+
+
+   /*******************************************************************************
+    ** Keep empty chunks and multiple matches stable across every possible split.
+    *******************************************************************************/
+   @Test
+   void fragmentedRedactionMatchesTheWholeReply()
+   {
+      try(TranscriptRedactor redactor = new TranscriptRedactor(qInstance, config.getClassificationSource()))
+      {
+         redactor.observe("patient", "diagnosis", 1, phi, phi);
+         redactor.observe("patient", "email", 1, pii, pii);
+         String reply = "Visit " + phi + " for " + pii + ".";
+         String safe  = redactor.redact(reply);
+         assertNoCanaries(safe);
+         for(int i = 0; i <= reply.length(); i++)
+         {
+            var chunks = redactor.redactFragments(List.of(reply.substring(0, i), "", reply.substring(i)));
+            assertThat(chunks).hasSize(3);
+            assertThat(chunks.get(1)).isEmpty();
+            assertThat(String.join("", chunks)).isEqualTo(safe);
+         }
+         assertThat(redactor.retainWorker()).isTrue();
+         try
+         {
+            assertThat(redactor.redactFragments(List.of("unfinished", "reply"))).containsExactly("changed:v1", "changed:v1");
+         }
+         finally
+         {
+            redactor.releaseWorker();
          }
       }
    }
@@ -344,16 +481,21 @@ class TranscriptRedactionTest extends BaseAssistantTest
       {
          redactor.attach();
          redactor.observe("patient", "diagnosis", 1, phi, phi);
-         assertThat(redactor.retainWorker()).isTrue();
+         Runnable first = redactor.reserveWorker();
+         Runnable second = redactor.reserveWorker();
+         assertThat(first).isNotNull();
+         assertThat(second).isNotNull();
          var action = store.insert(new AssistantPendingAction().withUserId(AssistantTestFixture.ADMIN)
             .withStatus(AssistantPendingAction.STATUS_PENDING).withParamsJson(JsonUtils.toJson(Map.of("diagnosis", phi))));
          assertThat(store.getPendingAction(AssistantTestFixture.ADMIN, action.getId()).getStatus()).isEqualTo("PREPARING");
          redactor.flush(store);
          assertThat(store.getPendingAction(AssistantTestFixture.ADMIN, action.getId()).getStatus()).isEqualTo(AssistantPendingAction.STATUS_REJECTED);
          redactor.close();
-         assertThat(redactor.retainWorker()).isFalse();
+         assertThat(redactor.reserveWorker()).isNull();
+         first.run();
+         first.run();
          assertThat(QLogger.redact(phi)).isEqualTo("changed:v1");
-         redactor.releaseWorker();
+         second.run();
          assertThat(QLogger.redact(phi)).isEqualTo(phi);
          scanStorage();
       }
