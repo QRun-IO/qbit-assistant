@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.1
+
+Adds optional Studio tools and revision-bound confirmations. Reviewers can
+inspect changes before approval. The separate live Studio acceptance tests
+remain pending.
+
+The release runs Maven verification with the project's existing checks.
+The standalone style goal selected incompatible defaults in the prior tag
+build. No runtime code changed in this packaging correction.
+
+This publication uses a signed source tag, reproducible JARs, checksums and
+an aggregate dependency inventory under EX-0022. Separate build provenance
+and inventory attestations are unavailable. Compare downloads with the
+independent build recorded in the
+[release checklist](https://git.kof22.com/QRun-IO/qbit-assistant/issues/130).
+
 ## Unreleased - The tables the assistant writes are written by nobody else; a person's save sets no field the server decides
 
 **A host changes nothing, unless it wrote rows of these tables through a table route, or replaced the permission rules of the assistant's tables (see `UPGRADE.md`).**
